@@ -74,6 +74,19 @@ public interface MetricsManager {
     }
 
     /**
+     * 记录 Scheduler / Offload 池的采样指标
+     *
+     * @param poolName      池名称（如 auth / acl / jmqx-publish）
+     * @param queueDepth    当前排队任务数
+     * @param activeThreads 当前活跃线程数
+     * @param rejectedTotal 累计拒绝任务数
+     * @param timeoutTotal  累计超时任务数
+     */
+    default void recordPoolMetrics(String poolName, int queueDepth, int activeThreads,
+                                   long rejectedTotal, long timeoutTotal) {
+    }
+
+    /**
      * 记录当前连接数
      *
      * @param count 连接数

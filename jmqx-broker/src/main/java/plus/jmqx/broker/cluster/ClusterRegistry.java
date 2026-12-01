@@ -105,6 +105,12 @@ public interface ClusterRegistry {
     }
 
     /**
+     * 集群消息处理完成回调（用于队列深度指标递减）
+     */
+    default void onMessageConsumed() {
+    }
+
+    /**
      * 停止
      *
      * @return 处理结果

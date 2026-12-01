@@ -51,10 +51,12 @@ class DispatcherBenchmarkTest {
 
         BenchmarkResult legacy = runBenchmark("legacy", new LegacyPipeline(threadSize, queueSize), messageCount, payloadSize);
         BenchmarkResult optimized = runBenchmark("optimized", new OptimizedPipeline(threadSize, queueSize), messageCount, payloadSize);
+        BenchmarkResult direct = runBenchmark("direct", new DirectPipeline(), messageCount, payloadSize);
 
         System.out.println("Benchmark results (messages=" + messageCount + ", payload=" + payloadSize + "B):");
         System.out.println("legacy:    " + legacy.format());
         System.out.println("optimized: " + optimized.format());
+        System.out.println("direct:    " + direct.format());
     }
 
     /**
@@ -245,6 +247,44 @@ class DispatcherBenchmarkTest {
         @Override
         public void close() {
             scheduler.dispose();
+        }
+    }
+
+    private static final class DirectPipeline implements Pipeline {
+        private MessageProcessor<MqttPublishMessage> processor;
+        private ReceiveContext<Configuration>       context;
+
+        /**
+         * 启动直处理管道
+         *
+         * @param processor 处理器
+         * @param context   上下文
+         */
+        @Override
+        public void start(MessageProcessor<MqttPublishMessage> processor, ReceiveContext<Configuration> context) {
+            this.processor = processor;
+            this.context = context;
+        }
+
+        /**
+         * 在调用线程直接处理（模拟 EL 直处理，无 Sink/publishOn 切换）
+         *
+         * @param wrapper 消息包装
+         */
+        @Override
+        public void emit(MessageWrapper<MqttPublishMessage> wrapper) {
+            try {
+                processor.process(wrapper, wrapper.getSession(), Context.of(ReceiveContext.class, context));
+            } finally {
+                ReactorNetty.safeRelease(wrapper.getMessage().payload());
+            }
+        }
+
+        /**
+         * 关闭直处理管道
+         */
+        @Override
+        public void close() {
         }
     }
 

@@ -30,6 +30,8 @@ import reactor.util.context.Context;
 import java.util.EnumMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Stream;
 
 /**
@@ -49,6 +51,14 @@ public class MqttMessageDispatcher implements MessageDispatcher {
     private final Map<MqttMessageType, MessageProcessor<MqttMessage>> processorMap;
     private final MessageProcessor<MqttMessage>                       defaultProcessor;
     private final MessageDispatcher                                   proxySelf;
+    private final int                                                 publishThreads;
+    private final int                                                 controlThreads;
+    private final AtomicInteger                                       publishPending  = new AtomicInteger();
+    private final AtomicInteger                                       publishActive   = new AtomicInteger();
+    private final AtomicInteger                                       controlPending  = new AtomicInteger();
+    private final AtomicInteger                                       controlActive   = new AtomicInteger();
+    private final AtomicLong                                          publishOverflow = new AtomicLong();
+    private final AtomicLong                                          controlOverflow = new AtomicLong();
 
     /**
      * 构建分发器并初始化处理管线
@@ -62,6 +72,8 @@ public class MqttMessageDispatcher implements MessageDispatcher {
         this.config = config;
         int publishThreads = Math.max(threadSize * 3 / 4, 1);
         int controlThreads = Math.max(threadSize - publishThreads, 2);
+        this.publishThreads = publishThreads;
+        this.controlThreads = controlThreads;
         // parallel：非阻塞 CPU 数据面/控制面（勿在此执行 Auth/ACL/Feign 等阻塞调用）
         this.publishScheduler = Schedulers.newParallel("jmqx-publish", publishThreads);
         this.controlScheduler = Schedulers.newParallel("jmqx-control", controlThreads);
@@ -110,9 +122,36 @@ public class MqttMessageDispatcher implements MessageDispatcher {
         initSession(session, message, messageType);
         wrapper.setSession(session);
         if (messageType == MqttMessageType.PUBLISH) {
-            this.publishAcceptor.emitNext(wrapper, RetryFailureHandler.RETRY_NON_SERIALIZED);
+            emitAndRecord(this.publishAcceptor, wrapper, true);
         } else {
-            this.controlAcceptor.emitNext(wrapper, RetryFailureHandler.RETRY_NON_SERIALIZED);
+            emitAndRecord(this.controlAcceptor, wrapper, false);
+        }
+    }
+
+    /**
+     * 投递到对应 Sink 并上报队列/池指标
+     *
+     * @param sink    目标 Sink
+     * @param wrapper 消息包装
+     * @param publish 是否 PUBLISH 通道
+     */
+    private void emitAndRecord(Sinks.Many<MessageWrapper<MqttMessage>> sink,
+                               MessageWrapper<MqttMessage> wrapper, boolean publish) {
+        Sinks.EmitResult result = sink.tryEmitNext(wrapper);
+        while (result == Sinks.EmitResult.FAIL_NON_SERIALIZED
+                && RetryFailureHandler.RETRY_NON_SERIALIZED.onEmitFailure(SignalType.ON_NEXT, result)) {
+            result = sink.tryEmitNext(wrapper);
+        }
+        AtomicInteger pending = publish ? publishPending : controlPending;
+        AtomicInteger active = publish ? publishActive : controlActive;
+        AtomicLong overflow = publish ? publishOverflow : controlOverflow;
+        String pool = publish ? "jmqx-publish" : "jmqx-control";
+        int threads = publish ? publishThreads : controlThreads;
+        if (result == Sinks.EmitResult.OK) {
+            int depth = pending.incrementAndGet();
+            recordPoolSnapshot(pool, depth, active.get(), threads, overflow.get());
+        } else {
+            overflow.incrementAndGet();
         }
     }
 
@@ -181,27 +220,53 @@ public class MqttMessageDispatcher implements MessageDispatcher {
     private void processWrapper(MessageWrapper<MqttMessage> wrapper) {
         MqttMessage message = wrapper.getMessage();
         MqttMessageType messageType = message.fixedHeader().messageType();
-        MessageProcessor<MqttMessage> processor = processorMap.get(messageType);
-        if (processor == null) {
-            processor = defaultProcessor;
+        boolean publish = messageType == MqttMessageType.PUBLISH;
+        AtomicInteger pending = publish ? publishPending : controlPending;
+        AtomicInteger active = publish ? publishActive : controlActive;
+        AtomicLong overflow = publish ? publishOverflow : controlOverflow;
+        String pool = publish ? "jmqx-publish" : "jmqx-control";
+        int threads = publish ? publishThreads : controlThreads;
+        int activeCount = active.incrementAndGet();
+        recordPoolSnapshot(pool, pending.get(), activeCount, threads, overflow.get());
+        try {
+            MessageProcessor<MqttMessage> processor = processorMap.get(messageType);
             if (processor == null) {
-                log.warn("no MessageProcessor for messageType {}", messageType);
-                ReactorNetty.safeRelease(message.payload());
+                processor = defaultProcessor;
+                if (processor == null) {
+                    log.warn("no MessageProcessor for messageType {}", messageType);
+                    return;
+                }
+            }
+            ReceiveContext<?> context = contextHolder().getContext();
+            if (context == null) {
                 return;
             }
-        }
-        ReceiveContext<?> context = contextHolder().getContext();
-        if (context == null) {
-            ReactorNetty.safeRelease(message.payload());
-            return;
-        }
-        try {
-            processor.process(wrapper, wrapper.getSession(), Context.of(ReceiveContext.class, context));
-        } catch (Exception e) {
-            log.error("session {}, message: {}, error: {}", wrapper.getSession(), message, e.getMessage());
+            try {
+                processor.process(wrapper, wrapper.getSession(), Context.of(ReceiveContext.class, context));
+            } catch (Exception e) {
+                log.error("session {}, message: {}, error: {}", wrapper.getSession(), message, e.getMessage());
+            }
         } finally {
             ReactorNetty.safeRelease(message.payload());
+            int remainingActive = Math.max(0, active.decrementAndGet());
+            int remaining = pending.updateAndGet(value -> Math.max(0, value - 1));
+            recordPoolSnapshot(pool, remaining, remainingActive, threads, overflow.get());
         }
+    }
+
+    /**
+     * 上报分发通道的队列深度与池状态
+     *
+     * @param pool     通道名称
+     * @param pending  堆积消息数（含处理中）
+     * @param active   活跃处理线程数
+     * @param threads  配置线程数
+     * @param overflow 累计溢出数
+     */
+    private void recordPoolSnapshot(String pool, int pending, int active, int threads, long overflow) {
+        MetricsManagerHolder.get().recordQueueDepth(pool, pending);
+        MetricsManagerHolder.get().recordPoolMetrics(pool, Math.max(0, pending - active),
+                Math.min(active, threads), overflow, 0);
     }
 
     /**

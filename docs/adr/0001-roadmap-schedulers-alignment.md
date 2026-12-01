@@ -23,7 +23,7 @@
 - `AuthExecutor` / `AclExecutor` 独立有界池 + Abort + 超时（1.4.18）
 - PUBLISH / 控制消息双 Sink + `jmqx-publish` / `jmqx-control`（`newParallel`；原名 `*-io` 已去掉）
 - `PlatformDispatcher` 走 `jmqx-dispatch`（`newBoundedElastic`，配置与 business 解耦）
-- **已落地**：Auth/ACL 回流数据面（R1）、`jmqx-cluster` 专用池（R2）、Interceptor 非阻塞契约（R5）
+- **已落地**：Auth/ACL 回流数据面（R1）、`jmqx-cluster` 专用池（R2）、Interceptor 非阻塞契约（R5）；R4/R8/R3/R7/R6 及偏差回写见 §7 与 [ADR-0002](./0002-jmqx-thread-model-decisions.md)
 
 ---
 
@@ -40,17 +40,17 @@
 | SUB/PUB ACL | acl 专用池 | `jmqx-acl-io` | ✅ | ✅ | `AclExecutor` / `PublishProcessor` / `SubscribeProcessor` |
 | 鉴权/ACL **之后** 匹配、会话、fan-out | EL / parallel（数据面） | 多在 **auth/acl 回调线程** 继续 | ⚠️→❌ | ✅ | R1 回流；`requiresOffload()=false` 时内联（DefaultAcl/Auth） |
 | 主题匹配 + 大扇出 | EL 或 `parallel` | 常在 **acl 池**；入口曾在 publish-io | ⚠️ | ✅ | 默认 ACL 内联于 `jmqx-publish`；阻塞 ACL 仍 Offload+回流 |
-| QoS 内存状态机 | 宜连接 EL 亲和 | 在 publish-io / acl / control-io 上改 session | ⚠️ | ⚠️ | 已离开 acl 池；EL 亲和仍待 R7 |
+| QoS 内存状态机 | 宜连接 EL 亲和 | 在 publish-io / acl / control-io 上改 session | ⚠️ | ✅（审查+volatile；EL 亲和未迁移） | 已离开 acl 池；ADR-0002 §3 审查记录 |
 | 写回客户端 | 目标连接 EL | `outbound().sendObject`（一般安全） | ✅/⚠️ | ✅/⚠️ | 写安全；可变状态亲和未文档化（R7） |
 | 平台 SPI 回调 | blocking 池 | `jmqx-dispatch-io`（与 business 同尺寸） | ✅ | ✅ | `jmqx-dispatch`；R4 配置已拆分 |
 | 用户 `Interceptor` | 默认按阻塞 | **同步**跑在 dispatch 调用线程 | ⚠️ | ⚠️ | R5：非阻塞契约已文档化；仍同步执行 |
 | 集群 PUBLISH 扩散 | cluster-el / 专用 | 全局 `Schedulers.boundedElastic()` | ❌ | ✅ | R2：`jmqx-cluster`（`MessageProxy`） |
 | 集群订阅同步 | 同上 | 同上 | ❌ | ✅ | R2：`Subscribe`/`Unsubscribe`/`Connect` 走 `SchedulerTasks.subscribeOnCluster` |
-| 独立 `cluster-el` | 与 client-el 分离 | ScaleCube 自带 transport，**未**与 client LoopResources 隔离 | ❌ | ❌ | `ScubeClusterRegistry`（R3 未做） |
-| `cluster-ctrl`（single） | 成员/路由串行 | 无；`ConcurrentHashMap` 多线程更新 | ❌ | ❌ | 集群路由相关（R3 未做） |
+| 独立 `cluster-el` | 与 client-el 分离 | ScaleCube 自带 transport，**未**与 client LoopResources 隔离 | ❌ | — | ADR-0002 §1：不注入，ScaleCube 自带线程 |
+| `cluster-ctrl`（single） | 成员/路由串行 | 无；`ConcurrentHashMap` 多线程更新 | ❌ | — | ADR-0002 §1：接受 CHM 无锁合并 |
 | persist 池 | 磁盘/DB 持久化 | 默认内存 `MessageRegistry` | — | — | 上磁盘 SPI 后再建（R9） |
 | bridge 池 | Webhook 等 | 无内置 bridge | — | — | |
-| 池监控 / 队列深度 | ADR §8 | 缺统一 metrics | ❌ | ❌ | R8 未做 |
+| 池监控 / 队列深度 | ADR §8 | 缺统一 metrics | ❌ | ✅ | R8：`recordPoolMetrics`；`OffloadExecutor` / `MqttMessageDispatcher` / `ScubeClusterRegistry` |
 | D5 禁止 EL/parallel 阻塞 | — | Auth/ACL 已卸载；Interceptor 仍可能堵 | ⚠️ | ⚠️ | Offload+回流已加固；Interceptor 仍依赖契约 |
 
 ### 当前线程流（简图）
@@ -167,14 +167,14 @@ R6 / R9（有数据或有需求再开）
 - [x] R2 集群专用池（`jmqx-cluster`）
 - [x] R4 dispatch 配置拆分（`dispatchThreadSize` / `dispatchQueueSize`）
 - [x] R5 Interceptor 契约（Javadoc + README）
-- [ ] R8 池指标
-- [ ] R3 集群 EL/ctrl 决议
-- [ ] R7 Session 亲和审查
-- [ ] R6 基准报告
-- [ ] 偏差项回写 ADR 附录或独立「jmqx 线程模型 ADR」（绑定本仓库）
+- [x] R8 池指标（`MetricsManager.recordPoolMetrics` + auth/acl/publish/control/cluster 采集）
+- [x] R3 集群 EL/ctrl 决议（ADR-0002 §1：不引入 cluster-el / cluster-ctrl，接受 CHM）
+- [x] R7 Session 亲和审查（ADR-0002 §3：volatile 加固 + 审查记录）
+- [x] R6 基准报告（ADR-0002 §2：legacy/optimized/direct 对比，保持 publish-io 默认）
+- [x] 偏差项回写独立 ADR（[ADR-0002](./0002-jmqx-thread-model-decisions.md)）
 
 ---
 
 ## 8. 一句话给决策者
 
-**一期/二期整改已落地（R1/R2/R4/R5）**：Offload 池与匹配/fan-out 分离，集群与平台回调分池，Scheduler 命名去掉误导性 `-io`。后续按 R8/R3/R7 补可观测与集群评估即可。
+**一期/二期/三期整改已落地（R1/R2/R4/R5 + R8/R3/R7/R6）**：Offload 池与匹配/fan-out 分离，集群与平台回调分池，Scheduler 命名去掉误导性 `-io`；池指标已接入 `MetricsManager`；集群 EL/ctrl 决议与 Session 并发审查见 [ADR-0002](./0002-jmqx-thread-model-decisions.md)。剩余仅 R6 的默认旁路决策（当前保持 publish-io，有数据再改）与 R9 持久化池（等磁盘 SPI）等可选项。

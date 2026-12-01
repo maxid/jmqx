@@ -27,6 +27,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
 /**
@@ -80,6 +81,11 @@ public class ScubeClusterRegistry implements ClusterRegistry {
     private static final int MATCH_CACHE_ENTRY = 512;
 
     /**
+     * 集群消息 Sink 的待消费计数（用于队列深度指标）
+     */
+    private final AtomicInteger pendingMessages = new AtomicInteger();
+
+    /**
      * 注册集群并启动
      *
      * @param clusterConfig 集群配置
@@ -127,6 +133,15 @@ public class ScubeClusterRegistry implements ClusterRegistry {
     @Override
     public Flux<ClusterMessage> handlerClusterMessage() {
         return messageMany.asFlux();
+    }
+
+    /**
+     * 集群消息处理完成回调：递减待消费计数并上报队列深度
+     */
+    @Override
+    public void onMessageConsumed() {
+        MetricsManagerHolder.get().recordQueueDepth("cluster-message",
+                pendingMessages.updateAndGet(value -> Math.max(0, value - 1)));
     }
 
     /**
@@ -508,7 +523,9 @@ public class ScubeClusterRegistry implements ClusterRegistry {
         public void onMessage(Message message) {
             log.debug("cluster accept message {} ", message);
             Sinks.EmitResult result = messageMany.tryEmitNext(message.data());
-            if (result == Sinks.EmitResult.FAIL_OVERFLOW) {
+            if (result == Sinks.EmitResult.OK) {
+                MetricsManagerHolder.get().recordQueueDepth("cluster-message", pendingMessages.incrementAndGet());
+            } else if (result == Sinks.EmitResult.FAIL_OVERFLOW) {
                 log.warn("cluster message sink overflow, dropping from {}", message.sender());
                 MetricsManagerHolder.get().recordOverflow("cluster-message");
             }
@@ -523,7 +540,9 @@ public class ScubeClusterRegistry implements ClusterRegistry {
         public void onGossip(Message message) {
             log.debug("cluster accept gossip message {} ", message);
             Sinks.EmitResult result = messageMany.tryEmitNext(message.data());
-            if (result == Sinks.EmitResult.FAIL_OVERFLOW) {
+            if (result == Sinks.EmitResult.OK) {
+                MetricsManagerHolder.get().recordQueueDepth("cluster-message", pendingMessages.incrementAndGet());
+            } else if (result == Sinks.EmitResult.FAIL_OVERFLOW) {
                 log.warn("cluster gossip sink overflow, dropping from {}", message.sender());
                 MetricsManagerHolder.get().recordOverflow("cluster-gossip");
             }

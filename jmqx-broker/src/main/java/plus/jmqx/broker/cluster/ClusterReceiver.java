@@ -65,24 +65,28 @@ public class ClusterReceiver {
                         .doOnError(err -> log.error("cluster accept", err))
                         .onErrorResume(err -> Mono.empty())
                         .subscribe(message -> {
-                            ClusterMessage.ClusterEvent event = message.getClusterEvent();
-                            if (PUBLISH.equals(event) || PUBLISH_TARGET.equals(event)) {
-                                HeapMqttMessage heapMqttMessage = (HeapMqttMessage) message.getMessage();
-                                messageDispatcher.dispatch(ClusterSession.wrapClientId(heapMqttMessage.getClientId()),
-                                        getMqttMessage(heapMqttMessage, event),
-                                        context);
-                            } else if (SUBSCRIBE.equals(event)) {
-                                SubscribeTopicMessage stm = (SubscribeTopicMessage) message.getMessage();
-                                ClusterRegistry registry = context.getClusterRegistry();
-                                if (stm.isSubscribe()) {
-                                    registry.subscribeTopic(stm.getTopicFilter(), stm.getNodeId());
+                            try {
+                                ClusterMessage.ClusterEvent event = message.getClusterEvent();
+                                if (PUBLISH.equals(event) || PUBLISH_TARGET.equals(event)) {
+                                    HeapMqttMessage heapMqttMessage = (HeapMqttMessage) message.getMessage();
+                                    messageDispatcher.dispatch(ClusterSession.wrapClientId(heapMqttMessage.getClientId()),
+                                            getMqttMessage(heapMqttMessage, event),
+                                            context);
+                                } else if (SUBSCRIBE.equals(event)) {
+                                    SubscribeTopicMessage stm = (SubscribeTopicMessage) message.getMessage();
+                                    ClusterRegistry registry = context.getClusterRegistry();
+                                    if (stm.isSubscribe()) {
+                                        registry.subscribeTopic(stm.getTopicFilter(), stm.getNodeId());
+                                    } else {
+                                        registry.unsubscribeTopic(stm.getTopicFilter(), stm.getNodeId());
+                                    }
                                 } else {
-                                    registry.unsubscribeTopic(stm.getTopicFilter(), stm.getNodeId());
+                                    CloseMqttMessage closeMqttMessage = (CloseMqttMessage) message.getMessage();
+                                    Optional.ofNullable(context.getSessionRegistry().get(closeMqttMessage.getClientId()))
+                                            .ifPresent(MqttSession::close);
                                 }
-                            } else {
-                                CloseMqttMessage closeMqttMessage = (CloseMqttMessage) message.getMessage();
-                                Optional.ofNullable(context.getSessionRegistry().get(closeMqttMessage.getClientId()))
-                                        .ifPresent(MqttSession::close);
+                            } finally {
+                                cluster.onMessageConsumed();
                             }
                         });
             }

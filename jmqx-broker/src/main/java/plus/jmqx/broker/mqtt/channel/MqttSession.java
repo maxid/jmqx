@@ -42,57 +42,57 @@ import java.util.function.Consumer;
 @Setter
 public class MqttSession {
 
-    private Connection connection;
+    private volatile Connection connection;
 
-    private String clientId;
+    private volatile String clientId;
 
-    private SessionStatus status;
+    private volatile SessionStatus status;
 
-    private long authTime;
+    private volatile long authTime;
 
-    private long connectTime;
+    private volatile long connectTime;
 
-    private boolean sessionPersistent;
+    private volatile boolean sessionPersistent;
 
-    private Will will;
+    private volatile Will will;
 
-    private long keepalive;
+    private volatile long keepalive;
 
-    private String username;
+    private volatile String username;
 
-    private String address;
+    private volatile String address;
 
-    private byte protocolVersion;
-
-    @JsonIgnore
-    private Set<SubscribeTopic> topics;
+    private volatile byte protocolVersion;
 
     @JsonIgnore
-    private Boolean isCluster = false;
+    private volatile Set<SubscribeTopic> topics;
 
     @JsonIgnore
-    private transient AtomicInteger atomicInteger;
+    private volatile Boolean isCluster = false;
 
     @JsonIgnore
-    private transient MqttMessageSink mqttMessageSink;
+    private transient volatile AtomicInteger atomicInteger;
 
     @JsonIgnore
-    private transient Map<Integer, MqttPublishMessage> qos2MsgCache;
+    private transient volatile MqttMessageSink mqttMessageSink;
+
+    @JsonIgnore
+    private transient volatile Map<Integer, MqttPublishMessage> qos2MsgCache;
 
     /**
      * QoS2 飞行消息上限（0=不限制）
      */
     @JsonIgnore
-    private int maxInflightQos2 = 0;
+    private volatile int maxInflightQos2 = 0;
 
     @JsonIgnore
-    private Map<MqttMessageType, Map<Integer, Disposable>> replyMqttMessageMap;
+    private volatile Map<MqttMessageType, Map<Integer, Disposable>> replyMqttMessageMap;
 
     @JsonIgnore
-    private Disposable closeDisposable;
+    private volatile Disposable closeDisposable;
 
     @JsonIgnore
-    private TimeAckManager timeAckManager;
+    private volatile TimeAckManager timeAckManager;
 
     /**
      * 取消或处置底层任务或资源
