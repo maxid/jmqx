@@ -154,6 +154,44 @@ class MqttNetworkProtocolTest {
     }
 
     /**
+     * QoS2 离线消息按 min(发布 QoS, 订阅 QoS) 下发，而不是按发布 QoS 越级下发。
+     *
+     * @throws Exception 测试异常
+     */
+    @Test
+    void qos2OfflineDeliveryUsesMinimumQos() throws Exception {
+        int port = randomPort();
+        MqttConfiguration config = createConfig(port);
+
+        Bootstrap bootstrap = new Bootstrap(config, noopDispatcher());
+        bootstrap.start().block();
+
+        String clientId = "qos2-offline-sub";
+        MqttClient subscriber = new MqttClient(clientId, port);
+        subscriber.connect(MqttVersion.MQTT_3_1_1, false, 60);
+        subscriber.subscribe(TOPIC, MqttQoS.AT_LEAST_ONCE);
+        subscriber.disconnect();
+
+        MqttClient publisher = new MqttClient("qos2-offline-pub", port);
+        publisher.connect(MqttVersion.MQTT_3_1_1, true, 60);
+        publisher.publish(TOPIC, "offline-qos2", MqttQoS.EXACTLY_ONCE);
+        publisher.waitPublishAckFlow(MqttQoS.EXACTLY_ONCE);
+
+        MqttClient reconnect = new MqttClient(clientId, port);
+        reconnect.connect(MqttVersion.MQTT_3_1_1, false, 60);
+        MqttPublishMessage received = reconnect.awaitPublish(Duration.ofSeconds(5));
+        assertNotNull(received);
+        assertEquals(MqttQoS.AT_LEAST_ONCE, received.fixedHeader().qosLevel(),
+                "offline QoS2 message must be delivered at min(pub, sub) = QoS1");
+        reconnect.ackPublish(received);
+        ReferenceCountUtil.release(received);
+
+        reconnect.close();
+        publisher.close();
+        bootstrap.shutdown();
+    }
+
+    /**
      * 保留消息对后订阅者投递测试
      *
      * @throws Exception 测试异常

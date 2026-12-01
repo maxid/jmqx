@@ -4,6 +4,7 @@ import io.netty.handler.codec.mqtt.MqttMessage;
 import io.netty.handler.codec.mqtt.MqttMessageIdVariableHeader;
 import io.netty.handler.codec.mqtt.MqttMessageType;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
+import io.netty.handler.codec.mqtt.MqttQoS;
 import lombok.extern.slf4j.Slf4j;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
 import plus.jmqx.broker.mqtt.channel.SessionStatus;
@@ -106,14 +107,13 @@ public class CommonProcessor extends NamespceMessageProcessor<MqttMessage> {
                 // QoS 2 step 2
                 MqttMessageIdVariableHeader header2 = (MqttMessageIdVariableHeader) message.variableHeader();
                 MqttPublishMessage pmsg = session.removeQos2Msg(header2.messageId());
-                session.write(MqttMessageBuilder.publishCompMessage(header2.messageId()), false);
                 if (pmsg != null) {
                     try {
                         TopicRegistry topicRegistry = context.getTopicRegistry();
                         MessageRegistry messageRegistry = context.getMessageRegistry();
                         Set<SubscribeTopic> subscribeTopics = topicRegistry.getSubscribesByTopic(pmsg.variableHeader().topicName(), pmsg.fixedHeader().qosLevel());
                         subscribeTopics.stream()
-                                .filter(t1 -> filterOfflineSession(t1.getSession(), messageRegistry, pmsg))
+                                .filter(t1 -> filterOfflineSession(t1.getSession(), messageRegistry, pmsg, t1.getQoS()))
                                 .forEach(t2 -> {
                                     int packetId = t2.getSession().generateMessageId();
                                     if (packetId < 0) {
@@ -127,6 +127,8 @@ public class CommonProcessor extends NamespceMessageProcessor<MqttMessage> {
                         MessageUtils.safeRelease(pmsg);
                     }
                 }
+                // 恢复 3c3c2f2 之前的顺序：先完成扇出，再回 PUBCOMP。
+                session.write(MqttMessageBuilder.publishCompMessage(header2.messageId()), false);
                 break;
             case PUBCOMP:
                 // QoS 2 step 3
@@ -146,13 +148,17 @@ public class CommonProcessor extends NamespceMessageProcessor<MqttMessage> {
      * @param session         会话
      * @param messageRegistry 消息注册中心
      * @param mqttMessage     MQTT 消息
+     * @param deliveryQos     实际下发 QoS（min(发布 QoS, 订阅 QoS)）
      * @return 是否可发送
      */
-    private boolean filterOfflineSession(MqttSession session, MessageRegistry messageRegistry, MqttPublishMessage mqttMessage) {
+    private boolean filterOfflineSession(MqttSession session, MessageRegistry messageRegistry,
+                                         MqttPublishMessage mqttMessage, MqttQoS deliveryQos) {
         if (session.getStatus() == SessionStatus.ONLINE) {
             return true;
         } else {
-            messageRegistry.saveSessionMessage(SessionMessage.of(session.getClientId(), mqttMessage));
+            // 离线缓存按下发 QoS 保存，恢复 3c3c2f2 之前的行为，避免重连后按发布 QoS 越级下发。
+            messageRegistry.saveSessionMessage(SessionMessage.of(session.getClientId(),
+                    MessageUtils.wrapPublishMessage(mqttMessage, deliveryQos, 0)));
             return false;
         }
     }

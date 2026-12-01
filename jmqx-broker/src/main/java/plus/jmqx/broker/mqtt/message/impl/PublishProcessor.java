@@ -175,8 +175,11 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
         MqttQoS qos = message.fixedHeader().qosLevel();
         switch (qos) {
             case AT_LEAST_ONCE:
+                // 恢复 3c3c2f2 之前的行为：先完成扇出，再回 PUBACK；
+                // 与 EMQX 等 Broker 的"路由后确认"语义一致，避免 ACK 先于消息路由。
+                send(topics, message, messageRegistry);
                 session.write(MqttMessageBuilder.publishAckMessage(header.packetId()), false);
-                break;
+                return;
             case EXACTLY_ONCE:
                 if (!session.cacheQos2Msg(header.packetId(), MessageUtils.wrapPublishMessage(message, qos, 0))) {
                     return;
@@ -184,9 +187,9 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
                 session.write(MqttMessageBuilder.publishRecMessage(header.packetId()), false);
                 return;
             default:
-                break;
+                send(topics, message, messageRegistry);
+                return;
         }
-        send(topics, message, messageRegistry);
     }
 
     /**
