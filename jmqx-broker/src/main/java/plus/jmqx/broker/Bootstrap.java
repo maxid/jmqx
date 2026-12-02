@@ -9,6 +9,7 @@ import plus.jmqx.broker.concurrent.SchedulerTasks;
 import plus.jmqx.broker.mqtt.MqttConfiguration;
 import plus.jmqx.broker.mqtt.context.ContextHolder;
 import plus.jmqx.broker.mqtt.context.NamespaceContextHolder;
+import plus.jmqx.broker.mqtt.context.ReceiveContext;
 import plus.jmqx.broker.mqtt.message.dispatch.PlatformDispatcher;
 import plus.jmqx.broker.mqtt.transport.Transport;
 import plus.jmqx.broker.mqtt.transport.impl.MqttTransport;
@@ -143,6 +144,11 @@ public class Bootstrap {
      */
     public void shutdown() {
         transports.forEach(Transport::dispose);
+        ReceiveContext<?> context = NamespaceContextHolder.get(
+                config.getClusterConfig().getNamespace(), config.getClusterConfig().getNode()).getContext();
+        if (context != null) {
+            context.shutdown();
+        }
     }
 
     /**

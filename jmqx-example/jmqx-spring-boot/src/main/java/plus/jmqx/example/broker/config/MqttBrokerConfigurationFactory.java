@@ -135,6 +135,21 @@ public class MqttBrokerConfigurationFactory
     @Value(value = "${jmqx.cluster.node:node-1}")
     private String clusterNode;
 
+    @Value(value = "${jmqx.tcp.session-expiry-sweep-millis:1000}")
+    private Long sessionExpirySweepIntervalMillis;
+
+    @Value(value = "${jmqx.tcp.max-expiry-tasks-per-tick:10000}")
+    private Integer maxExpiryTasksPerTick;
+
+    @Value(value = "${jmqx.tcp.max-session-expiry-interval:0}")
+    private Long maxSessionExpiryInterval;
+
+    @Value(value = "${jmqx.tcp.v3-session-expiry-seconds:0}")
+    private Long v3SessionExpirySeconds;
+
+    @Value(value = "${jmqx.tcp.assigned-client-id-prefix:jmqx-}")
+    private String assignedClientIdPrefix;
+
     /**
      * 获取生成对象类型
      *
@@ -233,6 +248,11 @@ public class MqttBrokerConfigurationFactory
             config.getClusterConfig().setPort(clusterPort);
             config.getClusterConfig().setNode(clusterNode);
         }
+        config.setSessionExpirySweepIntervalMillis(sessionExpirySweepIntervalMillis);
+        config.setMaxExpiryTasksPerTick(maxExpiryTasksPerTick);
+        config.setMaxSessionExpiryInterval(maxSessionExpiryInterval);
+        config.setV3SessionExpirySeconds(v3SessionExpirySeconds);
+        config.setAssignedClientIdPrefix(assignedClientIdPrefix);
         return config;
     }
 
