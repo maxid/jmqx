@@ -2921,8 +2921,15 @@ import plus.jmqx.broker.mqtt.session.SessionManager;
                 .onErrorContinue((err, msg) -> log.error("on message error {}", msg, err))
                 .filter(mqttMessage -> mqttMessage.decoderResult().isSuccess())
                 .subscribe(
-                        mqttMessage -> this.accept(connection,
-                                new MessageWrapper<>(mqttMessage, System.currentTimeMillis(), Boolean.FALSE)),
+                        mqttMessage -> {
+                            // 连接已被接管/销毁时，currentSession 为 null 或不再是当前绑定；丢弃迟到入站消息
+                            MqttSession current = connection.currentSession();
+                            if (current == null || !connection.isCurrent(current)) {
+                                return;
+                            }
+                            this.accept(connection,
+                                    new MessageWrapper<>(mqttMessage, System.currentTimeMillis(), Boolean.FALSE));
+                        },
                         err -> onInboundTerminalError(connection.currentSession(), err));
     }
 
@@ -2946,7 +2953,7 @@ import plus.jmqx.broker.mqtt.session.SessionManager;
      */
     public void accept(MqttConnection connection, MessageWrapper<MqttMessage> message) {
         MqttSession session = connection.currentSession();
-        if (session == null) {
+        if (session == null || !connection.isCurrent(session)) {
             return;
         }
         this.accept(session, message);
@@ -3721,8 +3728,24 @@ git commit -m "test(v5): 增加 raw Netty 会话生命周期网络测试"
 
 ## Task 10: ConnectProcessor 接入 SessionManager
 
+> **审查补充（Task 7 交接，必须在实现本任务时落实）**
+> 1. 鉴权前的 UNIQUE / KICK 保护期检查存在 TOCTOU（鉴权 offload 期间旧会话可能重新上线）。
+>    必须在 `DefaultSessionManager.connect` 的 clientId 分段锁内复核 ConnectMode：
+>    若 `existing != null && existing.getStatus() == ONLINE` 且
+>    `mode == UNIQUE` 或（`mode == KICK` 且 `now - existing.getConnectTime() <= notKickSeconds*1000`），
+>    抛出新增的 `SessionManager.ConnectRejectedException(byte reasonCode)`（或等价的受控拒绝信号）。
+>    `ConnectProcessor` 捕获该异常并发送 CONNACK（v3 `CONNECTION_REFUSED_IDENTIFIER_REJECTED`，v5 由
+>    `MqttMessageBuilder` 映射为 0x89）后关闭连接。预检查仍保留为快速路径，锁内复核为最终判定。
+> 2. 每 TCP 只允许一次 CONNECT：`DefaultSessionManager.connect` 已在入口校验 placeholder 状态必须为 INIT，
+>    非 INIT 时关闭连接并抛 `IllegalStateException`；`ConnectProcessor` 必须保证不在一次连接内重复调用 `connect`。
+> 3. `MqttMessageDispatcher.initSession` 现在只对 INIT 占位会话写入 clientId/username，第二次 CONNECT 不会改键。
+> 4. keepalive 读空闲回调只调用 `current.close()`，由本任务注册的 `onDispose(detach)` 执行 `SessionManager.detach`
+>    （连接此时已 dispose，满足 `clearConnectionState` 前置条件）。
+
 **Files:**
 - Rewrite: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/impl/ConnectProcessor.java`
+- Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/session/SessionManager.java`（ConnectRejectedException + 锁内复核契约）
+- Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/session/DefaultSessionManager.java`（锁内 ConnectMode 复核）
 
 - [ ] **Step 1: 重写 ConnectProcessor**
 
