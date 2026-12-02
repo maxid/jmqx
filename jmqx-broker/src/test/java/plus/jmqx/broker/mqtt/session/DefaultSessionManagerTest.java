@@ -109,6 +109,50 @@ class DefaultSessionManagerTest {
     }
 
     @Test
+    void disconnectWithWillReasonKeepsDelayedWill() {
+        DefaultSessionManager manager = manager(config());
+        try {
+            MqttConnection connection = MqttConnection.init(null, null);
+            MqttSession session = manager.connect(connection, request("c-will-reason", false, 30)).session();
+            MqttSession.Will will = MqttSession.Will.builder()
+                    .willTopic("w/reason")
+                    .willMessage(new byte[]{1})
+                    .mqttQoS(MqttQoS.AT_MOST_ONCE)
+                    .delaySeconds(5)
+                    .build();
+            session.setWill(will);
+            session.setStatus(SessionStatus.ONLINE);
+
+            manager.disconnect(session, (byte) 0x04, null);
+
+            assertEquals(SessionStatus.OFFLINE, session.getStatus());
+            assertSame(will, session.getWill());
+            assertTrue(session.getExpireAt() > System.currentTimeMillis());
+        } finally {
+            manager.shutdown();
+        }
+    }
+
+    @Test
+    void disconnectExpiryOverrideUpdatesPersistentSession() {
+        DefaultSessionManager manager = manager(config());
+        try {
+            MqttConnection connection = MqttConnection.init(null, null);
+            MqttSession session = manager.connect(connection, request("c-expiry-override", false, 30)).session();
+            session.setStatus(SessionStatus.ONLINE);
+
+            manager.disconnect(session, (byte) 0x00, 60L);
+
+            assertEquals(SessionStatus.OFFLINE, session.getStatus());
+            assertEquals(60L, session.getSessionExpiryInterval());
+            assertTrue(session.isSessionPersistent());
+            assertTrue(session.getExpireAt() > System.currentTimeMillis());
+        } finally {
+            manager.shutdown();
+        }
+    }
+
+    @Test
     void takeoverReleasesOldConnection() {
         DefaultSessionManager manager = manager(config());
         try {

@@ -248,6 +248,11 @@ public class DefaultSessionManager implements SessionManager {
         if (session.getStatus() != SessionStatus.ONLINE) {
             return;
         }
+        MqttConnection current = session.getMqttConnection();
+        if (current != null) {
+            current.markSuperseded();
+            current.detachSession();
+        }
         session.setStatus(SessionStatus.OFFLINE);
         session.setGeneration(session.getGeneration() + 1);
         session.clearConnectionState();
@@ -430,7 +435,6 @@ public class DefaultSessionManager implements SessionManager {
             return;
         }
         String clientId = session.getClientId();
-        session.setGeneration(session.getGeneration() + 1);
         boolean registered = sessionRegistry.get(clientId) == session;
         expiryQueue.cancel(clientId, ExpiryQueue.TaskType.SESSION_EXPIRY);
         expiryQueue.cancel(clientId, ExpiryQueue.TaskType.WILL);
@@ -442,11 +446,14 @@ public class DefaultSessionManager implements SessionManager {
             // Clean Start / 集群取代在线旧连接：按协议先发 DISCONNECT 0x8E（内部已计指标与事件）
             takeover(session, null);
             wasOnline = false;
-        } else if (current != null) {
-            current.markSuperseded();
-            current.detachSession();
-            session.setWill(null);
-            current.close();
+        } else {
+            if (current != null) {
+                current.markSuperseded();
+                current.detachSession();
+                session.setWill(null);
+                current.close();
+            }
+            session.setGeneration(session.getGeneration() + 1);
         }
         session.setMqttConnection(null);
         session.setConnection(null);

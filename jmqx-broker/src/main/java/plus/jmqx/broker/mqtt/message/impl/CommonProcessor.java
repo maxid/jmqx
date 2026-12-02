@@ -3,8 +3,10 @@ package plus.jmqx.broker.mqtt.message.impl;
 import io.netty.handler.codec.mqtt.MqttMessage;
 import io.netty.handler.codec.mqtt.MqttMessageIdVariableHeader;
 import io.netty.handler.codec.mqtt.MqttMessageType;
+import io.netty.handler.codec.mqtt.MqttProperties;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import io.netty.handler.codec.mqtt.MqttQoS;
+import io.netty.handler.codec.mqtt.MqttReasonCodeAndPropertiesVariableHeader;
 import lombok.extern.slf4j.Slf4j;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
 import plus.jmqx.broker.mqtt.channel.SessionStatus;
@@ -19,6 +21,7 @@ import plus.jmqx.broker.mqtt.registry.TopicRegistry;
 import plus.jmqx.broker.mqtt.retry.Ack;
 import plus.jmqx.broker.mqtt.topic.SubscribeTopic;
 import plus.jmqx.broker.mqtt.util.MessageUtils;
+import plus.jmqx.broker.mqtt.util.MqttPropertiesUtils;
 import reactor.netty.Connection;
 import reactor.util.context.ContextView;
 
@@ -83,11 +86,22 @@ public class CommonProcessor extends NamespceMessageProcessor<MqttMessage> {
                 session.write(MqttMessageBuilder.pongMessage(), false);
                 break;
             case DISCONNECT:
-                // MetricManagerHolder.metricManager.getMetricRegistry().getMetricCounter(CounterType.DIS_CONNECT_EVENT).increment();
-                session.setWill(null);
-                Connection connection;
-                if (!(connection = session.getConnection()).isDisposed()) {
-                    connection.dispose();
+                byte reasonCode = 0x00;
+                MqttProperties disconnectProperties = MqttProperties.NO_PROPERTIES;
+                Object disconnectHeader = message.variableHeader();
+                if (disconnectHeader instanceof MqttReasonCodeAndPropertiesVariableHeader header) {
+                    reasonCode = header.reasonCode();
+                    disconnectProperties = header.properties();
+                }
+                Long expiryOverride = MqttPropertiesUtils.getUnsignedInt(
+                        disconnectProperties, MqttProperties.MqttPropertyType.SESSION_EXPIRY_INTERVAL);
+                Connection tcpConnection = session.getConnection();
+                plus.jmqx.broker.mqtt.session.SessionManager sessionManager = context.getSessionManager();
+                if (sessionManager != null) {
+                    // 传入消息入队时的 generation：被接管连接的迟到 DISCONNECT 会在锁内被丢弃
+                    sessionManager.disconnect(session, reasonCode, expiryOverride, wrapper.getGeneration());
+                } else {
+                    session.setWill(null);
                 }
                 context.dispatch(d -> d.onDisconnect(DisconnectMessage.builder()
                                 .clientId(session.getClientId())
@@ -95,6 +109,9 @@ public class CommonProcessor extends NamespceMessageProcessor<MqttMessage> {
                                 .build())
                         .subscribeOn(contextHolder().getDispatchScheduler())
                         .subscribe());
+                if (tcpConnection != null && !tcpConnection.isDisposed()) {
+                    tcpConnection.dispose();
+                }
                 break;
             case PUBREC:
                 // QoS 2 step 1
