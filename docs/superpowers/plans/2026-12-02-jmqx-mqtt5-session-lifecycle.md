@@ -4298,6 +4298,9 @@ git commit -m "feat(v5): Bootstrap 关闭会话调度器并补充示例配置映
 > 8. DISCONNECT 写入后客户端立即关闭 TCP 与异步 control 线程处理存在排序竞态：`onDispose → detach(NETWORK_CLOSED)`
 >    可能先于 DISCONNECT 处理，导致 0x00 仍按异常断开发布 Will。修复需要把终端 detach 串行化到控制通道，或对
 >    `NETWORK_CLOSED` 的 Will 发布做可证明安全的延迟；独立任务评估，勿用测试 sleep 掩盖。
+> 9. Task 12 质量复审记录：`ReceiveContext.shutdown()` 目前只 dispose `ExpiryQueue`，`jmqx-dispatch` / `jmqx-cluster`
+>    boundedElastic、`MqttReceiveContext.loopResources`、`TimeAckManager`、traffic shaping handler 与 `MqttTransport`
+>    注册的 JVM shutdown hook 均未释放；同 JVM 反复建/停会累积线程与 hook。单列跟进，不在 Task 12 范围。
 
 **Files:**
 - Modify as needed: `ConnectProcessor` / `SessionManager` / `MqttSession` / `MqttConnection`
