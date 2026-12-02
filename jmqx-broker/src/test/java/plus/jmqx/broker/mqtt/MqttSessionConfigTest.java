@@ -4,7 +4,6 @@ import org.junit.jupiter.api.Test;
 import plus.jmqx.broker.mqtt.channel.SessionStatus;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 class MqttSessionConfigTest {
 
@@ -20,6 +19,7 @@ class MqttSessionConfigTest {
 
     @Test
     void destroyedStatusExists() {
-        assertNotNull(SessionStatus.valueOf("DESTROYED"));
+        assertEquals(SessionStatus.DESTROYED, SessionStatus.valueOf("DESTROYED"));
+        assertEquals(SessionStatus.OFFLINE.ordinal() + 1, SessionStatus.DESTROYED.ordinal());
     }
 }

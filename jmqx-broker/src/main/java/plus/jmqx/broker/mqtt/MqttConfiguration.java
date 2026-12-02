@@ -178,7 +178,7 @@ public class MqttConfiguration implements Configuration {
             .clusterMessageBufferSize(1024)
             .build();
 
-    // ========== 海量设备支撑配置（以下均为可选，默认 0 = 不限制） ==========
+    // ========== 海量设备支撑配置（以下均为可选；未特别说明时默认 0 = 不限制） ==========
 
     /**
      * 最大连接数限制，0=不限制
