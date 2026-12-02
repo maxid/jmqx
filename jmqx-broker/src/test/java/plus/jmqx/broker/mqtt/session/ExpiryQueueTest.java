@@ -55,6 +55,34 @@ class ExpiryQueueTest {
     }
 
     @Test
+    void cancellingWillDoesNotCancelSessionExpiry() {
+        ExpiryQueue queue = queue(100);
+        AtomicInteger sessionRuns = new AtomicInteger();
+        AtomicInteger willRuns = new AtomicInteger();
+        queue.schedule("c1", ExpiryQueue.TaskType.SESSION_EXPIRY, 1000L, sessionRuns::incrementAndGet);
+        queue.schedule("c1", ExpiryQueue.TaskType.WILL, 1000L, willRuns::incrementAndGet);
+        queue.cancel("c1", ExpiryQueue.TaskType.WILL);
+        queue.sweepOnce(1500L);
+        assertEquals(1, sessionRuns.get());
+        assertEquals(0, willRuns.get());
+        queue.dispose();
+    }
+
+    @Test
+    void taskFailureDoesNotStopSubsequentTasks() {
+        ExpiryQueue queue = queue(100);
+        AtomicInteger runs = new AtomicInteger();
+        queue.schedule("bad", ExpiryQueue.TaskType.SESSION_EXPIRY, 1000L,
+                () -> {
+                    throw new RuntimeException("boom");
+                });
+        queue.schedule("good", ExpiryQueue.TaskType.SESSION_EXPIRY, 1000L, runs::incrementAndGet);
+        queue.sweepOnce(1500L);
+        assertEquals(1, runs.get());
+        queue.dispose();
+    }
+
+    @Test
     void disposeIsIdempotentAndReportsDisposed() {
         ExpiryQueue queue = queue(100);
         queue.dispose();

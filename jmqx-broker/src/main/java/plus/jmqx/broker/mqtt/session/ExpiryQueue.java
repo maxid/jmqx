@@ -5,16 +5,16 @@ import reactor.core.Disposable;
 import reactor.core.scheduler.Scheduler;
 import reactor.core.scheduler.Schedulers;
 
-import java.util.Iterator;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 会话过期 / Will Delay 分桶调度队列
  * <p>
- * 按秒分桶，单线程周期扫描；每 tick 限批，避免大规模同时过期造成长停顿。
+ * 按 tickMillis 分桶，单线程周期扫描；每 tick 限批，避免大规模同时过期造成长停顿。
  *
  * @author maxid
  * @since 2026/12/2
@@ -40,8 +40,8 @@ public final class ExpiryQueue implements Disposable {
     private final int                                        maxTasksPerTick;
     private final boolean                                    ownsScheduler;
     private final Scheduler                                  scheduler;
-    private final ConcurrentHashMap<Long, ConcurrentHashMap<String, ExpiryTask>> buckets =
-            new ConcurrentHashMap<>();
+    private final ConcurrentSkipListMap<Long, ConcurrentHashMap<String, ExpiryTask>> buckets =
+            new ConcurrentSkipListMap<>();
     private final ConcurrentHashMap<String, ExpiryTask>                          tasks   =
             new ConcurrentHashMap<>();
     private final Disposable                                 ticker;
@@ -90,21 +90,19 @@ public final class ExpiryQueue implements Disposable {
      * @param action   任务动作
      */
     public void schedule(String key, TaskType type, long deadline, Runnable action) {
+        if (disposed) {
+            return;
+        }
         String taskKey = taskKey(key, type);
         long bucketKey = bucketOf(deadline);
         ExpiryTask task = new ExpiryTask(taskKey, bucketKey, action, new AtomicBoolean(false));
-        ExpiryTask old = tasks.put(taskKey, task);
-        if (old != null) {
-            old.cancelled.set(true);
-            removeFromBucket(old);
-        }
-        buckets.compute(bucketKey, (k, bucket) -> {
-            ConcurrentHashMap<String, ExpiryTask> target = bucket;
-            if (target == null) {
-                target = new ConcurrentHashMap<>();
+        tasks.compute(taskKey, (k, old) -> {
+            if (old != null) {
+                old.cancelled.set(true);
+                removeFromBucket(old);
             }
-            target.put(taskKey, task);
-            return target;
+            insertIntoBucket(bucketKey, taskKey, task);
+            return task;
         });
     }
 
@@ -115,11 +113,14 @@ public final class ExpiryQueue implements Disposable {
      * @param type 任务类型
      */
     public void cancel(String key, TaskType type) {
-        ExpiryTask task = tasks.remove(taskKey(key, type));
-        if (task != null) {
+        if (disposed) {
+            return;
+        }
+        tasks.computeIfPresent(taskKey(key, type), (k, task) -> {
             task.cancelled.set(true);
             removeFromBucket(task);
-        }
+            return null;
+        });
     }
 
     /**
@@ -130,22 +131,21 @@ public final class ExpiryQueue implements Disposable {
     void sweepOnce(long now) {
         long currentBucket = bucketOf(now);
         int processed = 0;
-        for (Long bucketKey : buckets.keySet()) {
-            if (bucketKey > currentBucket) {
-                continue;
-            }
-            ConcurrentHashMap<String, ExpiryTask> bucket = buckets.get(bucketKey);
-            if (bucket == null) {
-                continue;
-            }
-            Iterator<Map.Entry<String, ExpiryTask>> iterator = bucket.entrySet().iterator();
-            while (iterator.hasNext() && processed < maxTasksPerTick) {
-                Map.Entry<String, ExpiryTask> entry = iterator.next();
-                iterator.remove();
+        for (Map.Entry<Long, ConcurrentHashMap<String, ExpiryTask>> bucketEntry
+                : buckets.headMap(currentBucket, true).entrySet()) {
+            Long bucketKey = bucketEntry.getKey();
+            ConcurrentHashMap<String, ExpiryTask> bucket = bucketEntry.getValue();
+            for (Map.Entry<String, ExpiryTask> entry : bucket.entrySet()) {
+                if (processed >= maxTasksPerTick) {
+                    break;
+                }
                 processed++;
                 ExpiryTask task = entry.getValue();
-                tasks.remove(entry.getKey(), task);
-                if (task.cancelled.get()) {
+                boolean claimed = tasks.remove(entry.getKey(), task);
+                if (claimed) {
+                    removeFromBucket(bucketKey, entry.getKey(), task);
+                }
+                if (!claimed || task.cancelled.get()) {
                     continue;
                 }
                 try {
@@ -154,7 +154,7 @@ public final class ExpiryQueue implements Disposable {
                     log.warn("session expiry task error key={}", entry.getKey(), e);
                 }
             }
-            buckets.computeIfPresent(bucketKey, (k, b) -> b.isEmpty() ? null : b);
+            removeBucketIfEmpty(bucketKey, bucket);
             if (processed >= maxTasksPerTick) {
                 break;
             }
@@ -190,13 +190,51 @@ public final class ExpiryQueue implements Disposable {
         return disposed || (ticker != null && ticker.isDisposed());
     }
 
+    private void insertIntoBucket(long bucketKey, String taskKey, ExpiryTask task) {
+        for (;;) {
+            ConcurrentHashMap<String, ExpiryTask> bucket = buckets.get(bucketKey);
+            if (bucket == null) {
+                ConcurrentHashMap<String, ExpiryTask> fresh = new ConcurrentHashMap<>();
+                fresh.put(taskKey, task);
+                if (buckets.putIfAbsent(bucketKey, fresh) == null) {
+                    return;
+                }
+                continue;
+            }
+            synchronized (bucket) {
+                bucket.put(taskKey, task);
+                if (buckets.get(bucketKey) == bucket) {
+                    return;
+                }
+            }
+        }
+    }
+
     private void removeFromBucket(ExpiryTask task) {
-        ConcurrentHashMap<String, ExpiryTask> bucket = buckets.get(task.bucketKey());
+        removeFromBucket(task.bucketKey(), task.key(), task);
+    }
+
+    private void removeFromBucket(long bucketKey, String taskKey, ExpiryTask task) {
+        ConcurrentHashMap<String, ExpiryTask> bucket = buckets.get(bucketKey);
         if (bucket == null) {
             return;
         }
-        bucket.remove(task.key(), task);
-        buckets.computeIfPresent(task.bucketKey(), (k, b) -> b.isEmpty() ? null : b);
+        synchronized (bucket) {
+            bucket.remove(taskKey, task);
+            removeBucketIfEmptyLocked(bucketKey, bucket);
+        }
+    }
+
+    private void removeBucketIfEmpty(long bucketKey, ConcurrentHashMap<String, ExpiryTask> bucket) {
+        synchronized (bucket) {
+            removeBucketIfEmptyLocked(bucketKey, bucket);
+        }
+    }
+
+    private void removeBucketIfEmptyLocked(long bucketKey, ConcurrentHashMap<String, ExpiryTask> bucket) {
+        if (bucket.isEmpty()) {
+            buckets.remove(bucketKey, bucket);
+        }
     }
 
     private String taskKey(String key, TaskType type) {
