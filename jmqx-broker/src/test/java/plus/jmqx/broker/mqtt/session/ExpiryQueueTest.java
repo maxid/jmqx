@@ -1,6 +1,7 @@
 package plus.jmqx.broker.mqtt.session;
 
 import org.junit.jupiter.api.Test;
+import reactor.core.scheduler.Scheduler;
 import reactor.core.scheduler.Schedulers;
 
 import java.util.concurrent.CountDownLatch;
@@ -10,14 +11,17 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicIntegerArray;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ExpiryQueueTest {
 
+    private static final Scheduler TEST_SCHEDULER = Schedulers.newSingle("test-expiry", true);
+
     private ExpiryQueue queue(int maxPerTick) {
-        return new ExpiryQueue(1000L, maxPerTick, Schedulers.newSingle("test-expiry", true), false);
+        return new ExpiryQueue(1000L, maxPerTick, TEST_SCHEDULER, false);
     }
 
     @Test
@@ -101,6 +105,30 @@ class ExpiryQueueTest {
     }
 
     @Test
+    void scanBudgetLimitsNotYetDueEntries() {
+        ExpiryQueue queue = queue(2);
+        AtomicInteger runs = new AtomicInteger();
+        for (int i = 0; i < 6; i++) {
+            queue.schedule("c" + i, ExpiryQueue.TaskType.SESSION_EXPIRY, 1500L, runs::incrementAndGet);
+        }
+        assertEquals(2, queue.sweepOnce(1000L));
+        assertEquals(0, runs.get());
+        assertEquals(2, queue.sweepOnce(1000L));
+        assertEquals(0, runs.get());
+        int guard = 0;
+        while (queue.taskCount() > 0) {
+            int before = runs.get();
+            queue.sweepOnce(1500L);
+            assertTrue(runs.get() - before <= 2, "execution budget exceeded");
+            assertTrue(++guard <= 100, "sweep loop did not drain the queue");
+        }
+        assertEquals(6, runs.get());
+        assertEquals(0, queue.taskCount());
+        assertEquals(0, queue.bucketCount());
+        queue.dispose();
+    }
+
+    @Test
     void concurrentScheduleAndCancelLeavesNoResidue() throws Exception {
         ExpiryQueue queue = queue(1000);
         AtomicInteger runs = new AtomicInteger();
@@ -138,16 +166,66 @@ class ExpiryQueueTest {
             }
             stop.set(true);
             sweeping.get(10, TimeUnit.SECONDS);
+            queue.schedule("final", ExpiryQueue.TaskType.SESSION_EXPIRY, 0L, runs::incrementAndGet);
+            queue.sweepOnce(Long.MAX_VALUE);
+            assertEquals(0, queue.taskCount());
+            assertEquals(0, queue.bucketCount());
+            assertTrue(runs.get() > 0);
         } finally {
             stop.set(true);
             pool.shutdownNow();
+            queue.dispose();
         }
-        queue.schedule("final", ExpiryQueue.TaskType.SESSION_EXPIRY, 0L, runs::incrementAndGet);
-        queue.sweepOnce(Long.MAX_VALUE);
-        assertEquals(0, queue.taskCount());
-        assertEquals(0, queue.bucketCount());
-        assertTrue(runs.get() > 0);
-        queue.dispose();
+    }
+
+    @Test
+    void concurrentUniqueKeysRunExactlyOnce() throws Exception {
+        ExpiryQueue queue = queue(1000);
+        int producers = 4;
+        int perProducer = 5_000;
+        int total = producers * perProducer;
+        AtomicIntegerArray runs = new AtomicIntegerArray(total);
+        ExecutorService pool = Executors.newFixedThreadPool(producers + 1);
+        CountDownLatch start = new CountDownLatch(1);
+        AtomicBoolean stop = new AtomicBoolean(false);
+        try {
+            Future<?>[] scheduling = new Future<?>[producers];
+            for (int p = 0; p < producers; p++) {
+                int base = p * perProducer;
+                scheduling[p] = pool.submit(() -> {
+                    await(start);
+                    for (int i = 0; i < perProducer; i++) {
+                        int index = base + i;
+                        queue.schedule("k" + index, ExpiryQueue.TaskType.SESSION_EXPIRY, 0L,
+                                () -> runs.incrementAndGet(index));
+                    }
+                });
+            }
+            Future<?> sweeping = pool.submit(() -> {
+                await(start);
+                while (!stop.get()) {
+                    queue.sweepOnce(Long.MAX_VALUE);
+                }
+            });
+            start.countDown();
+            for (Future<?> future : scheduling) {
+                future.get(10, TimeUnit.SECONDS);
+            }
+            stop.set(true);
+            sweeping.get(10, TimeUnit.SECONDS);
+            for (int i = 0; i < 200 && queue.taskCount() > 0; i++) {
+                queue.sweepOnce(Long.MAX_VALUE);
+            }
+            assertEquals(0, queue.taskCount());
+            assertEquals(0, queue.bucketCount());
+            for (int i = 0; i < total; i++) {
+                assertEquals(1, runs.get(i), "task " + i + " should run exactly once");
+            }
+        } finally {
+            stop.set(true);
+            pool.shutdownNow();
+            queue.dispose();
+        }
     }
 
     private static void await(CountDownLatch latch) {
