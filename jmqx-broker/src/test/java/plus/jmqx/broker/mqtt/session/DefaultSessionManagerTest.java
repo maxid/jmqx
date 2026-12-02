@@ -7,14 +7,16 @@ import plus.jmqx.broker.mqtt.MqttConfiguration;
 import plus.jmqx.broker.mqtt.channel.MqttConnection;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
 import plus.jmqx.broker.mqtt.channel.SessionStatus;
+import plus.jmqx.broker.mqtt.message.SessionMessage;
 import plus.jmqx.broker.mqtt.registry.impl.DefaultMessageRegistry;
 import plus.jmqx.broker.mqtt.registry.impl.DefaultSessionRegistry;
 import plus.jmqx.broker.mqtt.registry.impl.DefaultTopicRegistry;
 
+import java.util.concurrent.ConcurrentHashMap;
+
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -143,6 +145,37 @@ class DefaultSessionManagerTest {
     }
 
     @Test
+    void connectReservationIsSingleUse() {
+        MqttConnection connection = MqttConnection.init(null, null);
+
+        assertTrue(connection.tryReserveConnect());
+        assertFalse(connection.tryReserveConnect());
+    }
+
+    @Test
+    void staleDisconnectGenerationIsIgnored() {
+        DefaultSessionManager manager = manager(config());
+        try {
+            MqttConnection first = MqttConnection.init(null, null);
+            MqttSession session = manager.connect(first, request("c-gen", false, 30)).session();
+            long staleGeneration = session.getGeneration();
+
+            MqttConnection second = MqttConnection.init(null, null);
+            manager.connect(second, request("c-gen", false, 30));
+            assertTrue(session.getGeneration() != staleGeneration);
+
+            manager.disconnect(session, (byte) 0x00, null, staleGeneration);
+            assertEquals(SessionStatus.ONLINE, session.getStatus());
+            assertSame(second, session.getMqttConnection());
+
+            manager.disconnect(session, (byte) 0x00, null, session.getGeneration());
+            assertEquals(SessionStatus.OFFLINE, session.getStatus());
+        } finally {
+            manager.shutdown();
+        }
+    }
+
+    @Test
     void zeroExpiryDestroysOnDetach() {
         DefaultSessionManager manager = manager(config());
         try {
@@ -198,19 +231,29 @@ class DefaultSessionManagerTest {
 
     @Test
     void staleDestroyDoesNotTouchNewSession() {
-        DefaultSessionManager manager = manager(config());
+        DefaultSessionRegistry registry = new DefaultSessionRegistry();
+        DefaultMessageRegistry messages = new DefaultMessageRegistry();
+        DefaultSessionManager manager = new DefaultSessionManager(config(), registry,
+                new DefaultTopicRegistry(), messages, null, session -> {
+        });
         try {
             MqttConnection first = MqttConnection.init(null, null);
-            MqttSession old = manager.connect(first, request("c-stale", false, 30)).session();
+            MqttSession old = manager.connect(first, request("c9", false, 30)).session();
+            assertSame(old, registry.get("c9"));
 
-            MqttConnection second = MqttConnection.init(null, null);
-            MqttSession fresh = manager.connect(second, request("c-stale", true, 30)).session();
-            assertNotSame(old, fresh);
+            MqttSession fresh = new MqttSession();
+            fresh.setClientId("c9");
+            fresh.setTopics(ConcurrentHashMap.newKeySet());
+            fresh.setStatus(SessionStatus.ONLINE);
+            registry.registry("c9", fresh);
+
+            messages.saveSessionMessage(SessionMessage.builder()
+                    .clientId("c9").topic("t").qos(0).body(new byte[]{1}).build());
 
             manager.destroy(old, SessionManager.DestroyReason.EXPIRED);
 
-            assertSame(fresh, manager.get("c-stale"));
-            assertEquals(SessionStatus.ONLINE, fresh.getStatus());
+            assertSame(fresh, registry.get("c9"));
+            assertEquals(1, messages.getSessionMessage("c9").size());
             assertEquals(SessionStatus.DESTROYED, old.getStatus());
         } finally {
             manager.shutdown();

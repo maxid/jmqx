@@ -66,14 +66,22 @@ public class DefaultSessionManager implements SessionManager {
 
     @Override
     public ConnectResult connect(MqttConnection connection, ConnectRequest request) {
-        MqttSession candidate = connection.currentSession();
-        if (candidate == null || candidate.getStatus() != SessionStatus.INIT) {
+        if (connection == null || request == null) {
+            throw new IllegalArgumentException("connection and request must not be null");
+        }
+        if (!connection.tryReserveConnect()) {
             connection.close();
             throw new IllegalStateException("CONNECT is only allowed once per connection");
         }
         String clientId = request.clientId();
         if (clientId == null) {
+            connection.close();
             throw new IllegalArgumentException("clientId must be resolved before connect");
+        }
+        MqttSession candidate = connection.currentSession();
+        if (candidate == null || candidate.getStatus() != SessionStatus.INIT) {
+            connection.close();
+            throw new IllegalStateException("CONNECT is only allowed once per connection");
         }
         ReentrantLock lock = lock(clientId);
         lock.lock();
@@ -101,7 +109,7 @@ public class DefaultSessionManager implements SessionManager {
                 sessionPresent = true;
                 MetricsManagerHolder.get().recordSessionResumed();
             } else {
-                session = connection.currentSession();
+                session = candidate;
                 session.initFromConnect(request);
                 connection.attach(session);
                 sessionRegistry.registry(clientId, session);
@@ -125,7 +133,7 @@ public class DefaultSessionManager implements SessionManager {
     }
 
     @Override
-    public void disconnect(MqttSession session, byte reasonCode, Long sessionExpiryOverride) {
+    public void disconnect(MqttSession session, byte reasonCode, Long sessionExpiryOverride, long expectedGeneration) {
         if (session == null || session.getClientId() == null) {
             return;
         }
@@ -133,6 +141,9 @@ public class DefaultSessionManager implements SessionManager {
         lock.lock();
         try {
             if (sessionRegistry.get(session.getClientId()) != session) {
+                return;
+            }
+            if (session.getGeneration() != expectedGeneration) {
                 return;
             }
             if (reasonCode == 0x00) {
@@ -266,8 +277,11 @@ public class DefaultSessionManager implements SessionManager {
                         session.setWill(null);
                     }
                 } finally {
-                    destroyInternal(session, DestroyReason.EXPIRED);
-                    MetricsManagerHolder.get().recordSessionExpired();
+                    try {
+                        destroyInternal(session, DestroyReason.EXPIRED);
+                    } finally {
+                        MetricsManagerHolder.get().recordSessionExpired();
+                    }
                 }
             } finally {
                 lock.unlock();
@@ -330,7 +344,7 @@ public class DefaultSessionManager implements SessionManager {
 
     private MqttProperties willProperties(MqttSession.Will will) {
         MqttProperties properties = new MqttProperties();
-        if (will.getMessageExpiryInterval() > 0) {
+        if (will.getMessageExpiryInterval() != 0) {
             properties.add(new MqttProperties.IntegerProperty(
                     MqttProperties.MqttPropertyType.PUBLICATION_EXPIRY_INTERVAL.value(),
                     will.getMessageExpiryInterval()));
@@ -412,8 +426,8 @@ public class DefaultSessionManager implements SessionManager {
         Set<String> topicFilters = topics == null ? Set.of() : topics.stream()
                 .map(SubscribeTopic::getTopicFilter)
                 .collect(Collectors.toSet());
-        topicRegistry.clear(session);
         if (topics != null) {
+            topicRegistry.clear(session);
             topics.clear();
         }
         if (registered) {

@@ -25,13 +25,25 @@ public interface SessionManager {
     ConnectResult connect(MqttConnection connection, ConnectRequest request);
 
     /**
-     * 客户端 DISCONNECT
+     * 客户端 DISCONNECT（带来源消息的会话 generation 快照，用于丢弃被接管连接的迟到报文）
+     *
+     * @param session               会话
+     * @param reasonCode            DISCONNECT 原因码
+     * @param sessionExpiryOverride DISCONNECT 中的 Session Expiry（可空）
+     * @param expectedGeneration    消息入队时的 session.generation
+     */
+    void disconnect(MqttSession session, byte reasonCode, Long sessionExpiryOverride, long expectedGeneration);
+
+    /**
+     * 客户端 DISCONNECT（以当前 generation 作为期望值）
      *
      * @param session               会话
      * @param reasonCode            DISCONNECT 原因码
      * @param sessionExpiryOverride DISCONNECT 中的 Session Expiry（可空）
      */
-    void disconnect(MqttSession session, byte reasonCode, Long sessionExpiryOverride);
+    default void disconnect(MqttSession session, byte reasonCode, Long sessionExpiryOverride) {
+        disconnect(session, reasonCode, sessionExpiryOverride, session == null ? 0L : session.getGeneration());
+    }
 
     /**
      * 网络连接关闭

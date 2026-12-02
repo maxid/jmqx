@@ -121,6 +121,7 @@ public class MqttMessageDispatcher implements MessageDispatcher {
         MqttMessage message = wrapper.getMessage();
         MqttMessageType messageType = message.fixedHeader().messageType();
         initSession(session, message, messageType);
+        wrapper.setGeneration(session.getGeneration());
         wrapper.setSession(session);
         if (messageType == MqttMessageType.PUBLISH) {
             emitAndRecord(this.publishAcceptor, wrapper, true);
@@ -194,6 +195,10 @@ public class MqttMessageDispatcher implements MessageDispatcher {
 
     /**
      * 初始化会话
+     * <p>
+     * 仅对 INIT 占位会话写入 clientId/username：CONNECT 分发在 event loop 上串行执行，
+     * 首次 CONNECT 时占位会话必为 INIT；重复 CONNECT 不会改键污染 registry。
+     * ConnectProcessor 随后会用解析后的 clientId 覆盖该值。
      *
      * @param session     会话
      * @param mqttMessage Mqtt 消息
@@ -234,6 +239,12 @@ public class MqttMessageDispatcher implements MessageDispatcher {
         int activeCount = active.incrementAndGet();
         recordPoolSnapshot(pool, pending.get(), activeCount, threads, overflow.get());
         try {
+            MqttSession wrapperSession = wrapper.getSession();
+            if (wrapperSession != null && wrapper.getGeneration() != wrapperSession.getGeneration()) {
+                log.debug("drop stale {} message for clientId={} (gen {} -> {})", messageType,
+                        wrapperSession.getClientId(), wrapper.getGeneration(), wrapperSession.getGeneration());
+                return;
+            }
             MessageProcessor<MqttMessage> processor = processorMap.get(messageType);
             if (processor == null) {
                 processor = defaultProcessor;

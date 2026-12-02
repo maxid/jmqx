@@ -40,5 +40,9 @@ public class MessageWrapper<T extends MqttMessage> {
      * MQTT 会话
      */
     private       MqttSession       session;
+    /**
+     * 消息入队时会话 generation 快照，用于处理阶段丢弃被接管连接的迟到消息
+     */
+    private       long              generation;
 
 }

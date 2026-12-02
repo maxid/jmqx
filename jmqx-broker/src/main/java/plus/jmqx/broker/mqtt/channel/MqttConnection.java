@@ -17,6 +17,7 @@ import reactor.netty.Connection;
 
 import java.lang.reflect.Constructor;
 import java.time.Duration;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 /**
@@ -36,6 +37,7 @@ public class MqttConnection {
     private volatile MqttSession   session;
     private volatile boolean       superseded;
     private volatile Disposable    closeDisposable;
+    private final AtomicBoolean    connectReserved = new AtomicBoolean(false);
 
     /**
      * 创建网络连接（允许 null，便于单元测试）
@@ -88,6 +90,15 @@ public class MqttConnection {
      */
     public void markSuperseded() {
         this.superseded = true;
+    }
+
+    /**
+     * 原子预留本连接的唯一一次 CONNECT 处理权
+     *
+     * @return true 预留成功；false 本连接已处理过 CONNECT
+     */
+    public boolean tryReserveConnect() {
+        return connectReserved.compareAndSet(false, true);
     }
 
     /**
