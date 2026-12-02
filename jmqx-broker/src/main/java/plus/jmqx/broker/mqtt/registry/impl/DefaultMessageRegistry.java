@@ -102,6 +102,17 @@ public class DefaultMessageRegistry implements MessageRegistry {
     }
 
     /**
+     * 是否存在待投递的离线会话消息（只读，O(1)，不消费）
+     *
+     * @param clientId 设备 ID
+     * @return 是否存在
+     */
+    public boolean hasSessionMessage(String clientId) {
+        Queue<SessionMessage> queue = sessionMessages.get(clientId);
+        return queue != null && !queue.isEmpty();
+    }
+
+    /**
      * 保存会话消息（受上限约束）
      *
      * @param sessionMessage 会话消息

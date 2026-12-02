@@ -164,8 +164,11 @@ class DefaultSessionManagerTest {
             session.setConnectTime(System.currentTimeMillis());
             MqttConnection second = MqttConnection.init(null, null);
 
-            assertThrows(SessionManager.ConnectRejectedException.class,
+            SessionManager.ConnectRejectedException rejected = assertThrows(
+                    SessionManager.ConnectRejectedException.class,
                     () -> manager.connect(second, request("c-protect", false, 30)));
+            assertEquals(MqttConnectReturnCode.CONNECTION_REFUSED_CLIENT_IDENTIFIER_NOT_VALID.byteValue(),
+                    rejected.reasonCode());
             assertSame(first, session.getMqttConnection());
         } finally {
             manager.shutdown();

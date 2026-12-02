@@ -108,10 +108,14 @@ class Mqtt5SessionLifecycleTest {
             throw new AssertionError("context missing while awaiting session absent: " + clientId);
         }
         session = ctx.getSessionRegistry().get(clientId);
+        if (session == null) {
+            // 会话恰在循环退出与终检之间消失
+            return;
+        }
         throw new AssertionError("session still present: " + clientId
-                + (session == null ? "" : " status=" + session.getStatus()
+                + " status=" + session.getStatus()
                 + " expireAt=" + session.getExpireAt()
-                + " now=" + System.currentTimeMillis()));
+                + " now=" + System.currentTimeMillis());
     }
 
     private static void awaitOfflineQueue(MqttConfiguration config, String clientId, Duration timeout) {
@@ -124,8 +128,10 @@ class Mqtt5SessionLifecycleTest {
                 throw new AssertionError("context missing while awaiting offline queue: " + clientId);
             }
             plus.jmqx.broker.mqtt.channel.MqttSession session = ctx.getSessionRegistry().get(clientId);
+            plus.jmqx.broker.mqtt.registry.MessageRegistry registry = ctx.getMessageRegistry();
             if (session != null && session.getStatus() == plus.jmqx.broker.mqtt.channel.SessionStatus.OFFLINE
-                    && !ctx.getMessageRegistry().getSessionMessage(clientId).isEmpty()) {
+                    && registry instanceof plus.jmqx.broker.mqtt.registry.impl.DefaultMessageRegistry dmr
+                    && dmr.hasSessionMessage(clientId)) {
                 return;
             }
             try {
