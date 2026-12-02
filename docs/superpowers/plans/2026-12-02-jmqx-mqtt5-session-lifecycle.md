@@ -2956,9 +2956,9 @@ import plus.jmqx.broker.mqtt.session.SessionManager;
         if (session == null || !connection.isCurrent(session)) {
             return;
         }
-        if (session.getStatus() == SessionStatus.INIT
-                && message.getMessage().fixedHeader().messageType() != MqttMessageType.CONNECT) {
-            // CONNECT 尚未完成（resume 前 placeholder 仍为 INIT），其余报文一律丢弃
+        if (message.getMessage().fixedHeader().messageType() != MqttMessageType.CONNECT
+                && session.getStatus() != SessionStatus.ONLINE) {
+            // CONNECT 尚未完成或会话不在线：丢弃流水线报文
             return;
         }
         this.accept(session, message);
@@ -3759,6 +3759,9 @@ git commit -m "test(v5): 增加 raw Netty 会话生命周期网络测试"
 >    `session.getStatus()` 与 `sessionRegistry.get(clientId) == session`，不匹配则丢弃并释放 payload。
 > 8. `connect` 成功返回后立即 `incrementConnections()`，再检查 `connection.active()`；若已关闭则
 >    `detach(connection)` 配对递减并返回，不派发 onConnect。
+> 9. 本地 KICK 必须走 `SessionManager.connect` 的 takeover（markSuperseded + detachSession + generation++），
+>    删除旧的 `takeOverSession` 直关路径；keepalive 读空闲只关闭 TCP，由 `onDispose(detach)` 统一处理。
+>    旧 `close()` 删除后，CLUSTER_CLOSE 与旧关闭路径的并发双计窗口自然收敛。
 
 **Files:**
 - Rewrite: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/impl/ConnectProcessor.java`
