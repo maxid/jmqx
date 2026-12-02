@@ -4282,6 +4282,18 @@ git commit -m "feat(v5): Bootstrap 关闭会话调度器并补充示例配置映
 
 ## Task 13: 全量回归与网络测试修正
 
+> **Task 10 质量复审遗留（非阻塞，回归阶段评估）**
+> 1. `ConnectProcessor.sendOfflineMessage` 的“registry 身份检查 + 逐条回填”非原子：cleanStart 接管与回填并发时，
+>    尾部消息可能在新会话队列中滞留。修复方向：整段回填放进 `sessionMessages.compute(clientId, ...)`，
+>    或在 destroy 清理与回填外层统一使用 `synchronized(session)`。
+> 2. 回填前 `isCurrent` 检查通过、`connection.write` 时被 takeover，write 静默 no-op 但循环前进，恢复式接管下会丢单条；
+>    可让 write 返回是否写入，未写入时从当前索引回填。
+> 3. `placeholder.disposableClose()` 作用于共享会话，极端 takeover 时序下可能取消后继连接的 pre-auth 关闭定时器；
+>    建议改为对来源 connection 作用。
+> 4. `incrementConnectionsSafely` 失败被吞而递减仍执行，自定义 MetricsManager 异常时计数可能为 -1。
+> 5. `dispatchConnectionLost` 在读迟到续作时使用共享会话当时的 clientId/username，事件元数据可能属于新会话。
+> 6. Probe6/Probe7（迟到 CONNECT 续作不得作用于后继连接）目前只有 `sourceConnection` 单测，缺 raw-socket 集成回归。
+
 **Files:**
 - Modify as needed: `ConnectProcessor` / `SessionManager` / `MqttSession` / `MqttConnection`
 
