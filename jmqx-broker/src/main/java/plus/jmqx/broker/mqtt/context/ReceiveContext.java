@@ -16,6 +16,7 @@ import plus.jmqx.broker.mqtt.registry.MessageRegistry;
 import plus.jmqx.broker.mqtt.registry.SessionRegistry;
 import plus.jmqx.broker.mqtt.registry.TopicRegistry;
 import plus.jmqx.broker.mqtt.retry.TimeAckManager;
+import plus.jmqx.broker.mqtt.session.SessionManager;
 
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
@@ -118,5 +119,20 @@ public interface ReceiveContext<C extends Configuration> extends BiConsumer<Mqtt
      * @param consumer 订阅回调
      */
     void dispatch(Consumer<PlatformDispatcher> consumer);
+
+    /**
+     * 会话生命周期管理
+     *
+     * @return 会话管理器
+     */
+    default SessionManager getSessionManager() {
+        return null;
+    }
+
+    /**
+     * 关闭上下文资源
+     */
+    default void shutdown() {
+    }
 
 }

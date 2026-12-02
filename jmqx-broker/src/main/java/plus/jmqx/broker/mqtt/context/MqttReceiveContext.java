@@ -7,7 +7,9 @@ import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
 import plus.jmqx.broker.cluster.ClusterReceiver;
 import plus.jmqx.broker.mqtt.MqttConfiguration;
+import plus.jmqx.broker.mqtt.channel.MqttConnection;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
+import plus.jmqx.broker.mqtt.channel.SessionStatus;
 import plus.jmqx.broker.mqtt.message.MessageWrapper;
 import plus.jmqx.broker.mqtt.message.dispatch.PingReqHandler;
 import plus.jmqx.broker.mqtt.transport.Transport;
@@ -40,21 +42,63 @@ public class MqttReceiveContext extends AbstractReceiveContext<MqttConfiguration
     }
 
     /**
-     * 绑定会话并订阅其入站消息流
+     * 绑定连接并订阅其入站消息流
      *
-     * @param session 会话
+     * @param connection 网络连接
      */
-    public void apply(MqttSession session) {
-        session.registryDelayTcpClose()
-                .getConnection()
-                .inbound()
+    public void apply(MqttConnection connection) {
+        MqttSession session = connection.currentSession();
+        if (session == null) {
+            return;
+        }
+        session.registryDelayTcpClose();
+        connection.getConnection().inbound()
                 .receiveObject()
                 .cast(MqttMessage.class)
                 .onErrorContinue((err, msg) -> log.error("on message error {}", msg, err))
                 .filter(mqttMessage -> mqttMessage.decoderResult().isSuccess())
                 .subscribe(
-                        mqttMessage -> this.accept(session, new MessageWrapper<>(mqttMessage, System.currentTimeMillis(), Boolean.FALSE)),
-                        err -> onInboundTerminalError(session, err));
+                        mqttMessage -> {
+                            // 连接已被接管/销毁时，currentSession 为 null 或不再是当前绑定；丢弃迟到入站消息
+                            MqttSession current = connection.currentSession();
+                            if (current == null || !connection.isCurrent(current)) {
+                                return;
+                            }
+                            this.accept(connection,
+                                    new MessageWrapper<>(mqttMessage, System.currentTimeMillis(), Boolean.FALSE));
+                        },
+                        err -> onInboundTerminalError(connection.currentSession(), err));
+    }
+
+    /**
+     * 兼容旧入口
+     *
+     * @param session 会话
+     */
+    @Deprecated
+    public void apply(MqttSession session) {
+        if (session.getMqttConnection() != null) {
+            apply(session.getMqttConnection());
+        }
+    }
+
+    /**
+     * 按连接当前会话分发
+     *
+     * @param connection 网络连接
+     * @param message    消息包装
+     */
+    public void accept(MqttConnection connection, MessageWrapper<MqttMessage> message) {
+        MqttSession session = connection.currentSession();
+        if (session == null || !connection.isCurrent(session)) {
+            return;
+        }
+        if (session.getStatus() == SessionStatus.INIT
+                && message.getMessage().fixedHeader().messageType() != MqttMessageType.CONNECT) {
+            // CONNECT 尚未完成（resume 前 placeholder 仍为 INIT），其余报文一律丢弃
+            return;
+        }
+        this.accept(session, message);
     }
 
     /**
@@ -76,6 +120,9 @@ public class MqttReceiveContext extends AbstractReceiveContext<MqttConfiguration
     }
 
     private void onInboundTerminalError(MqttSession session, Throwable err) {
+        if (session == null) {
+            return;
+        }
         if (isBenignDisconnect(err)) {
             log.debug("Session inbound closed: clientId={}, {}", session.getClientId(), err.toString());
             return;

@@ -6,7 +6,7 @@ import io.netty.channel.WriteBufferWaterMark;
 import io.netty.handler.codec.mqtt.MqttDecoder;
 import io.netty.handler.codec.mqtt.MqttEncoder;
 import plus.jmqx.broker.mqtt.MqttConfiguration;
-import plus.jmqx.broker.mqtt.channel.MqttSession;
+import plus.jmqx.broker.mqtt.channel.MqttConnection;
 import plus.jmqx.broker.mqtt.context.MqttReceiveContext;
 import plus.jmqx.broker.mqtt.transport.handler.OptionHandler;
 import plus.jmqx.broker.mqtt.transport.receiver.Receiver;
@@ -72,7 +72,7 @@ public class MqttReceiver extends OptionHandler implements Receiver {
                     connection.addHandlerFirst(MqttEncoder.INSTANCE)
                             .addHandlerFirst(new MqttDecoder(config.getMessageMaxSize()))
                             .addHandlerFirst(context.getTrafficHandlerLoader().get());
-                    context.apply(MqttSession.init(connection, context.getTimeAckManager()));
+                    context.apply(MqttConnection.init(connection, context.getTimeAckManager()));
                 });
     }
 

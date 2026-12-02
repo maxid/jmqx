@@ -15,10 +15,12 @@ import plus.jmqx.broker.cluster.ClusterRegistry;
 import plus.jmqx.broker.cluster.impl.DefaultClusterRegistry;
 import plus.jmqx.broker.config.Configuration;
 import plus.jmqx.broker.mqtt.MqttConfiguration;
+import plus.jmqx.broker.mqtt.channel.SessionStatus;
 import plus.jmqx.broker.mqtt.channel.traffic.TrafficHandlerLoader;
 import plus.jmqx.broker.mqtt.channel.traffic.impl.CacheTrafficHandlerLoader;
 import plus.jmqx.broker.mqtt.channel.traffic.impl.LazyTrafficHandlerLoader;
 import plus.jmqx.broker.mqtt.message.MessageDispatcher;
+import plus.jmqx.broker.mqtt.message.dispatch.ConnectionLostMessage;
 import plus.jmqx.broker.mqtt.message.dispatch.PlatformDispatcher;
 import plus.jmqx.broker.mqtt.message.impl.MqttMessageDispatcher;
 import plus.jmqx.broker.mqtt.registry.EventRegistry;
@@ -30,6 +32,8 @@ import plus.jmqx.broker.mqtt.registry.impl.DefaultSessionRegistry;
 import plus.jmqx.broker.mqtt.registry.impl.DefaultTopicRegistry;
 import plus.jmqx.broker.mqtt.registry.impl.Event;
 import plus.jmqx.broker.mqtt.retry.TimeAckManager;
+import plus.jmqx.broker.mqtt.session.DefaultSessionManager;
+import plus.jmqx.broker.mqtt.session.SessionManager;
 import plus.jmqx.broker.mqtt.transport.Transport;
 import reactor.netty.resources.LoopResources;
 
@@ -108,6 +112,10 @@ public abstract class AbstractReceiveContext<T extends Configuration> implements
      * MQTT 认证执行器
      */
     private final AuthExecutor         authExecutor;
+    /**
+     * 会话生命周期管理
+     */
+    private final SessionManager       sessionManager;
 
     /**
      * 创建接收上下文并初始化各组件
@@ -132,6 +140,7 @@ public abstract class AbstractReceiveContext<T extends Configuration> implements
         this.aclExecutor = aclExecutor();
         this.authManager = authManager();
         this.authExecutor = authExecutor();
+        this.sessionManager = sessionManager();
     }
 
     /**
@@ -308,6 +317,48 @@ public abstract class AbstractReceiveContext<T extends Configuration> implements
      */
     private AuthExecutor authExecutor() {
         return new AuthExecutor(authManager, configuration);
+    }
+
+    /**
+     * 创建会话生命周期管理
+     *
+     * @return 会话管理器
+     */
+    protected SessionManager sessionManager() {
+        if (!(configuration instanceof MqttConfiguration mqttConfiguration)) {
+            return null;
+        }
+        return new DefaultSessionManager(mqttConfiguration, sessionRegistry, topicRegistry,
+                messageRegistry, clusterRegistry, session -> {
+                    eventRegistry.registry(Event.CLOSE, session, null, this);
+                    dispatch(dispatcher -> dispatcher.onConnectionLost(ConnectionLostMessage.builder()
+                                    .clientId(session.getClientId())
+                                    .username(session.getUsername())
+                                    .status(SessionStatus.OFFLINE)
+                                    .build())
+                            .subscribeOn(contextHolder().getDispatchScheduler())
+                            .subscribe());
+                });
+    }
+
+    /**
+     * 获取会话生命周期管理
+     *
+     * @return 会话管理器
+     */
+    @Override
+    public SessionManager getSessionManager() {
+        return sessionManager;
+    }
+
+    /**
+     * 关闭上下文资源
+     */
+    @Override
+    public void shutdown() {
+        if (sessionManager != null) {
+            sessionManager.shutdown();
+        }
     }
 
 }

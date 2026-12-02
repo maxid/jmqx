@@ -6,7 +6,6 @@ import io.netty.handler.codec.mqtt.MqttQoS;
 import lombok.extern.slf4j.Slf4j;
 import plus.jmqx.broker.cluster.impl.DefaultClusterRegistry;
 import plus.jmqx.broker.mqtt.MqttConfiguration;
-import plus.jmqx.broker.mqtt.channel.MqttSession;
 import plus.jmqx.broker.mqtt.context.MqttReceiveContext;
 import plus.jmqx.broker.mqtt.message.CloseMqttMessage;
 import plus.jmqx.broker.mqtt.message.HeapMqttMessage;
@@ -14,6 +13,7 @@ import plus.jmqx.broker.mqtt.message.MessageDispatcher;
 import plus.jmqx.broker.mqtt.message.MessageWrapper;
 import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
 import plus.jmqx.broker.mqtt.message.SubscribeTopicMessage;
+import plus.jmqx.broker.mqtt.session.SessionManager;
 import plus.jmqx.broker.mqtt.util.JacksonUtil;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
@@ -83,7 +83,14 @@ public class ClusterReceiver {
                                 } else {
                                     CloseMqttMessage closeMqttMessage = (CloseMqttMessage) message.getMessage();
                                     Optional.ofNullable(context.getSessionRegistry().get(closeMqttMessage.getClientId()))
-                                            .ifPresent(MqttSession::close);
+                                            .ifPresent(session -> {
+                                                SessionManager manager = context.getSessionManager();
+                                                if (manager != null) {
+                                                    manager.destroy(session, SessionManager.DestroyReason.CLUSTER_CLOSE);
+                                                } else {
+                                                    session.close();
+                                                }
+                                            });
                                 }
                             } finally {
                                 cluster.onMessageConsumed();
