@@ -78,15 +78,14 @@ public class MessageUtils {
      * @return {@link MqttPublishMessage} 发布消息
      */
     public static MqttPublishMessage wrapPublishMessage(MqttPublishMessage message, MqttQoS mqttQoS, int messageId) {
-        MqttPublishVariableHeader srcVariableHeader = message.variableHeader();
-        MqttFixedHeader srcFixedHeader = message.fixedHeader();
-        MqttFixedHeader fixedHeader = new MqttFixedHeader(srcFixedHeader.messageType(), false, mqttQoS, false, srcFixedHeader.remainingLength());
-        MqttPublishVariableHeader variableHeader = new MqttPublishVariableHeader(srcVariableHeader.topicName(), messageId, srcVariableHeader.properties());
-        return new MqttPublishMessage(fixedHeader, variableHeader, message.payload().copy());
+        return wrapPublishMessage(message, mqttQoS, messageId, MqttVersion.MQTT_5.protocolLevel());
     }
 
     /**
      * 按目标协议版本包装发布消息；v3 目标剥离 MQTT 5 Properties
+     * <p>
+     * v5 目标复用源消息的 {@link MqttProperties} 实例（只读，调用方不得按目标修改；
+     * 需要按目标修改属性时请先复制）。v3 目标统一使用 {@link MqttProperties#NO_PROPERTIES}。
      *
      * @param message         源发布消息
      * @param mqttQoS         下发 QoS

@@ -3,13 +3,20 @@ package plus.jmqx.broker.mqtt;
 import io.netty.handler.codec.mqtt.MqttConnAckMessage;
 import io.netty.handler.codec.mqtt.MqttConnectReturnCode;
 import io.netty.handler.codec.mqtt.MqttProperties;
+import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import io.netty.handler.codec.mqtt.MqttVersion;
 import org.junit.jupiter.api.Test;
+import plus.jmqx.broker.mqtt.channel.MqttSession;
 import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
+import plus.jmqx.broker.mqtt.message.RetainMessage;
+import plus.jmqx.broker.mqtt.message.SessionMessage;
+import plus.jmqx.broker.mqtt.util.JacksonUtil;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * MQTT 3.x/5 协议兼容性单元测试
@@ -84,11 +91,94 @@ class MqttProtocolCompatibilityTest {
                         source, io.netty.handler.codec.mqtt.MqttQoS.AT_MOST_ONCE, 0,
                         MqttVersion.MQTT_5.protocolLevel());
 
-        assertSame(io.netty.handler.codec.mqtt.MqttProperties.NO_PROPERTIES, v3.variableHeader().properties());
-        org.junit.jupiter.api.Assertions.assertNotNull(
-                v5.variableHeader().properties().getProperty(
-                        io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.CONTENT_TYPE.value()));
-        io.netty.util.ReferenceCountUtil.release(source);
+        try {
+            assertSame(io.netty.handler.codec.mqtt.MqttProperties.NO_PROPERTIES, v3.variableHeader().properties());
+            assertNotNull(
+                    v5.variableHeader().properties().getProperty(
+                            io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.CONTENT_TYPE.value()));
+        } finally {
+            io.netty.util.ReferenceCountUtil.release(v3.payload());
+            io.netty.util.ReferenceCountUtil.release(v5.payload());
+            io.netty.util.ReferenceCountUtil.release(source);
+        }
+    }
+
+    /**
+     * 校验 RetainMessage 按目标协议版本构造 PUBLISH 属性
+     */
+    @Test
+    void retainMessageBuildsVersionSpecificProperties() {
+        RetainMessage retainMessage = RetainMessage.builder()
+                .topic("t/retain")
+                .qos(1)
+                .body("x".getBytes())
+                .retain(true)
+                .userProperties(JacksonUtil.map2Json(java.util.Map.of("k", "v")))
+                .build();
+        MqttPublishMessage v3 = retainMessage.toPublishMessage(
+                stubSession(MqttVersion.MQTT_3_1_1.protocolLevel()), 1);
+        MqttPublishMessage v5 = retainMessage.toPublishMessage(
+                stubSession(MqttVersion.MQTT_5.protocolLevel()), 1);
+        try {
+            assertSame(MqttProperties.NO_PROPERTIES, v3.variableHeader().properties());
+            assertNotNull(v5.variableHeader().properties().getProperty(
+                    MqttProperties.MqttPropertyType.USER_PROPERTY.value()));
+
+            assertEquals("t/retain", v3.variableHeader().topicName());
+            assertEquals("t/retain", v5.variableHeader().topicName());
+            assertTrue(v3.fixedHeader().isRetain());
+            assertTrue(v5.fixedHeader().isRetain());
+            assertEquals(v3.fixedHeader().qosLevel(), v5.fixedHeader().qosLevel());
+            assertTrue(v3.variableHeader().packetId() > 0);
+            assertTrue(v5.variableHeader().packetId() > 0);
+            assertEquals(v3.variableHeader().packetId(), v5.variableHeader().packetId());
+        } finally {
+            io.netty.util.ReferenceCountUtil.release(v3.payload());
+            io.netty.util.ReferenceCountUtil.release(v5.payload());
+        }
+    }
+
+    /**
+     * 校验 SessionMessage 按目标协议版本构造离线 PUBLISH 属性
+     */
+    @Test
+    void sessionMessageBuildsVersionSpecificProperties() {
+        SessionMessage sessionMessage = SessionMessage.builder()
+                .clientId("c1")
+                .topic("t/offline")
+                .qos(1)
+                .body("x".getBytes())
+                .retain(false)
+                .userProperties(JacksonUtil.map2Json(java.util.Map.of("k", "v")))
+                .build();
+        MqttPublishMessage v3 = sessionMessage.toPublishMessage(stubSession(MqttVersion.MQTT_3_1_1.protocolLevel()));
+        MqttPublishMessage v5 = sessionMessage.toPublishMessage(stubSession(MqttVersion.MQTT_5.protocolLevel()));
+        try {
+            assertSame(MqttProperties.NO_PROPERTIES, v3.variableHeader().properties());
+            assertNotNull(v5.variableHeader().properties().getProperty(
+                    MqttProperties.MqttPropertyType.USER_PROPERTY.value()));
+
+            assertEquals("t/offline", v3.variableHeader().topicName());
+            assertEquals("t/offline", v5.variableHeader().topicName());
+            assertFalse(v3.fixedHeader().isRetain());
+            assertFalse(v5.fixedHeader().isRetain());
+            assertEquals(v3.fixedHeader().qosLevel(), v5.fixedHeader().qosLevel());
+            assertTrue(v3.variableHeader().packetId() > 0);
+            assertTrue(v5.variableHeader().packetId() > 0);
+            assertEquals(v3.variableHeader().packetId(), v5.variableHeader().packetId());
+        } finally {
+            io.netty.util.ReferenceCountUtil.release(v3.payload());
+            io.netty.util.ReferenceCountUtil.release(v5.payload());
+        }
+    }
+
+    private static MqttSession stubSession(byte protocolVersion) {
+        MqttSession session = new MqttSession();
+        session.setClientId("c1");
+        session.setProtocolVersion(protocolVersion);
+        session.setAtomicInteger(new java.util.concurrent.atomic.AtomicInteger(0));
+        session.setQos2MsgCache(new java.util.concurrent.ConcurrentHashMap<>());
+        return session;
     }
 
     private static io.netty.handler.codec.mqtt.MqttPublishMessage outerPublish(
