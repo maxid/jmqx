@@ -3921,7 +3921,9 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
             session.getConnection().onReadIdle(idleTimeout, () -> {
                 MqttConnection current = session.getMqttConnection();
                 if (current != null) {
-                    context.getSessionManager().detach(current);
+                    // 关闭 TCP，由下方 onDispose(detach) 统一走 SessionManager.detach：
+                    // 此时连接已 dispose，满足 clearConnectionState 的前置条件，且 detach 的绑定校验可防重复
+                    current.close();
                 }
             });
         }
