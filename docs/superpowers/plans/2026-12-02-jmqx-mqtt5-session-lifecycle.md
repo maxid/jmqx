@@ -2956,6 +2956,11 @@ import plus.jmqx.broker.mqtt.session.SessionManager;
         if (session == null || !connection.isCurrent(session)) {
             return;
         }
+        if (session.getStatus() == SessionStatus.INIT
+                && message.getMessage().fixedHeader().messageType() != MqttMessageType.CONNECT) {
+            // CONNECT 尚未完成（resume 前 placeholder 仍为 INIT），其余报文一律丢弃
+            return;
+        }
         this.accept(session, message);
     }
 ```
@@ -2964,6 +2969,7 @@ import plus.jmqx.broker.mqtt.session.SessionManager;
 
 ```java
 import plus.jmqx.broker.mqtt.channel.MqttConnection;
+import plus.jmqx.broker.mqtt.channel.SessionStatus;
 ```
 
 `onInboundTerminalError` 增加 null 保护：
@@ -3940,6 +3946,11 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
                 header.keepAliveTimeSeconds(), header.isCleanSession(), requestedExpiry, will);
         ConnectResult result = context.getSessionManager().connect(connection, request);
         MqttSession session = result.session();
+        if (connection.getConnection() != null && !connection.active()) {
+            // 鉴权/并发 CONNECT 期间 TCP 已关闭：回滚绑定，避免留下 ONLINE 幽灵会话
+            context.getSessionManager().detach(connection);
+            return;
+        }
 
         MqttConfiguration mqttConfig = context.getConfiguration();
         if (mqttConfig.getMaxInflightQos2() != null && mqttConfig.getMaxInflightQos2() > 0) {
