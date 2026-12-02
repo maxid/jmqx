@@ -1,0 +1,454 @@
+package plus.jmqx.broker.mqtt.session;
+
+import io.netty.buffer.Unpooled;
+import io.netty.handler.codec.mqtt.MqttProperties;
+import io.netty.handler.codec.mqtt.MqttPublishMessage;
+import io.netty.handler.codec.mqtt.MqttQoS;
+import io.netty.handler.codec.mqtt.MqttReasonCodes;
+import io.netty.handler.codec.mqtt.MqttVersion;
+import lombok.extern.slf4j.Slf4j;
+import plus.jmqx.broker.cluster.ClusterMessage;
+import plus.jmqx.broker.cluster.ClusterRegistry;
+import plus.jmqx.broker.concurrent.SchedulerTasks;
+import plus.jmqx.broker.metrics.MetricsManagerHolder;
+import plus.jmqx.broker.mqtt.MqttConfiguration;
+import plus.jmqx.broker.mqtt.channel.MqttConnection;
+import plus.jmqx.broker.mqtt.channel.MqttSession;
+import plus.jmqx.broker.mqtt.channel.SessionStatus;
+import plus.jmqx.broker.mqtt.context.ContextHolder;
+import plus.jmqx.broker.mqtt.context.NamespaceContextHolder;
+import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
+import plus.jmqx.broker.mqtt.message.SubscribeTopicMessage;
+import plus.jmqx.broker.mqtt.registry.MessageRegistry;
+import plus.jmqx.broker.mqtt.registry.SessionRegistry;
+import plus.jmqx.broker.mqtt.registry.TopicRegistry;
+import plus.jmqx.broker.mqtt.topic.SubscribeTopic;
+
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.stream.Collectors;
+
+/**
+ * 默认会话生命周期管理
+ *
+ * @author maxid
+ * @since 2026/12/2
+ */
+@Slf4j
+public class DefaultSessionManager implements SessionManager {
+
+    private final MqttConfiguration  config;
+    private final SessionRegistry    sessionRegistry;
+    private final TopicRegistry      topicRegistry;
+    private final MessageRegistry    messageRegistry;
+    private final ClusterRegistry    clusterRegistry;
+    private final SessionEventSink   eventSink;
+    private final ExpiryQueue        expiryQueue;
+    private final ReentrantLock[]    locks = new ReentrantLock[256];
+
+    public DefaultSessionManager(MqttConfiguration config, SessionRegistry sessionRegistry,
+                                 TopicRegistry topicRegistry, MessageRegistry messageRegistry,
+                                 ClusterRegistry clusterRegistry, SessionEventSink eventSink) {
+        this.config = config;
+        this.sessionRegistry = sessionRegistry;
+        this.topicRegistry = topicRegistry;
+        this.messageRegistry = messageRegistry;
+        this.clusterRegistry = clusterRegistry;
+        this.eventSink = eventSink;
+        this.expiryQueue = new ExpiryQueue(
+                config.getSessionExpirySweepIntervalMillis() == null ? 1000L : config.getSessionExpirySweepIntervalMillis(),
+                config.getMaxExpiryTasksPerTick() == null ? 10000 : config.getMaxExpiryTasksPerTick());
+        for (int i = 0; i < locks.length; i++) {
+            locks[i] = new ReentrantLock();
+        }
+    }
+
+    @Override
+    public ConnectResult connect(MqttConnection connection, ConnectRequest request) {
+        String clientId = request.clientId();
+        ReentrantLock lock = lock(clientId);
+        lock.lock();
+        try {
+            MqttSession existing = sessionRegistry.get(clientId);
+            if (existing != null && existing.getStatus() == SessionStatus.DESTROYED) {
+                existing = null;
+            }
+            if (request.cleanStart() && existing != null) {
+                destroyInternal(existing, DestroyReason.CLEAN_START);
+                existing = null;
+            }
+            MqttSession session;
+            boolean sessionPresent;
+            if (existing != null) {
+                expiryQueue.cancel(clientId, ExpiryQueue.TaskType.SESSION_EXPIRY);
+                expiryQueue.cancel(clientId, ExpiryQueue.TaskType.WILL);
+                if (existing.getStatus() == SessionStatus.ONLINE) {
+                    takeover(existing, connection);
+                }
+                connection.attach(existing);
+                existing.updateFromConnect(request);
+                existing.setStatus(SessionStatus.ONLINE);
+                session = existing;
+                sessionPresent = true;
+                MetricsManagerHolder.get().recordSessionResumed();
+            } else {
+                session = connection.currentSession();
+                session.initFromConnect(request);
+                connection.attach(session);
+                sessionRegistry.registry(clientId, session);
+                sessionPresent = false;
+                MetricsManagerHolder.get().recordSessionCreated();
+            }
+            long capped = capExpiry(request.sessionExpiryInterval());
+            session.setSessionExpiryInterval(capped);
+            session.setConnectSessionExpiry(request.sessionExpiryInterval());
+            session.setSessionPersistent(capped > 0);
+            session.setAssignedClientId(request.assignedClientId());
+            session.setWill(request.will());
+            session.setExpireAt(0);
+            if (clusterRegistry != null) {
+                clusterRegistry.registerSession(clientId);
+            }
+            return new ConnectResult(session, sessionPresent, request.assignedClientId(), capped);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    @Override
+    public void disconnect(MqttSession session, byte reasonCode, Long sessionExpiryOverride) {
+        if (session == null || session.getClientId() == null) {
+            return;
+        }
+        ReentrantLock lock = lock(session.getClientId());
+        lock.lock();
+        try {
+            if (sessionRegistry.get(session.getClientId()) != session) {
+                return;
+            }
+            if (reasonCode == 0x00) {
+                session.setWill(null);
+            }
+            if (sessionExpiryOverride != null) {
+                if (session.getConnectSessionExpiry() == 0 && sessionExpiryOverride > 0) {
+                    log.warn("invalid DISCONNECT session expiry for [{}]: CONNECT had 0", session.getClientId());
+                } else {
+                    session.setSessionExpiryInterval(capExpiry(sessionExpiryOverride));
+                    session.setSessionPersistent(session.getSessionExpiryInterval() > 0);
+                }
+            }
+            DetachReason reason = reasonCode == 0x00
+                    ? DetachReason.NORMAL_DISCONNECT : DetachReason.DISCONNECT_WITH_WILL;
+            detachInternal(session, reason);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    @Override
+    public void detach(MqttConnection connection) {
+        if (connection == null) {
+            return;
+        }
+        MqttSession session = connection.currentSession();
+        if (session == null || session.getClientId() == null) {
+            connection.close();
+            return;
+        }
+        ReentrantLock lock = lock(session.getClientId());
+        lock.lock();
+        try {
+            if (session.getMqttConnection() != connection) {
+                return;
+            }
+            detachInternal(session, DetachReason.NETWORK_CLOSED);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    @Override
+    public void destroy(MqttSession session, DestroyReason reason) {
+        if (session == null || session.getClientId() == null) {
+            return;
+        }
+        ReentrantLock lock = lock(session.getClientId());
+        lock.lock();
+        try {
+            destroyInternal(session, reason);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    @Override
+    public MqttSession get(String clientId) {
+        return sessionRegistry.get(clientId);
+    }
+
+    @Override
+    public int sessionCount() {
+        return sessionRegistry.counts() == null ? 0 : sessionRegistry.counts();
+    }
+
+    @Override
+    public void shutdown() {
+        expiryQueue.dispose();
+    }
+
+    private void detachInternal(MqttSession session, DetachReason reason) {
+        if (session.getStatus() != SessionStatus.ONLINE) {
+            return;
+        }
+        session.setStatus(SessionStatus.OFFLINE);
+        session.setGeneration(session.getGeneration() + 1);
+        session.clearConnectionState();
+
+        long now = System.currentTimeMillis();
+        long expirySeconds = session.getSessionExpiryInterval();
+        long expiryAt = expirySeconds == Long.MAX_VALUE ? Long.MAX_VALUE : now + expirySeconds * 1000L;
+        session.setExpireAt(expiryAt);
+
+        if (reason != DetachReason.NORMAL_DISCONNECT && session.getWill() != null) {
+            MqttSession.Will will = session.getWill();
+            long willAt = now + will.getDelaySeconds() * 1000L;
+            if (expiryAt != Long.MAX_VALUE) {
+                willAt = Math.min(willAt, expiryAt);
+            }
+            if (willAt <= now) {
+                publishWill(session);
+                session.setWill(null);
+            } else {
+                scheduleWill(session, willAt);
+            }
+        }
+
+        if (expiryAt == Long.MAX_VALUE) {
+            // v3 永不 / v5 无过期：仅保留内存会话
+        } else if (expirySeconds == 0) {
+            if (session.getWill() != null) {
+                publishWill(session);
+                session.setWill(null);
+            }
+            destroyInternal(session, DestroyReason.DISCONNECT);
+        } else {
+            scheduleExpiry(session, expiryAt);
+        }
+
+        if (eventSink != null) {
+            eventSink.onClosed(session);
+        }
+        MetricsManagerHolder.get().decrementConnections();
+    }
+
+    private void scheduleExpiry(MqttSession session, long deadline) {
+        String clientId = session.getClientId();
+        long generation = session.getGeneration();
+        expiryQueue.schedule(clientId, ExpiryQueue.TaskType.SESSION_EXPIRY, deadline, () -> {
+            ReentrantLock lock = lock(clientId);
+            lock.lock();
+            try {
+                if (session.getGeneration() != generation
+                        || session.getStatus() != SessionStatus.OFFLINE
+                        || sessionRegistry.get(clientId) != session) {
+                    return;
+                }
+                if (session.getWill() != null) {
+                    publishWill(session);
+                    session.setWill(null);
+                }
+                destroyInternal(session, DestroyReason.EXPIRED);
+                MetricsManagerHolder.get().recordSessionExpired();
+            } finally {
+                lock.unlock();
+            }
+        });
+    }
+
+    private void scheduleWill(MqttSession session, long deadline) {
+        String clientId = session.getClientId();
+        long generation = session.getGeneration();
+        expiryQueue.schedule(clientId, ExpiryQueue.TaskType.WILL, deadline, () -> {
+            ReentrantLock lock = lock(clientId);
+            lock.lock();
+            try {
+                if (session.getGeneration() != generation
+                        || session.getStatus() != SessionStatus.OFFLINE
+                        || sessionRegistry.get(clientId) != session) {
+                    return;
+                }
+                if (session.getWill() != null) {
+                    publishWill(session);
+                    session.setWill(null);
+                }
+            } finally {
+                lock.unlock();
+            }
+        });
+    }
+
+    private void publishWill(MqttSession session) {
+        MqttSession.Will will = session.getWill();
+        if (will == null || will.getWillTopic() == null) {
+            return;
+        }
+        Set<SubscribeTopic> targets = topicRegistry.getSubscribesByTopic(will.getWillTopic(), will.getMqttQoS());
+        if (targets.isEmpty()) {
+            log.debug("no subscribers for will topic [{}], skip", will.getWillTopic());
+            return;
+        }
+        byte[] payload = will.getWillMessage() == null ? new byte[0] : will.getWillMessage();
+        for (SubscribeTopic target : targets) {
+            MqttSession subscriber = target.getSession();
+            if (subscriber.getStatus() != SessionStatus.ONLINE) {
+                continue;
+            }
+            int packetId = target.getQoS() == MqttQoS.AT_MOST_ONCE ? 0 : subscriber.generateMessageId();
+            if (packetId < 0) {
+                continue;
+            }
+            MqttProperties properties = subscriber.getProtocolVersion() == MqttVersion.MQTT_5.protocolLevel()
+                    ? willProperties(will) : MqttProperties.NO_PROPERTIES;
+            MqttPublishMessage message = MqttMessageBuilder.publishMessage(false, target.getQoS(),
+                    will.isRetain(), packetId, will.getWillTopic(),
+                    Unpooled.wrappedBuffer(payload), properties);
+            subscriber.write(message, target.getQoS().value() > 0);
+        }
+        MetricsManagerHolder.get().recordWillPublished();
+    }
+
+    private MqttProperties willProperties(MqttSession.Will will) {
+        MqttProperties properties = new MqttProperties();
+        if (will.getMessageExpiryInterval() > 0) {
+            properties.add(new MqttProperties.IntegerProperty(
+                    MqttProperties.MqttPropertyType.PUBLICATION_EXPIRY_INTERVAL.value(),
+                    will.getMessageExpiryInterval()));
+        }
+        if (will.getPayloadFormat() != null) {
+            properties.add(new MqttProperties.IntegerProperty(
+                    MqttProperties.MqttPropertyType.PAYLOAD_FORMAT_INDICATOR.value(),
+                    will.getPayloadFormat().intValue()));
+        }
+        if (will.getContentType() != null) {
+            properties.add(new MqttProperties.StringProperty(
+                    MqttProperties.MqttPropertyType.CONTENT_TYPE.value(), will.getContentType()));
+        }
+        if (will.getResponseTopic() != null) {
+            properties.add(new MqttProperties.StringProperty(
+                    MqttProperties.MqttPropertyType.RESPONSE_TOPIC.value(), will.getResponseTopic()));
+        }
+        if (will.getCorrelationData() != null) {
+            properties.add(new MqttProperties.BinaryProperty(
+                    MqttProperties.MqttPropertyType.CORRELATION_DATA.value(), will.getCorrelationData()));
+        }
+        if (will.getUserProperties() != null) {
+            for (Map.Entry<String, String> entry : will.getUserProperties().entrySet()) {
+                properties.add(new MqttProperties.UserProperty(entry.getKey(), entry.getValue()));
+            }
+        }
+        return properties;
+    }
+
+    private void takeover(MqttSession session, MqttConnection newConnection) {
+        MqttConnection old = session.getMqttConnection();
+        if (old == null || old == newConnection) {
+            return;
+        }
+        old.markSuperseded();
+        // 接管窗口内先标记 OFFLINE，fan-out 走离线队列；新连接 attach 后由 CONNACK 后的补发送达
+        session.setStatus(SessionStatus.OFFLINE);
+        // Phase A：跨连接不恢复 QoS2 飞行态与重试表，接管时统一清理
+        session.clearConnectionState();
+        session.setWill(null);
+        if (session.getProtocolVersion() == MqttVersion.MQTT_5.protocolLevel()) {
+            old.writeAndClose(MqttMessageBuilder.disconnectMessage(
+                    MqttReasonCodes.Disconnect.SESSION_TAKEN_OVER.byteValue()));
+        } else {
+            old.close();
+        }
+        if (eventSink != null) {
+            eventSink.onClosed(session);
+        }
+        MetricsManagerHolder.get().decrementConnections();
+    }
+
+    private void destroyInternal(MqttSession session, DestroyReason reason) {
+        if (session.getStatus() == SessionStatus.DESTROYED) {
+            return;
+        }
+        String clientId = session.getClientId();
+        expiryQueue.cancel(clientId, ExpiryQueue.TaskType.SESSION_EXPIRY);
+        expiryQueue.cancel(clientId, ExpiryQueue.TaskType.WILL);
+
+        MqttConnection current = session.getMqttConnection();
+        boolean wasOnline = session.getStatus() == SessionStatus.ONLINE;
+        if (current != null && wasOnline
+                && (reason == DestroyReason.CLEAN_START || reason == DestroyReason.CLUSTER_CLOSE)) {
+            // Clean Start / 集群取代在线旧连接：按协议先发 DISCONNECT 0x8E（内部已计指标与事件）
+            takeover(session, null);
+            wasOnline = false;
+        } else if (current != null) {
+            current.markSuperseded();
+            session.setWill(null);
+            current.close();
+        }
+        session.setMqttConnection(null);
+        session.setConnection(null);
+
+        sessionRegistry.close(session);
+        Set<String> topicFilters = session.getTopics().stream()
+                .map(SubscribeTopic::getTopicFilter)
+                .collect(Collectors.toSet());
+        topicRegistry.clear(session);
+        session.getTopics().clear();
+        topicFilters.forEach(this::clusterUnsubscribe);
+        // 取出并清空离线队列
+        messageRegistry.getSessionMessage(clientId);
+        if (clusterRegistry != null) {
+            clusterRegistry.unregisterSession(clientId);
+        }
+        session.setStatus(SessionStatus.DESTROYED);
+        session.clearConnectionState();
+
+        if (wasOnline) {
+            if (eventSink != null) {
+                eventSink.onClosed(session);
+            }
+            MetricsManagerHolder.get().decrementConnections();
+        }
+        log.info("mqtt session destroyed clientId={} reason={}", clientId, reason);
+    }
+
+    private void clusterUnsubscribe(String topicFilter) {
+        if (clusterRegistry == null) {
+            return;
+        }
+        MqttConfiguration.ClusterConfig clusterConfig = config.getClusterConfig();
+        if (clusterConfig == null || !clusterConfig.isEnabled()) {
+            return;
+        }
+        SubscribeTopicMessage message = new SubscribeTopicMessage(clusterConfig.getClusterId(), topicFilter, false);
+        SchedulerTasks.subscribeOnCluster(contextHolder(),
+                clusterRegistry.spreadPublishMessage(new ClusterMessage(message, ClusterMessage.ClusterEvent.SUBSCRIBE)))
+                .subscribe();
+    }
+
+    private ContextHolder contextHolder() {
+        return NamespaceContextHolder.get(config.getClusterConfig().getNamespace(),
+                config.getClusterConfig().getNode());
+    }
+
+    private long capExpiry(long requested) {
+        Long max = config.getMaxSessionExpiryInterval();
+        if (max != null && max > 0 && requested != Long.MAX_VALUE && requested > max) {
+            return max;
+        }
+        return requested;
+    }
+
+    private ReentrantLock lock(String clientId) {
+        int hash = clientId == null ? 0 : clientId.hashCode();
+        return locks[Math.floorMod(hash, locks.length)];
+    }
+}
