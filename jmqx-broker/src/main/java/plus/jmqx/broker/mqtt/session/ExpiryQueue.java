@@ -237,11 +237,11 @@ public final class ExpiryQueue implements Disposable {
     /**
      * 关闭队列
      * <p>
-     * 先发布 disposed 标记，再获取写锁等待所有在途 schedule 退出；随后在写锁内把
-     * tasks / buckets 替换为新的空映射并清理退役的旧映射。ConcurrentHashMap.clear 与
-     * 并发删除（sweep/cancel）竞争时可能漏删条目，替换映射可确保旧索引整体退役，
-     * 不会残留到关闭后的状态。先清 tasks 再清 buckets，缩小并发 sweep 观察到
-     * “有桶无任务”的窗口。
+     * 先发布 disposed 标记，再获取写锁排斥所有在途 schedule；随后在写锁内把 tasks /
+     * buckets 替换为新的空映射，并清理退役的旧映射。ConcurrentHashMap.clear() 与并发
+     * 插入不是原子的：插入可能落在 clear 已扫过该 bin 之后。因此这里用写锁排斥在途
+     * schedule，并通过整体替换映射退役旧索引，旧映射的清理即使不完整也不影响关闭后的
+     * 活状态。先清 tasks 再清 buckets，缩小并发 sweep 观察到“有桶无任务”的窗口。
      */
     @Override
     public void dispose() {
