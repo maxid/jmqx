@@ -1,29 +1,22 @@
 package plus.jmqx.broker.mqtt.channel;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
-import io.netty.handler.codec.mqtt.MqttFixedHeader;
 import io.netty.handler.codec.mqtt.MqttMessage;
-import io.netty.handler.codec.mqtt.MqttMessageIdVariableHeader;
 import io.netty.handler.codec.mqtt.MqttMessageType;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
-import io.netty.handler.codec.mqtt.MqttPublishVariableHeader;
 import io.netty.handler.codec.mqtt.MqttQoS;
 import lombok.Builder;
 import lombok.Data;
 import lombok.Getter;
 import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
-import plus.jmqx.broker.mqtt.retry.Ack;
-import plus.jmqx.broker.mqtt.retry.RetryAck;
 import plus.jmqx.broker.mqtt.retry.TimeAckManager;
+import plus.jmqx.broker.mqtt.session.ConnectRequest;
 import plus.jmqx.broker.mqtt.topic.SubscribeTopic;
 import plus.jmqx.broker.mqtt.util.MessageUtils;
 import reactor.core.Disposable;
-import reactor.core.publisher.Mono;
 import reactor.netty.Connection;
 
-import java.lang.reflect.Constructor;
-import java.time.Duration;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -32,7 +25,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 /**
- * MQTT 设备连接会话
+ * MQTT 持久会话（每 clientId 一个）
  *
  * @author maxid
  * @since 2025/4/9 17:50
@@ -42,39 +35,48 @@ import java.util.function.Consumer;
 @Setter
 public class MqttSession {
 
-    private volatile Connection connection;
+    private volatile MqttConnection mqttConnection;
 
-    private volatile String clientId;
+    private volatile Connection     connection;
 
-    private volatile SessionStatus status;
+    private volatile String         clientId;
 
-    private volatile long authTime;
+    private volatile SessionStatus  status;
 
-    private volatile long connectTime;
+    private volatile long           authTime;
 
-    private volatile boolean sessionPersistent;
+    private volatile long           connectTime;
 
-    private volatile Will will;
+    private volatile boolean        sessionPersistent;
 
-    private volatile long keepalive;
+    private volatile Will           will;
 
-    private volatile String username;
+    private volatile long           keepalive;
 
-    private volatile String address;
+    private volatile String         username;
 
-    private volatile byte protocolVersion;
+    private volatile String         address;
+
+    private volatile byte           protocolVersion;
+
+    private volatile long           sessionExpiryInterval;
+
+    private volatile long           expireAt;
+
+    private volatile String         assignedClientId;
+
+    private volatile long           connectSessionExpiry;
+
+    private volatile long           generation;
 
     @JsonIgnore
     private volatile Set<SubscribeTopic> topics;
 
     @JsonIgnore
-    private volatile Boolean isCluster = false;
+    private volatile Boolean        isCluster = false;
 
     @JsonIgnore
     private transient volatile AtomicInteger atomicInteger;
-
-    @JsonIgnore
-    private transient volatile MqttMessageSink mqttMessageSink;
 
     @JsonIgnore
     private transient volatile Map<Integer, MqttPublishMessage> qos2MsgCache;
@@ -89,17 +91,96 @@ public class MqttSession {
     private volatile Map<MqttMessageType, Map<Integer, Disposable>> replyMqttMessageMap;
 
     @JsonIgnore
-    private volatile Disposable closeDisposable;
-
-    @JsonIgnore
     private volatile TimeAckManager timeAckManager;
+
+    /**
+     * 初始化 MQTT 连接会话（兼容旧入口）
+     *
+     * @param connection     连接
+     * @param timeAckManager 确认管理器
+     * @return MQTT 连接会话
+     */
+    public static MqttSession init(Connection connection, TimeAckManager timeAckManager) {
+        return MqttConnection.init(connection, timeAckManager).currentSession();
+    }
+
+    /**
+     * 创建占位会话
+     *
+     * @param mqttConnection 网络连接
+     * @param timeAckManager 确认管理器
+     * @return 占位会话
+     */
+    static MqttSession placeholder(MqttConnection mqttConnection, TimeAckManager timeAckManager) {
+        MqttSession session = new MqttSession();
+        session.setTopics(ConcurrentHashMap.newKeySet());
+        session.setAtomicInteger(new AtomicInteger(0));
+        session.setReplyMqttMessageMap(new ConcurrentHashMap<>());
+        session.setQos2MsgCache(new ConcurrentHashMap<>());
+        session.setTimeAckManager(timeAckManager);
+        session.setStatus(SessionStatus.INIT);
+        session.setMqttConnection(mqttConnection);
+        session.setConnection(mqttConnection != null ? mqttConnection.getConnection() : null);
+        session.setAddress(mqttConnection != null ? mqttConnection.getAddress() : null);
+        return session;
+    }
+
+    /**
+     * 绑定网络连接并递增 generation
+     *
+     * @param mqttConnection 网络连接
+     */
+    public void attach(MqttConnection mqttConnection) {
+        this.mqttConnection = mqttConnection;
+        this.connection = mqttConnection != null ? mqttConnection.getConnection() : null;
+        this.address = mqttConnection != null ? mqttConnection.getAddress() : null;
+        this.generation++;
+    }
+
+    /**
+     * 新会话初始化
+     *
+     * @param request CONNECT 请求
+     */
+    public void initFromConnect(ConnectRequest request) {
+        this.clientId = request.clientId();
+        this.username = request.username();
+        this.protocolVersion = request.protocolVersion();
+        this.keepalive = request.keepalive();
+        this.will = request.will();
+        this.connectSessionExpiry = request.sessionExpiryInterval();
+        this.sessionPersistent = request.sessionExpiryInterval() > 0;
+        this.authTime = System.currentTimeMillis();
+        this.connectTime = System.currentTimeMillis();
+        this.status = SessionStatus.ONLINE;
+    }
+
+    /**
+     * 恢复会话时更新连接相关字段
+     *
+     * @param request CONNECT 请求
+     */
+    public void updateFromConnect(ConnectRequest request) {
+        this.username = request.username();
+        this.protocolVersion = request.protocolVersion();
+        this.keepalive = request.keepalive();
+        this.will = request.will();
+        this.connectSessionExpiry = request.sessionExpiryInterval();
+        this.sessionPersistent = request.sessionExpiryInterval() > 0;
+        this.authTime = System.currentTimeMillis();
+        this.connectTime = System.currentTimeMillis();
+    }
 
     /**
      * 取消或处置底层任务或资源
      */
     public void disposableClose() {
-        if (closeDisposable != null && !closeDisposable.isDisposed()) {
-            closeDisposable.dispose();
+        MqttConnection current = this.mqttConnection;
+        if (current != null) {
+            Disposable close = current.getCloseDisposable();
+            if (close != null && !close.isDisposed()) {
+                close.dispose();
+            }
         }
     }
 
@@ -109,28 +190,7 @@ public class MqttSession {
      * @return 是否活跃
      */
     public boolean isActive() {
-        return connection == null && !connection.isDisposed();
-    }
-
-    /**
-     * 初始化 MQTT 连接会话
-     *
-     * @param connection     连接
-     * @param timeAckManager 确认管理器
-     * @return MQTT 连接会话
-     */
-    public static MqttSession init(Connection connection, TimeAckManager timeAckManager) {
-        MqttSession session = new MqttSession();
-        session.setTopics(ConcurrentHashMap.newKeySet());
-        session.setAtomicInteger(new AtomicInteger(0));
-        session.setReplyMqttMessageMap(new ConcurrentHashMap<>());
-        session.setMqttMessageSink(new MqttMessageSink());
-        session.setQos2MsgCache(new ConcurrentHashMap<>());
-        session.setConnection(connection);
-        session.setStatus(SessionStatus.INIT);
-        session.setAddress(connection.address().toString().replaceAll("/", ""));
-        session.setTimeAckManager(timeAckManager);
-        return session;
+        return status == SessionStatus.ONLINE && mqttConnection != null && mqttConnection.active();
     }
 
     /**
@@ -184,14 +244,13 @@ public class MqttSession {
      * 关闭设备连接
      */
     public void close() {
-        this.clearReplyMessage();
-        this.qos2MsgCache.values().forEach(MessageUtils::safeRelease);
-        this.qos2MsgCache.clear();
-        if (!this.sessionPersistent) {
+        MqttConnection current = this.mqttConnection;
+        this.clearConnectionState();
+        if (!this.sessionPersistent && this.topics != null) {
             this.topics.clear();
         }
-        if (!this.connection.isDisposed()) {
-            this.connection.dispose();
+        if (current != null) {
+            current.close();
         }
     }
 
@@ -201,13 +260,10 @@ public class MqttSession {
      * @return 当前会话
      */
     public MqttSession registryDelayTcpClose() {
-        // registry tcp close event
-        Connection connection = this.getConnection();
-        this.setCloseDisposable(Mono.fromRunnable(() -> {
-            if (!connection.isDisposed()) {
-                connection.dispose();
-            }
-        }).delaySubscription(Duration.ofSeconds(10)).subscribe());
+        MqttConnection current = this.mqttConnection;
+        if (current != null) {
+            current.registryDelayTcpClose();
+        }
         return this;
     }
 
@@ -217,7 +273,10 @@ public class MqttSession {
      * @param consumer 关闭回调
      */
     public void registryClose(Consumer<MqttSession> consumer) {
-        this.connection.onDispose(() -> consumer.accept(this));
+        MqttConnection current = this.mqttConnection;
+        if (current != null) {
+            current.onDispose(connection -> consumer.accept(this));
+        }
     }
 
     /**
@@ -236,10 +295,6 @@ public class MqttSession {
 
     /**
      * 生成序列消息 ID（无锁 CAS 版本）
-     * <p>
-     * 移除原 synchronized(this) 锁，改为 CAS 自旋。
-     * 65535 个 ID 全占满概率极低（需单会话 65535 条 QoS&gt;0 并发飞行），
-     * 发生时返回 -1，由调用方决定是否跳过，避免无限自旋占用线程。
      *
      * @return 消息 ID（1-65535）；全占满时返回 -1
      */
@@ -253,77 +308,12 @@ public class MqttSession {
             if (!qos2MsgCache.containsKey(value)) {
                 return value;
             }
-            // 所有可用 ID 均在飞行中，返回 -1 让调用方跳过，而非无限自旋
             if (qos2MsgCache.size() >= MAX_PACKET_ID) {
                 log.warn("all packet IDs in use for [{}] ({}), skip publish", clientId, MAX_PACKET_ID);
                 return -1;
             }
             Thread.yield();
         }
-    }
-
-    /**
-     * 遗愿消息
-     */
-    @Data
-    @Builder
-    public static class Will {
-
-        /**
-         * 是否保留
-         */
-        private boolean isRetain;
-
-        /**
-         * 遗愿主题
-         */
-        private String willTopic;
-
-        /**
-         * 遗愿消息体
-         */
-        private byte[] willMessage;
-
-        /**
-         * 遗愿 QoS
-         */
-        private MqttQoS mqttQoS;
-
-        /**
-         * Will Delay Interval（秒）
-         */
-        private long delaySeconds;
-
-        /**
-         * Message Expiry Interval（秒）
-         */
-        private int messageExpiryInterval;
-
-        /**
-         * Payload Format Indicator
-         */
-        private Byte payloadFormat;
-
-        /**
-         * Content Type
-         */
-        private String contentType;
-
-        /**
-         * Response Topic
-         */
-        private String responseTopic;
-
-        /**
-         * Correlation Data
-         */
-        private byte[] correlationData;
-
-        /**
-         * User Properties
-         */
-        private Map<String, String> userProperties;
-
     }
 
     /**
@@ -344,9 +334,12 @@ public class MqttSession {
      * @param retry       是否重试
      */
     public void write(MqttMessage mqttMessage, boolean retry) {
-        if (!this.getIsCluster() || this.active()) {
-            MqttMessageSink.MQTT_SINK.sendMessage(mqttMessage, this, retry);
+        MqttConnection current = this.mqttConnection;
+        if (current == null) {
+            MessageUtils.safeRelease(mqttMessage);
+            return;
         }
+        current.write(mqttMessage, retry);
     }
 
     /**
@@ -360,135 +353,66 @@ public class MqttSession {
     }
 
     /**
-     * 删除重发
-     *
-     * @param type      消息类型
-     * @param messageId 消息 ID
+     * 清理连接相关状态
      */
-    private void removeReply(MqttMessageType type, Integer messageId) {
-        Optional.ofNullable(replyMqttMessageMap.get(type)).map(messageIds -> messageIds.remove(messageId)).ifPresent(Disposable::dispose);
-    }
-
-    /**
-     * 写入消息
-     *
-     * @param messageMono 消息体
-     */
-    private void write(Mono<MqttMessage> messageMono) {
-        if (this.connection.channel().isActive() && this.connection.channel().isWritable()) {
-            connection.outbound().sendObject(messageMono).then().subscribe();
+    public void clearConnectionState() {
+        if (this.replyMqttMessageMap != null) {
+            this.clearReplyMessage();
         }
+        if (this.qos2MsgCache != null) {
+            this.qos2MsgCache.values().forEach(MessageUtils::safeRelease);
+            this.qos2MsgCache.clear();
+        }
+        MqttConnection current = this.mqttConnection;
+        if (current != null) {
+            Disposable close = current.getCloseDisposable();
+            if (close != null && !close.isDisposed()) {
+                close.dispose();
+            }
+        }
+        this.mqttConnection = null;
+        this.connection = null;
     }
 
-    /**
-     * 清理所有回复相关资源
-     */
+    private void removeReply(MqttMessageType type, Integer messageId) {
+        Optional.ofNullable(replyMqttMessageMap.get(type))
+                .map(messageIds -> messageIds.remove(messageId))
+                .ifPresent(Disposable::dispose);
+    }
+
     private void clearReplyMessage() {
         replyMqttMessageMap.values().forEach(maps -> maps.values().forEach(Disposable::dispose));
         replyMqttMessageMap.clear();
     }
 
     /**
-     * 发送消息并处理重试消息
+     * 遗愿消息
      */
-    private static class MqttMessageSink {
+    @Data
+    @Builder
+    public static class Will {
 
-        /**
-         * 构造消息发送器
-         */
-        private MqttMessageSink() {
-        }
+        private boolean isRetain;
 
-        public static MqttMessageSink MQTT_SINK = new MqttMessageSink();
+        private String willTopic;
 
+        private byte[] willMessage;
 
-        /**
-         * 发送消息并按需注册重试
-         *
-         * @param mqttMessage 消息体
-         * @param session     会话
-         * @param retry       是否重试
-         */
-        public void sendMessage(MqttMessage mqttMessage, MqttSession session, boolean retry) {
-            if (log.isDebugEnabled()) {
-                log.debug("write channel {} message {}", session.getConnection(), mqttMessage);
-            }
-            if (retry) {
-                /*
-                Increase the reference count of bytebuf, and the reference count of retrybytebuf is 2
-                mqttChannel.write() method releases a reference count.
-                 */
-                MqttMessage reply = getReplyMqttMessage(mqttMessage);
+        private MqttQoS mqttQoS;
 
-                Runnable runnable = () -> session.write(Mono.just(reply));
-                Runnable cleaner = () -> MessageUtils.safeRelease(reply);
+        private long delaySeconds;
 
-                Ack ack = new RetryAck(session.generateId(reply.fixedHeader().messageType(), getMessageId(reply)),
-                        5, 5, runnable, session.getTimeAckManager(), cleaner);
-                ack.start();
-                session.write(Mono.just(mqttMessage));
-            } else {
-                session.write(Mono.just(mqttMessage));
-            }
-        }
+        private int messageExpiryInterval;
 
-        /**
-         * 获取消息 ID
-         *
-         * @param mqttMessage 消息体
-         * @return 消息 ID
-         */
-        private int getMessageId(MqttMessage mqttMessage) {
-            Object object = mqttMessage.variableHeader();
-            if (object instanceof MqttPublishVariableHeader) {
-                return ((MqttPublishVariableHeader) object).packetId();
-            } else if (object instanceof MqttMessageIdVariableHeader) {
-                return ((MqttMessageIdVariableHeader) object).messageId();
-            } else {
-                return -1; // client send connect key
-            }
-        }
+        private Byte payloadFormat;
 
+        private String contentType;
 
-        /**
-         * 获取重试时的回复消息
-         *
-         * @param mqttMessage 原消息
-         * @return 回复消息
-         */
-        private MqttMessage getReplyMqttMessage(MqttMessage mqttMessage) {
-            if (mqttMessage instanceof MqttPublishMessage) {
-                return ((MqttPublishMessage) mqttMessage).copy().retain(Integer.MAX_VALUE >> 2);
-            } else {
-                return mqttMessage;
-            }
-        }
+        private String responseTopic;
 
+        private byte[] correlationData;
 
-        /**
-         * 设置重发标记并构建副本
-         *
-         * @param mqttMessage 原消息
-         * @return 带重发标记的消息
-         */
-        @SuppressWarnings("unused")
-        private MqttMessage getDupMessage(MqttMessage mqttMessage) {
-            MqttFixedHeader oldFixedHeader = mqttMessage.fixedHeader();
-            MqttFixedHeader fixedHeader = new MqttFixedHeader(oldFixedHeader.messageType(), true, oldFixedHeader.qosLevel(), oldFixedHeader.isRetain(), oldFixedHeader.remainingLength());
-            Object payload = mqttMessage.payload();
-            try {
-                Constructor<?> constructor = mqttMessage.getClass().getDeclaredConstructors()[0];
-                constructor.setAccessible(true);
-                if (constructor.getParameterCount() == 2) {
-                    return (MqttMessage) constructor.newInstance(fixedHeader, mqttMessage.variableHeader());
-                } else {
-                    return (MqttMessage) constructor.newInstance(fixedHeader, mqttMessage.variableHeader(), payload);
-                }
-            } catch (Exception e) {
-                return mqttMessage;
-            }
-
-        }
+        private Map<String, String> userProperties;
 
     }
 
@@ -499,7 +423,7 @@ public class MqttSession {
      */
     @Override
     public String toString() {
-        return "MqttSession{" + "address='" + this.connection.address() + '\'' + ", clientId='" + clientId + '\''
+        return "MqttSession{" + "address='" + address + '\'' + ", clientId='" + clientId + '\''
                 + ", status=" + status + ", keepalive=" + keepalive + ", username='" + username + "'}";
     }
 
