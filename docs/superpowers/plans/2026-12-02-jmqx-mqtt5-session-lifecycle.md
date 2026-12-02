@@ -3762,6 +3762,19 @@ git commit -m "test(v5): 增加 raw Netty 会话生命周期网络测试"
 > 9. 本地 KICK 必须走 `SessionManager.connect` 的 takeover（markSuperseded + detachSession + generation++），
 >    删除旧的 `takeOverSession` 直关路径；keepalive 读空闲只关闭 TCP，由 `onDispose(detach)` 统一处理。
 >    旧 `close()` 删除后，CLUSTER_CLOSE 与旧关闭路径的并发双计窗口自然收敛。
+> 10. `ConnectProcessor.afterAuthenticated` 必须捕获 `SessionManager.ConnectRejectedException`：v3 映射
+>     `CONNECTION_REFUSED_IDENTIFIER_REJECTED`（0x02），v5 使用异常携带的 reason code（默认 0x85），
+>     发送 CONNACK 后关闭连接，不能把异常抛给 dispatcher。
+> 11. 注册 `onDispose(detach)` 之后必须再做一次 `connection.active()` 检查；若连接已关闭，调用
+>     `detach(connection)` 回滚绑定并直接 return，禁止继续派发 onConnect / 写 CONNACK。
+> 12. `DefaultSessionManagerTest.config()` 默认改为 `KICK + notKickSeconds=0`，否则锁内复核会让既有
+>     takeover 用例在默认 UNIQUE 下被拒绝；同时新增 UNIQUE 与 KICK 保护期拒绝的单测（断言
+>     `ConnectRejectedException.reasonCode()` 为 0x85）。`notKickSeconds <= 0` 必须解释为“无保护期”，
+>     快速路径与锁内复核都要显式判断 `notKickSeconds > 0`，避免同毫秒重连被 `<= 0` 误拒。
+> 13. Task 9 复审跟进（测试先行提交）：`awaitPubAck` 校验 v5 PUBACK reason code >= 0x80；
+>     `awaitSessionAbsent` 在 context 缺失时断言失败并输出 status/expireAt/now；`subscribe` 校验
+>     granted QoS 数量；两个过期用例在 `awaitSessionAbsent` 前轮询断言离线队列已入队（初始
+>     session expiry 调到 3s 留出观察窗口）；`normalDisconnectDoesNotPublishWill` 增加控制消息正控。
 
 **Files:**
 - Rewrite: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/impl/ConnectProcessor.java`
@@ -4115,7 +4128,10 @@ Expected: 大部分用例通过；若失败，按失败用例修正 `ConnectProc
 - [ ] **Step 3: 提交**
 
 ```bash
-git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/impl/ConnectProcessor.java
+git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/impl/ConnectProcessor.java \
+        jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/session/SessionManager.java \
+        jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/session/DefaultSessionManager.java \
+        jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/session/DefaultSessionManagerTest.java
 git commit -m "feat(v5): CONNECT 接入会话生命周期、Clean Start 与 Assigned Client ID"
 ```
 
