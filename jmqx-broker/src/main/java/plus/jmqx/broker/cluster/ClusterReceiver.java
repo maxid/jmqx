@@ -92,6 +92,8 @@ public class ClusterReceiver {
                                                 }
                                             });
                                 }
+                            } catch (Exception e) {
+                                log.error("cluster message process error", e);
                             } finally {
                                 cluster.onMessageConsumed();
                             }

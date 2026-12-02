@@ -93,11 +93,12 @@ public class MqttReceiveContext extends AbstractReceiveContext<MqttConfiguration
         if (session == null || !connection.isCurrent(session)) {
             return;
         }
-        if (session.getStatus() == SessionStatus.INIT
+        if (session.getStatus() != SessionStatus.ONLINE
                 && message.getMessage().fixedHeader().messageType() != MqttMessageType.CONNECT) {
-            // CONNECT 尚未完成（resume 前 placeholder 仍为 INIT），其余报文一律丢弃
+            // CONNECT 尚未完成或会话不在线（resume 前 OFFLINE 窗口）：丢弃流水线报文
             return;
         }
+        message.setConnection(connection);
         this.accept(session, message);
     }
 

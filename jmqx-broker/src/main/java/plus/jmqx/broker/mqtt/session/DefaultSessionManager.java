@@ -382,9 +382,9 @@ public class DefaultSessionManager implements SessionManager {
         if (old == null || old == newConnection) {
             return;
         }
-        session.setGeneration(session.getGeneration() + 1);
         old.markSuperseded();
         old.detachSession();
+        session.setGeneration(session.getGeneration() + 1);
         // 接管窗口内先标记 OFFLINE，fan-out 走离线队列；新连接 attach 后由 CONNACK 后的补发送达
         session.setStatus(SessionStatus.OFFLINE);
         // Phase A：跨连接不恢复 QoS2 飞行态与重试表，接管时统一清理

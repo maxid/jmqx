@@ -10,6 +10,7 @@ import lombok.extern.slf4j.Slf4j;
 import plus.jmqx.broker.cluster.ClusterSession;
 import plus.jmqx.broker.config.Configuration;
 import plus.jmqx.broker.metrics.MetricsManagerHolder;
+import plus.jmqx.broker.mqtt.channel.MqttConnection;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
 import plus.jmqx.broker.mqtt.channel.SessionStatus;
 import plus.jmqx.broker.mqtt.context.ContextHolder;
@@ -240,9 +241,11 @@ public class MqttMessageDispatcher implements MessageDispatcher {
         recordPoolSnapshot(pool, pending.get(), activeCount, threads, overflow.get());
         try {
             MqttSession wrapperSession = wrapper.getSession();
+            MqttConnection source = wrapper.getConnection();
             if (wrapperSession != null
                     && (wrapperSession.getStatus() == SessionStatus.DESTROYED
-                            || wrapper.getGeneration() != wrapperSession.getGeneration())) {
+                            || wrapper.getGeneration() != wrapperSession.getGeneration()
+                            || (source != null && source.isSuperseded()))) {
                 MetricsManagerHolder.get().recordDroppedMessage("stale_generation");
                 log.debug("drop stale {} message for clientId={} (gen {} -> {}, status {})", messageType,
                         wrapperSession.getClientId(), wrapper.getGeneration(),

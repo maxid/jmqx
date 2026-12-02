@@ -5,6 +5,7 @@ import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import lombok.Setter;
 import lombok.ToString;
+import plus.jmqx.broker.mqtt.channel.MqttConnection;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
 import plus.jmqx.broker.mqtt.context.ReceiveContext;
 
@@ -45,5 +46,9 @@ public class MessageWrapper<T extends MqttMessage> {
      * generation 不一致的迟到消息会被丢弃，QoS0 可能丢失（Phase A 取舍）。
      */
     private       long              generation;
+    /**
+     * 入站报文的来源连接，用于接管/销毁时丢弃迟到消息
+     */
+    private       MqttConnection    connection;
 
 }
