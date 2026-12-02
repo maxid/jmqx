@@ -221,6 +221,31 @@ public class MqttConfiguration implements Configuration {
     private Integer connectionRateLimit = 0;
 
     /**
+     * 会话过期/Will Delay 扫描周期（毫秒）
+     */
+    private Long sessionExpirySweepIntervalMillis = 1000L;
+
+    /**
+     * 单次扫描最多处理的任务数，防止大规模同时过期造成长停顿
+     */
+    private Integer maxExpiryTasksPerTick = 10000;
+
+    /**
+     * v5 会话过期上限（秒），0=不限制；超过时 CONNACK 回写实际值
+     */
+    private Long maxSessionExpiryInterval = 0L;
+
+    /**
+     * v3 持久会话过期（秒），0=永不过期
+     */
+    private Long v3SessionExpirySeconds = 0L;
+
+    /**
+     * 服务端分配 clientId 前缀
+     */
+    private String assignedClientIdPrefix = "jmqx-";
+
+    /**
      * 集群配置
      */
     @Data

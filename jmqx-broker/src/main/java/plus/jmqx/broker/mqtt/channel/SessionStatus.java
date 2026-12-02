@@ -23,6 +23,10 @@ public enum SessionStatus {
     /**
      * 离线
      */
-    OFFLINE
+    OFFLINE,
+    /**
+     * 已销毁
+     */
+    DESTROYED
 
 }

@@ -94,4 +94,34 @@ public interface MetricsManager {
     default void recordConnections(int count) {
     }
 
+    /**
+     * 会话创建 +1
+     */
+    default void recordSessionCreated() {
+    }
+
+    /**
+     * 会话恢复 +1
+     */
+    default void recordSessionResumed() {
+    }
+
+    /**
+     * 会话过期 +1
+     */
+    default void recordSessionExpired() {
+    }
+
+    /**
+     * Will 消息发布 +1
+     */
+    default void recordWillPublished() {
+    }
+
+    /**
+     * 服务端分配 clientId +1
+     */
+    default void recordAssignedClientId() {
+    }
+
 }
