@@ -9,8 +9,12 @@ import io.netty.handler.codec.mqtt.MqttQoS;
 import io.netty.handler.codec.mqtt.MqttVersion;
 import io.netty.util.ReferenceCountUtil;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import plus.jmqx.broker.Bootstrap;
+import plus.jmqx.broker.config.ConnectMode;
+import plus.jmqx.broker.mqtt.context.NamespaceContextHolder;
+import plus.jmqx.broker.mqtt.context.ReceiveContext;
 import plus.jmqx.broker.mqtt.message.dispatch.PlatformDispatcher;
 import plus.jmqx.broker.support.RawMqttClient;
 import reactor.core.publisher.Mono;
@@ -20,6 +24,7 @@ import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -34,6 +39,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * @since 2026/12/2
  */
 @EnabledIfSystemProperty(named = "jmqx.network.tests", matches = "true")
+@Timeout(60)
 class Mqtt5SessionLifecycleTest {
 
     private static final Duration TIMEOUT = Duration.ofSeconds(5);
@@ -54,6 +60,8 @@ class Mqtt5SessionLifecycleTest {
         config.setWebsocketSecurePort(-1);
         config.setSessionExpirySweepIntervalMillis(100L);
         config.setMaxExpiryTasksPerTick(1000);
+        config.setConnectMode(ConnectMode.KICK);
+        config.setNotKickSeconds(0);
         config.getClusterConfig().setNamespace("jmqx-v5-" + UUID.randomUUID());
         return config;
     }
@@ -62,6 +70,30 @@ class Mqtt5SessionLifecycleTest {
         Bootstrap bootstrap = new Bootstrap(config, noopDispatcher());
         bootstrap.start().block(TIMEOUT);
         return bootstrap;
+    }
+
+    private static void assertAccepted(MqttConnAckMessage ack) {
+        assertEquals(MqttConnectReturnCode.CONNECTION_ACCEPTED,
+                ack.variableHeader().connectReturnCode());
+    }
+
+    private static void awaitSessionAbsent(MqttConfiguration config, String clientId, Duration timeout) {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        while (System.nanoTime() < deadline) {
+            ReceiveContext<?> ctx = NamespaceContextHolder.get(
+                    config.getClusterConfig().getNamespace(), config.getClusterConfig().getNode())
+                    .getContext();
+            if (ctx == null || ctx.getSessionRegistry().get(clientId) == null) {
+                return;
+            }
+            try {
+                Thread.sleep(20);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
+        throw new AssertionError("session still present: " + clientId);
     }
 
     private static PlatformDispatcher noopDispatcher() {
@@ -89,12 +121,34 @@ class Mqtt5SessionLifecycleTest {
     }
 
     private static void assertPayload(MqttPublishMessage message, String expected) {
-        ByteBuf payload = message.payload();
-        byte[] bytes = new byte[payload.readableBytes()];
-        payload.readBytes(bytes);
-        payload.resetReaderIndex();
-        assertEquals(expected, new String(bytes, StandardCharsets.UTF_8));
-        ReferenceCountUtil.release(message);
+        try {
+            ByteBuf payload = message.payload();
+            byte[] bytes = new byte[payload.readableBytes()];
+            payload.readBytes(bytes);
+            payload.resetReaderIndex();
+            assertEquals(expected, new String(bytes, StandardCharsets.UTF_8));
+        } finally {
+            ReferenceCountUtil.release(message);
+        }
+    }
+
+    private static void assertWillProperties(MqttPublishMessage message) {
+        MqttProperties properties = message.variableHeader().properties();
+        MqttProperties.MqttProperty<?> contentType =
+                properties.getProperty(MqttProperties.MqttPropertyType.CONTENT_TYPE.value());
+        assertTrue(contentType instanceof MqttProperties.StringProperty);
+        assertEquals("text/plain", ((MqttProperties.StringProperty) contentType).value());
+
+        boolean userPropertyFound = false;
+        for (MqttProperties.MqttProperty<?> property : properties.getProperties(
+                MqttProperties.MqttPropertyType.USER_PROPERTY.value())) {
+            if (property instanceof MqttProperties.UserProperty userProperty
+                    && "tenant".equals(userProperty.value().key)
+                    && "t1".equals(userProperty.value().value)) {
+                userPropertyFound = true;
+            }
+        }
+        assertTrue(userPropertyFound, "will user property tenant=t1 missing");
     }
 
     @Test
@@ -104,6 +158,7 @@ class Mqtt5SessionLifecycleTest {
         Bootstrap broker = start(config);
         try (RawMqttClient first = new RawMqttClient(config.getPort())) {
             MqttConnAckMessage ack = first.connect(MqttVersion.MQTT_5, "resume-1", false, 30, null);
+            assertAccepted(ack);
             assertFalse(ack.variableHeader().isSessionPresent());
             first.subscribe("session/resume", MqttQoS.AT_MOST_ONCE);
             first.disconnect((byte) 0x00);
@@ -111,8 +166,9 @@ class Mqtt5SessionLifecycleTest {
         try (RawMqttClient second = new RawMqttClient(config.getPort());
              RawMqttClient publisher = new RawMqttClient(config.getPort())) {
             MqttConnAckMessage ack = second.connect(MqttVersion.MQTT_5, "resume-1", false, 30, null);
+            assertAccepted(ack);
             assertTrue(ack.variableHeader().isSessionPresent());
-            publisher.connect(MqttVersion.MQTT_5, "resume-pub", true, 0, null);
+            assertAccepted(publisher.connect(MqttVersion.MQTT_5, "resume-pub", true, 0, null));
             publisher.publish("session/resume", "hello", MqttQoS.AT_MOST_ONCE);
             MqttPublishMessage message = second.awaitPublish(TIMEOUT);
             assertNotNull(message);
@@ -128,17 +184,23 @@ class Mqtt5SessionLifecycleTest {
         MqttConfiguration config = config(port);
         Bootstrap broker = start(config);
         try (RawMqttClient first = new RawMqttClient(config.getPort())) {
-            first.connect(MqttVersion.MQTT_5, "clean-1", false, 30, null);
+            assertAccepted(first.connect(MqttVersion.MQTT_5, "clean-1", false, 30, null));
             first.subscribe("session/clean", MqttQoS.AT_MOST_ONCE);
             first.disconnect((byte) 0x00);
         }
         try (RawMqttClient second = new RawMqttClient(config.getPort());
              RawMqttClient publisher = new RawMqttClient(config.getPort())) {
             MqttConnAckMessage ack = second.connect(MqttVersion.MQTT_5, "clean-1", true, 30, null);
+            assertAccepted(ack);
             assertFalse(ack.variableHeader().isSessionPresent());
-            publisher.connect(MqttVersion.MQTT_5, "clean-pub", true, 0, null);
+            second.subscribe("session/control", MqttQoS.AT_MOST_ONCE);
+            assertAccepted(publisher.connect(MqttVersion.MQTT_5, "clean-pub", true, 0, null));
             publisher.publish("session/clean", "gone", MqttQoS.AT_MOST_ONCE);
-            assertNull(second.awaitPublish(Duration.ofMillis(500)));
+            publisher.publish("session/control", "alive", MqttQoS.AT_MOST_ONCE);
+            MqttPublishMessage control = second.awaitPublish("session/control", TIMEOUT);
+            assertNotNull(control, "positive control message not delivered");
+            assertPayload(control, "alive");
+            assertNull(second.awaitPublish("session/clean", Duration.ofMillis(500)));
         } finally {
             broker.shutdown();
         }
@@ -151,16 +213,17 @@ class Mqtt5SessionLifecycleTest {
         Bootstrap broker = start(config);
         try (RawMqttClient subscriber = new RawMqttClient(config.getPort());
              RawMqttClient publisher = new RawMqttClient(config.getPort())) {
-            subscriber.connect(MqttVersion.MQTT_5, "expire-1", false, 1, null);
+            assertAccepted(subscriber.connect(MqttVersion.MQTT_5, "expire-1", false, 1, null));
             subscriber.subscribe("session/expire", MqttQoS.AT_LEAST_ONCE);
             subscriber.disconnect((byte) 0x00);
 
-            publisher.connect(MqttVersion.MQTT_5, "expire-pub", true, 0, null);
-            publisher.publish("session/expire", "queued", MqttQoS.AT_LEAST_ONCE);
-            Thread.sleep(1800);
+            assertAccepted(publisher.connect(MqttVersion.MQTT_5, "expire-pub", true, 0, null));
+            publisher.publishAndAwaitAck("session/expire", "queued", MqttQoS.AT_LEAST_ONCE);
+            awaitSessionAbsent(config, "expire-1", TIMEOUT);
 
             RawMqttClient reconnect = new RawMqttClient(config.getPort());
             MqttConnAckMessage ack = reconnect.connect(MqttVersion.MQTT_5, "expire-1", false, 30, null);
+            assertAccepted(ack);
             assertFalse(ack.variableHeader().isSessionPresent());
             assertNull(reconnect.awaitPublish(Duration.ofMillis(500)));
             reconnect.close();
@@ -176,24 +239,32 @@ class Mqtt5SessionLifecycleTest {
         Bootstrap broker = start(config);
         RawMqttClient subscriber = new RawMqttClient(config.getPort());
         RawMqttClient willClient = new RawMqttClient(config.getPort());
+        RawMqttClient publisher = new RawMqttClient(config.getPort());
         try {
-            subscriber.connect(MqttVersion.MQTT_5, "will-sub-1", true, 0, null);
+            assertAccepted(subscriber.connect(MqttVersion.MQTT_5, "will-sub-1", true, 0, null));
             subscriber.subscribe("will/topic", MqttQoS.AT_MOST_ONCE);
 
-            willClient.connect(MqttVersion.MQTT_5, "will-client-1", false, 30,
+            assertAccepted(willClient.connect(MqttVersion.MQTT_5, "will-client-1", false, 30,
                     new RawMqttClient.WillSpec("will/topic", "gone", MqttQoS.AT_MOST_ONCE,
-                            false, 1, null, null, null));
+                            false, 1, null, null, null)));
             willClient.closeAbrupt();
 
             Thread.sleep(300);
             RawMqttClient reconnected = new RawMqttClient(config.getPort());
-            reconnected.connect(MqttVersion.MQTT_5, "will-client-1", false, 30, null);
+            assertAccepted(reconnected.connect(MqttVersion.MQTT_5, "will-client-1", false, 30, null));
             Thread.sleep(1500);
             assertNull(subscriber.awaitPublish(Duration.ofMillis(300)));
+
+            assertAccepted(publisher.connect(MqttVersion.MQTT_5, "will-alive-pub", true, 0, null));
+            publisher.publish("will/topic", "alive", MqttQoS.AT_MOST_ONCE);
+            MqttPublishMessage alive = subscriber.awaitPublish("will/topic", TIMEOUT);
+            assertNotNull(alive, "positive control message not delivered");
+            assertPayload(alive, "alive");
             reconnected.close();
         } finally {
             subscriber.close();
             willClient.close();
+            publisher.close();
             broker.shutdown();
         }
     }
@@ -206,17 +277,22 @@ class Mqtt5SessionLifecycleTest {
         RawMqttClient subscriber = new RawMqttClient(config.getPort());
         RawMqttClient willClient = new RawMqttClient(config.getPort());
         try {
-            subscriber.connect(MqttVersion.MQTT_5, "will-sub-2", true, 0, null);
+            assertAccepted(subscriber.connect(MqttVersion.MQTT_5, "will-sub-2", true, 0, null));
             subscriber.subscribe("will/delay", MqttQoS.AT_MOST_ONCE);
 
-            willClient.connect(MqttVersion.MQTT_5, "will-client-2", false, 30,
+            assertAccepted(willClient.connect(MqttVersion.MQTT_5, "will-client-2", false, 30,
                     new RawMqttClient.WillSpec("will/delay", "gone", MqttQoS.AT_MOST_ONCE,
-                            false, 1, "text/plain", "tenant", "t1"));
+                            false, 1, "text/plain", "tenant", "t1")));
+            long start = System.nanoTime();
             willClient.closeAbrupt();
 
             assertNull(subscriber.awaitPublish(Duration.ofMillis(300)));
             MqttPublishMessage message = subscriber.awaitPublish(Duration.ofSeconds(3));
             assertNotNull(message);
+            long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+            assertTrue(elapsedMillis >= 900, "will published too early: " + elapsedMillis + "ms");
+            assertTrue(elapsedMillis < 3000, "will published too late: " + elapsedMillis + "ms");
+            assertWillProperties(message);
             assertPayload(message, "gone");
         } finally {
             subscriber.close();
@@ -233,12 +309,12 @@ class Mqtt5SessionLifecycleTest {
         RawMqttClient subscriber = new RawMqttClient(config.getPort());
         RawMqttClient willClient = new RawMqttClient(config.getPort());
         try {
-            subscriber.connect(MqttVersion.MQTT_5, "will-sub-3", true, 0, null);
+            assertAccepted(subscriber.connect(MqttVersion.MQTT_5, "will-sub-3", true, 0, null));
             subscriber.subscribe("will/normal", MqttQoS.AT_MOST_ONCE);
 
-            willClient.connect(MqttVersion.MQTT_5, "will-client-3", false, 30,
+            assertAccepted(willClient.connect(MqttVersion.MQTT_5, "will-client-3", false, 30,
                     new RawMqttClient.WillSpec("will/normal", "gone", MqttQoS.AT_MOST_ONCE,
-                            false, 0, null, null, null));
+                            false, 0, null, null, null)));
             willClient.disconnect((byte) 0x00);
             assertNull(subscriber.awaitPublish(Duration.ofMillis(500)));
         } finally {
@@ -256,12 +332,12 @@ class Mqtt5SessionLifecycleTest {
         RawMqttClient subscriber = new RawMqttClient(config.getPort());
         RawMqttClient willClient = new RawMqttClient(config.getPort());
         try {
-            subscriber.connect(MqttVersion.MQTT_5, "will-sub-4", true, 0, null);
+            assertAccepted(subscriber.connect(MqttVersion.MQTT_5, "will-sub-4", true, 0, null));
             subscriber.subscribe("will/reason", MqttQoS.AT_MOST_ONCE);
 
-            willClient.connect(MqttVersion.MQTT_5, "will-client-4", false, 30,
+            assertAccepted(willClient.connect(MqttVersion.MQTT_5, "will-client-4", false, 30,
                     new RawMqttClient.WillSpec("will/reason", "gone", MqttQoS.AT_MOST_ONCE,
-                            false, 0, null, null, null));
+                            false, 0, null, null, null)));
             willClient.disconnect((byte) 0x04);
             MqttPublishMessage message = subscriber.awaitPublish(Duration.ofSeconds(3));
             assertNotNull(message);
@@ -280,15 +356,19 @@ class Mqtt5SessionLifecycleTest {
         Bootstrap broker = start(config);
         try (RawMqttClient first = new RawMqttClient(config.getPort())) {
             MqttConnAckMessage ack = first.connect(MqttVersion.MQTT_5, "", true, 30, null);
+            assertAccepted(ack);
             MqttProperties properties = ack.variableHeader().properties();
-            String assigned = ((MqttProperties.StringProperty) properties.getProperty(
-                    MqttProperties.MqttPropertyType.ASSIGNED_CLIENT_IDENTIFIER.value())).value();
-            assertNotNull(assigned);
+            MqttProperties.MqttProperty<?> property = properties.getProperty(
+                    MqttProperties.MqttPropertyType.ASSIGNED_CLIENT_IDENTIFIER.value());
+            assertTrue(property instanceof MqttProperties.StringProperty);
+            String assigned = ((MqttProperties.StringProperty) property).value();
+            assertFalse(assigned.isEmpty());
             first.subscribe("assigned/topic", MqttQoS.AT_MOST_ONCE);
             first.disconnect((byte) 0x00);
 
             RawMqttClient second = new RawMqttClient(config.getPort());
             MqttConnAckMessage secondAck = second.connect(MqttVersion.MQTT_5, assigned, false, 30, null);
+            assertAccepted(secondAck);
             assertTrue(secondAck.variableHeader().isSessionPresent());
             second.close();
         } finally {
@@ -303,23 +383,32 @@ class Mqtt5SessionLifecycleTest {
         Bootstrap broker = start(config);
         try (RawMqttClient first = new RawMqttClient(config.getPort())) {
             MqttConnAckMessage ack = first.connect(MqttVersion.MQTT_3_1_1, "v3-resume", false, 0, null);
+            assertAccepted(ack);
             assertFalse(ack.variableHeader().isSessionPresent());
             first.subscribe("v3/topic", MqttQoS.AT_MOST_ONCE);
             first.disconnect((byte) 0x00);
         }
         try (RawMqttClient second = new RawMqttClient(config.getPort())) {
             MqttConnAckMessage ack = second.connect(MqttVersion.MQTT_3_1_1, "v3-resume", false, 0, null);
+            assertAccepted(ack);
             assertTrue(ack.variableHeader().isSessionPresent());
             second.disconnect((byte) 0x00);
         }
         try (RawMqttClient clean = new RawMqttClient(config.getPort())) {
             MqttConnAckMessage ack = clean.connect(MqttVersion.MQTT_3_1_1, "v3-resume", true, 0, null);
+            assertAccepted(ack);
             assertFalse(ack.variableHeader().isSessionPresent());
         } finally {
             broker.shutdown();
         }
     }
 
+    /**
+     * 空 clientId 在各协议下的解析规则。
+     * <p>v3.1 空 clientId 由 Netty codec 在编码/解码层拒绝（{@code MqttIdentifierRejectedException} /
+     * invalid message），不会产生 CONNACK，因此此处不做网络层断言；其解析规则由
+     * {@link plus.jmqx.broker.mqtt.session.ClientIdResolverTest} 覆盖。</p>
+     */
     @Test
     void emptyClientIdRulesPerProtocol() throws Exception {
         int port = randomPort();
@@ -336,16 +425,10 @@ class Mqtt5SessionLifecycleTest {
                 assertEquals(MqttConnectReturnCode.CONNECTION_REFUSED_IDENTIFIER_REJECTED,
                         ack.variableHeader().connectReturnCode());
             }
-            try (RawMqttClient v31 = new RawMqttClient(config.getPort())) {
-                MqttConnAckMessage ack = v31.connect(MqttVersion.MQTT_3_1, "", true, 0, null);
-                assertEquals(MqttConnectReturnCode.CONNECTION_REFUSED_IDENTIFIER_REJECTED,
-                        ack.variableHeader().connectReturnCode());
-            }
             // v3.1.1 空 clientId + cleanSession=1：允许连接（服务端内部生成 ID）
             try (RawMqttClient v311Clean = new RawMqttClient(config.getPort())) {
                 MqttConnAckMessage ack = v311Clean.connect(MqttVersion.MQTT_3_1_1, "", true, 0, null);
-                assertEquals(MqttConnectReturnCode.CONNECTION_ACCEPTED,
-                        ack.variableHeader().connectReturnCode());
+                assertAccepted(ack);
                 v311Clean.disconnect((byte) 0x00);
             }
         } finally {
@@ -361,18 +444,22 @@ class Mqtt5SessionLifecycleTest {
         RawMqttClient subscriber = new RawMqttClient(config.getPort());
         RawMqttClient willClient = new RawMqttClient(config.getPort());
         try {
-            subscriber.connect(MqttVersion.MQTT_5, "will-sub-5", true, 0, null);
+            assertAccepted(subscriber.connect(MqttVersion.MQTT_5, "will-sub-5", true, 0, null));
             subscriber.subscribe("will/clamp", MqttQoS.AT_MOST_ONCE);
 
-            willClient.connect(MqttVersion.MQTT_5, "will-client-5", false, 1,
+            assertAccepted(willClient.connect(MqttVersion.MQTT_5, "will-client-5", false, 1,
                     new RawMqttClient.WillSpec("will/clamp", "gone", MqttQoS.AT_MOST_ONCE,
-                            false, 10, null, null, null));
+                            false, 10, null, null, null)));
+            long start = System.nanoTime();
             willClient.closeAbrupt();
 
             assertNull(subscriber.awaitPublish(Duration.ofMillis(300)));
             // session expiry=1s，Will delay=10s：应在会话过期时（约 1s）发布，而不是 10s
             MqttPublishMessage message = subscriber.awaitPublish(Duration.ofSeconds(3));
             assertNotNull(message);
+            long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+            assertTrue(elapsedMillis >= 900, "will published too early: " + elapsedMillis + "ms");
+            assertTrue(elapsedMillis < 3000, "will published too late: " + elapsedMillis + "ms");
             assertPayload(message, "gone");
         } finally {
             subscriber.close();
@@ -388,18 +475,17 @@ class Mqtt5SessionLifecycleTest {
         Bootstrap broker = start(config);
         try (RawMqttClient subscriber = new RawMqttClient(config.getPort());
              RawMqttClient publisher = new RawMqttClient(config.getPort())) {
-            subscriber.connect(MqttVersion.MQTT_5, "residue-1", false, 1, null);
+            assertAccepted(subscriber.connect(MqttVersion.MQTT_5, "residue-1", false, 1, null));
             subscriber.subscribe("residue/topic", MqttQoS.AT_LEAST_ONCE);
             subscriber.disconnect((byte) 0x00);
 
-            publisher.connect(MqttVersion.MQTT_5, "residue-pub", true, 0, null);
-            publisher.publish("residue/topic", "queued", MqttQoS.AT_LEAST_ONCE);
-            Thread.sleep(1800);
+            assertAccepted(publisher.connect(MqttVersion.MQTT_5, "residue-pub", true, 0, null));
+            publisher.publishAndAwaitAck("residue/topic", "queued", MqttQoS.AT_LEAST_ONCE);
+            awaitSessionAbsent(config, "residue-1", TIMEOUT);
 
-            plus.jmqx.broker.mqtt.context.ReceiveContext<?> context =
-                    plus.jmqx.broker.mqtt.context.NamespaceContextHolder.get(
-                            config.getClusterConfig().getNamespace(), config.getClusterConfig().getNode())
-                            .getContext();
+            ReceiveContext<?> context = NamespaceContextHolder.get(
+                    config.getClusterConfig().getNamespace(), config.getClusterConfig().getNode())
+                    .getContext();
             assertNotNull(context);
             assertNull(context.getSessionRegistry().get("residue-1"));
             assertTrue(context.getTopicRegistry()

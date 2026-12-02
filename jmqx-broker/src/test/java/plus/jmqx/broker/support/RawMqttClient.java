@@ -14,6 +14,7 @@ import io.netty.handler.codec.mqtt.MqttMessage;
 import io.netty.handler.codec.mqtt.MqttMessageBuilders;
 import io.netty.handler.codec.mqtt.MqttMessageType;
 import io.netty.handler.codec.mqtt.MqttProperties;
+import io.netty.handler.codec.mqtt.MqttPubAckMessage;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import io.netty.handler.codec.mqtt.MqttPublishVariableHeader;
 import io.netty.handler.codec.mqtt.MqttQoS;
@@ -28,9 +29,11 @@ import reactor.netty.Connection;
 import reactor.netty.tcp.TcpClient;
 
 import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Iterator;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 
 /**
@@ -52,6 +55,7 @@ public final class RawMqttClient implements AutoCloseable {
 
     public MqttConnAckMessage connect(MqttVersion version, String clientId, boolean cleanStart,
                                       long sessionExpirySeconds, WillSpec will) {
+        resetConnection();
         this.connection = TcpClient.create()
                 .resolver(NoopAddressResolverGroup.INSTANCE)
                 .remoteAddress(() -> new InetSocketAddress("127.0.0.1", port))
@@ -59,7 +63,8 @@ public final class RawMqttClient implements AutoCloseable {
         ensureMqttPipeline();
         Flux<MqttMessage> inbound = connection.inbound().receiveObject()
                 .ofType(MqttMessage.class).publish().autoConnect();
-        inbound.subscribe(this::onInbound);
+        inbound.subscribe(this::onInbound,
+                err -> System.err.println("raw client inbound error: " + err));
 
         MqttProperties properties = new MqttProperties();
         if (sessionExpirySeconds > 0) {
@@ -89,7 +94,7 @@ public final class RawMqttClient implements AutoCloseable {
                 clientId == null ? "" : clientId,
                 willProperties,
                 will == null ? null : will.topic(),
-                will == null ? null : will.payload().getBytes(),
+                will == null ? null : will.payload().getBytes(StandardCharsets.UTF_8),
                 null, null);
         MqttFixedHeader fixed = new MqttFixedHeader(
                 MqttMessageType.CONNECT, false, MqttQoS.AT_MOST_ONCE, false, 10);
@@ -102,24 +107,56 @@ public final class RawMqttClient implements AutoCloseable {
     }
 
     public void subscribe(String topic, MqttQoS qos) {
+        int messageId = nextPacketId();
         MqttSubscribeMessage subscribe = MqttMessageBuilders.subscribe()
-                .messageId(nextPacketId())
+                .messageId(messageId)
                 .addSubscription(qos, topic)
                 .build();
         writeAndFlush(subscribe);
         MqttSubAckMessage ack = (MqttSubAckMessage) awaitMessage(
-                msg -> msg instanceof MqttSubAckMessage, Duration.ofSeconds(5));
+                msg -> msg instanceof MqttSubAckMessage
+                        && ((MqttSubAckMessage) msg).variableHeader().messageId() == messageId,
+                Duration.ofSeconds(5));
         if (ack == null) {
-            throw new IllegalStateException("SUBACK timeout");
+            throw new IllegalStateException("SUBACK timeout: " + topic);
+        }
+        for (Integer granted : ack.payload().grantedQoSLevels()) {
+            if (granted == null || granted >= 0x80) {
+                throw new IllegalStateException("SUBACK failed for " + topic + ": " + granted);
+            }
         }
     }
 
-    public void publish(String topic, String payload, MqttQoS qos) {
+    public int publish(String topic, String payload, MqttQoS qos) {
         int messageId = qos == MqttQoS.AT_MOST_ONCE ? 0 : nextPacketId();
         MqttFixedHeader fixed = new MqttFixedHeader(MqttMessageType.PUBLISH, false, qos, false, 0);
         MqttPublishVariableHeader header = new MqttPublishVariableHeader(topic, messageId);
         writeAndFlush(new MqttPublishMessage(fixed, header,
-                Unpooled.wrappedBuffer(payload.getBytes())));
+                Unpooled.wrappedBuffer(payload.getBytes(StandardCharsets.UTF_8))));
+        return messageId;
+    }
+
+    /**
+     * 发布 QoS1 消息并等待对应的 PUBACK
+     *
+     * @param topic   主题
+     * @param payload 负载
+     * @param qos     QoS，仅 QoS1 语义下等待 PUBACK
+     * @return 报文标识
+     */
+    public int publishAndAwaitAck(String topic, String payload, MqttQoS qos) {
+        int messageId = publish(topic, payload, qos);
+        awaitPubAck(messageId);
+        return messageId;
+    }
+
+    public void awaitPubAck(int messageId) {
+        MqttMessage ack = awaitMessage(msg -> msg instanceof MqttPubAckMessage
+                        && ((MqttPubAckMessage) msg).variableHeader().messageId() == messageId,
+                Duration.ofSeconds(5));
+        if (ack == null) {
+            throw new IllegalStateException("PUBACK timeout: " + messageId);
+        }
     }
 
     public MqttPublishMessage awaitPublish(Duration timeout) {
@@ -127,8 +164,17 @@ public final class RawMqttClient implements AutoCloseable {
         return (MqttPublishMessage) message;
     }
 
+    public MqttPublishMessage awaitPublish(String topic, Duration timeout) {
+        MqttMessage message = awaitMessage(msg -> msg instanceof MqttPublishMessage
+                        && topic.equals(((MqttPublishMessage) msg).variableHeader().topicName()),
+                timeout);
+        return (MqttPublishMessage) message;
+    }
+
     public void disconnect(byte reasonCode) {
-        writeAndFlush(MqttMessageBuilders.disconnect().reasonCode(reasonCode).build());
+        if (connection != null && !connection.isDisposed()) {
+            writeAndFlush(MqttMessageBuilders.disconnect().reasonCode(reasonCode).build());
+        }
         close();
     }
 
@@ -143,14 +189,44 @@ public final class RawMqttClient implements AutoCloseable {
         if (connection != null && !connection.isDisposed()) {
             connection.disposeNow();
         }
+        clearInbox();
     }
 
     private int nextPacketId() {
         return packetId++;
     }
 
+    private void resetConnection() {
+        if (connection != null && !connection.isDisposed()) {
+            connection.disposeNow();
+        }
+        connection = null;
+        clearInbox();
+        packetId = 1;
+    }
+
+    private void clearInbox() {
+        MqttMessage message;
+        while ((message = inbox.poll()) != null) {
+            releaseIfPublish(message);
+        }
+    }
+
+    private static void releaseIfPublish(MqttMessage message) {
+        if (message instanceof MqttPublishMessage) {
+            ReferenceCountUtil.release(message);
+        }
+    }
+
     private void writeAndFlush(MqttMessage message) {
-        connection.channel().writeAndFlush(message).syncUninterruptibly();
+        var future = connection.channel().writeAndFlush(message);
+        if (!future.awaitUninterruptibly(5, TimeUnit.SECONDS)) {
+            throw new IllegalStateException("write timeout: " + message.fixedHeader().messageType());
+        }
+        if (!future.isSuccess()) {
+            throw new IllegalStateException("write failed: " + message.fixedHeader().messageType(),
+                    future.cause());
+        }
     }
 
     private void onInbound(MqttMessage message) {
