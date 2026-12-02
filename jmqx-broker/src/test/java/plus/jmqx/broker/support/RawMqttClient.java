@@ -120,6 +120,9 @@ public final class RawMqttClient implements AutoCloseable {
         if (ack == null) {
             throw new IllegalStateException("SUBACK timeout: " + topic);
         }
+        if (ack.payload().grantedQoSLevels().size() != 1) {
+            throw new IllegalStateException("SUBACK granted count mismatch for " + topic);
+        }
         for (Integer granted : ack.payload().grantedQoSLevels()) {
             if (granted == null || granted >= 0x80) {
                 throw new IllegalStateException("SUBACK failed for " + topic + ": " + granted);
@@ -156,6 +159,12 @@ public final class RawMqttClient implements AutoCloseable {
                 Duration.ofSeconds(5));
         if (ack == null) {
             throw new IllegalStateException("PUBACK timeout: " + messageId);
+        }
+        if (ack.variableHeader() instanceof io.netty.handler.codec.mqtt.MqttPubReplyMessageVariableHeader reply) {
+            int reason = reply.reasonCode() & 0xFF;
+            if (reason >= 0x80) {
+                throw new IllegalStateException("PUBACK failed: messageId=" + messageId + ", reason=" + reason);
+            }
         }
     }
 

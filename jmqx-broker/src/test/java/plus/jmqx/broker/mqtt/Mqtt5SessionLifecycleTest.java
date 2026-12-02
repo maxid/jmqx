@@ -60,6 +60,8 @@ class Mqtt5SessionLifecycleTest {
         config.setWebsocketSecurePort(-1);
         config.setSessionExpirySweepIntervalMillis(100L);
         config.setMaxExpiryTasksPerTick(1000);
+        // KICK + 0s 保护期：消除 duplicate-clientId 保护期对生命周期时序的干扰；
+        // UNIQUE / 保护期拒绝语义由 DefaultSessionManagerTest 覆盖。
         config.setConnectMode(ConnectMode.KICK);
         config.setNotKickSeconds(0);
         config.getClusterConfig().setNamespace("jmqx-v5-" + UUID.randomUUID());
@@ -79,21 +81,61 @@ class Mqtt5SessionLifecycleTest {
 
     private static void awaitSessionAbsent(MqttConfiguration config, String clientId, Duration timeout) {
         long deadline = System.nanoTime() + timeout.toNanos();
+        ReceiveContext<?> ctx = null;
+        plus.jmqx.broker.mqtt.channel.MqttSession session = null;
         while (System.nanoTime() < deadline) {
-            ReceiveContext<?> ctx = NamespaceContextHolder.get(
+            ctx = NamespaceContextHolder.get(
                     config.getClusterConfig().getNamespace(), config.getClusterConfig().getNode())
                     .getContext();
-            if (ctx == null || ctx.getSessionRegistry().get(clientId) == null) {
+            if (ctx == null) {
+                throw new AssertionError("context missing while awaiting session absent: " + clientId);
+            }
+            session = ctx.getSessionRegistry().get(clientId);
+            if (session == null) {
                 return;
             }
             try {
                 Thread.sleep(20);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                return;
+                throw new AssertionError("interrupted while awaiting session absent: " + clientId, e);
             }
         }
-        throw new AssertionError("session still present: " + clientId);
+        ctx = NamespaceContextHolder.get(
+                config.getClusterConfig().getNamespace(), config.getClusterConfig().getNode())
+                .getContext();
+        if (ctx == null) {
+            throw new AssertionError("context missing while awaiting session absent: " + clientId);
+        }
+        session = ctx.getSessionRegistry().get(clientId);
+        throw new AssertionError("session still present: " + clientId
+                + (session == null ? "" : " status=" + session.getStatus()
+                + " expireAt=" + session.getExpireAt()
+                + " now=" + System.currentTimeMillis()));
+    }
+
+    private static void awaitOfflineQueue(MqttConfiguration config, String clientId, Duration timeout) {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        while (System.nanoTime() < deadline) {
+            ReceiveContext<?> ctx = NamespaceContextHolder.get(
+                    config.getClusterConfig().getNamespace(), config.getClusterConfig().getNode())
+                    .getContext();
+            if (ctx == null) {
+                throw new AssertionError("context missing while awaiting offline queue: " + clientId);
+            }
+            plus.jmqx.broker.mqtt.channel.MqttSession session = ctx.getSessionRegistry().get(clientId);
+            if (session != null && session.getStatus() == plus.jmqx.broker.mqtt.channel.SessionStatus.OFFLINE
+                    && !ctx.getMessageRegistry().getSessionMessage(clientId).isEmpty()) {
+                return;
+            }
+            try {
+                Thread.sleep(10);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError("interrupted while awaiting offline queue: " + clientId, e);
+            }
+        }
+        throw new AssertionError("offline queue not populated before expiry: " + clientId);
     }
 
     private static PlatformDispatcher noopDispatcher() {
@@ -213,12 +255,13 @@ class Mqtt5SessionLifecycleTest {
         Bootstrap broker = start(config);
         try (RawMqttClient subscriber = new RawMqttClient(config.getPort());
              RawMqttClient publisher = new RawMqttClient(config.getPort())) {
-            assertAccepted(subscriber.connect(MqttVersion.MQTT_5, "expire-1", false, 1, null));
+            assertAccepted(subscriber.connect(MqttVersion.MQTT_5, "expire-1", false, 3, null));
             subscriber.subscribe("session/expire", MqttQoS.AT_LEAST_ONCE);
             subscriber.disconnect((byte) 0x00);
 
             assertAccepted(publisher.connect(MqttVersion.MQTT_5, "expire-pub", true, 0, null));
             publisher.publishAndAwaitAck("session/expire", "queued", MqttQoS.AT_LEAST_ONCE);
+            awaitOfflineQueue(config, "expire-1", Duration.ofSeconds(2));
             awaitSessionAbsent(config, "expire-1", TIMEOUT);
 
             RawMqttClient reconnect = new RawMqttClient(config.getPort());
@@ -308,18 +351,27 @@ class Mqtt5SessionLifecycleTest {
         Bootstrap broker = start(config);
         RawMqttClient subscriber = new RawMqttClient(config.getPort());
         RawMqttClient willClient = new RawMqttClient(config.getPort());
+        RawMqttClient publisher = new RawMqttClient(config.getPort());
         try {
             assertAccepted(subscriber.connect(MqttVersion.MQTT_5, "will-sub-3", true, 0, null));
             subscriber.subscribe("will/normal", MqttQoS.AT_MOST_ONCE);
+            subscriber.subscribe("will/control", MqttQoS.AT_MOST_ONCE);
 
             assertAccepted(willClient.connect(MqttVersion.MQTT_5, "will-client-3", false, 30,
                     new RawMqttClient.WillSpec("will/normal", "gone", MqttQoS.AT_MOST_ONCE,
                             false, 0, null, null, null)));
             willClient.disconnect((byte) 0x00);
             assertNull(subscriber.awaitPublish(Duration.ofMillis(500)));
+
+            assertAccepted(publisher.connect(MqttVersion.MQTT_5, "will-normal-pub", true, 0, null));
+            publisher.publish("will/control", "alive", MqttQoS.AT_MOST_ONCE);
+            MqttPublishMessage control = subscriber.awaitPublish("will/control", TIMEOUT);
+            assertNotNull(control, "positive control message not delivered");
+            assertPayload(control, "alive");
         } finally {
             subscriber.close();
             willClient.close();
+            publisher.close();
             broker.shutdown();
         }
     }
@@ -475,12 +527,13 @@ class Mqtt5SessionLifecycleTest {
         Bootstrap broker = start(config);
         try (RawMqttClient subscriber = new RawMqttClient(config.getPort());
              RawMqttClient publisher = new RawMqttClient(config.getPort())) {
-            assertAccepted(subscriber.connect(MqttVersion.MQTT_5, "residue-1", false, 1, null));
+            assertAccepted(subscriber.connect(MqttVersion.MQTT_5, "residue-1", false, 3, null));
             subscriber.subscribe("residue/topic", MqttQoS.AT_LEAST_ONCE);
             subscriber.disconnect((byte) 0x00);
 
             assertAccepted(publisher.connect(MqttVersion.MQTT_5, "residue-pub", true, 0, null));
             publisher.publishAndAwaitAck("residue/topic", "queued", MqttQoS.AT_LEAST_ONCE);
+            awaitOfflineQueue(config, "residue-1", Duration.ofSeconds(2));
             awaitSessionAbsent(config, "residue-1", TIMEOUT);
 
             ReceiveContext<?> context = NamespaceContextHolder.get(
