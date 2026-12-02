@@ -55,6 +55,9 @@ Jmqx 是在 [SMQTT 1.x](https://github.com/quickmsg/smqtt) 基础上的重构版
 24. 重要：进一步实现 MQTT 业务与 reactor-netty 线程模型的对齐，并增加场景开关，PART 1 详见 [ADR-0001](./docs/adr/0001-roadmap-schedulers-alignment.md)（2026-7-24）（1.4.19）（使用 vibe coding 编码 + code review）
 25. 增强：`ConnectMessage` 携带 MQTT Keep Alive（秒）；PINGREQ 仍在 EventLoop 回 PONG，并在 `dispatchScheduler` 回调 `PlatformDispatcher.onPing`（默认空实现）（2026-9-14）（1.4.20）
 26. 修复：jmqx-client 对端断连（Connection reset / 入站流结束 / 连接 dispose）统一按 SERVER 断开回调，不再被误判为良性断开而静默；服务端下发 DISCONNECT 经 peerDisconnect 回调引擎，并以状态原子切换保证同一轮断开只通知一次（2026-9-15）（1.4.21）
+27. 修复：恢复 QoS1/QoS2 消息顺序与离线 min QoS 语义——QoS1 PUBACK 与 QoS2 PUBCOMP 移回消息扇出之后，离线消息按 min(发布 QoS, 订阅 QoS) 缓存，并新增回归测试（2026-12-2）（1.4.22）
+28. 增强：完成 ADR-0001 roadmap 三期（R8/R3/R7/R6）——MetricsManager 增加线程池队列深度/活跃线程/拒绝与超时指标，MqttSession 跨线程字段 volatile 加固，补充调度器基准测试与线程模型 ADR-0002（2026-12-2）（1.4.22）
+29. 文档：完成 ADR-0001 对标清单勾选并补全 roadmap 证据（2026-12-2）（1.4.22）
 
 ## 发布
 
@@ -77,7 +80,7 @@ Agent/工具统一入口见 [AGENTS.md](AGENTS.md)，项目 skills 位于 [`.age
         <dependency>
             <groupId>plus.jmqx.iot</groupId>
             <artifactId>jmqx-broker</artifactId>
-            <version>1.4.21</version>
+            <version>1.4.22</version>
         </dependency>
 ```
 
@@ -335,7 +338,7 @@ MAVEN_OPTS="-Xmx4g" mvn test -pl jmqx-cluster -am \
         <dependency>
             <groupId>plus.jmqx.iot</groupId>
             <artifactId>jmqx-cluster</artifactId>
-            <version>1.4.21</version>
+            <version>1.4.22</version>
         </dependency>
 ```
 

@@ -46,7 +46,7 @@
 <dependency>
     <groupId>plus.jmqx.iot</groupId>
     <artifactId>jmqx-cluster</artifactId>
-    <version>1.4.21</version>
+    <version>1.4.22</version>
 </dependency>
 ```
 
