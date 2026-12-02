@@ -91,6 +91,26 @@ public interface SessionManager {
     void shutdown();
 
     /**
+     * CONNECT 被会话生命周期策略拒绝
+     * <p>
+     * {@code reasonCode} 使用 MQTT 5 CONNACK 原因码；v3 调用方按协议映射为
+     * 0x02（Identifier rejected）。
+     */
+    class ConnectRejectedException extends RuntimeException {
+
+        private final byte reasonCode;
+
+        public ConnectRejectedException(byte reasonCode) {
+            super("CONNECT rejected, reasonCode=" + (reasonCode & 0xFF));
+            this.reasonCode = reasonCode;
+        }
+
+        public byte reasonCode() {
+            return reasonCode;
+        }
+    }
+
+    /**
      * 销毁原因
      */
     enum DestroyReason {

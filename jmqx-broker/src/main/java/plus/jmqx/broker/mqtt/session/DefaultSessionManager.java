@@ -1,6 +1,7 @@
 package plus.jmqx.broker.mqtt.session;
 
 import io.netty.buffer.Unpooled;
+import io.netty.handler.codec.mqtt.MqttConnectReturnCode;
 import io.netty.handler.codec.mqtt.MqttProperties;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import io.netty.handler.codec.mqtt.MqttQoS;
@@ -10,6 +11,7 @@ import lombok.extern.slf4j.Slf4j;
 import plus.jmqx.broker.cluster.ClusterMessage;
 import plus.jmqx.broker.cluster.ClusterRegistry;
 import plus.jmqx.broker.concurrent.SchedulerTasks;
+import plus.jmqx.broker.config.ConnectMode;
 import plus.jmqx.broker.metrics.MetricsManagerHolder;
 import plus.jmqx.broker.mqtt.MqttConfiguration;
 import plus.jmqx.broker.mqtt.channel.MqttConnection;
@@ -92,6 +94,17 @@ public class DefaultSessionManager implements SessionManager {
             MqttSession existing = sessionRegistry.get(clientId);
             if (existing != null && existing.getStatus() == SessionStatus.DESTROYED) {
                 existing = null;
+            }
+            if (existing != null && existing.getStatus() == SessionStatus.ONLINE) {
+                ConnectMode mode = config.getConnectMode();
+                long notKickSeconds = config.getNotKickSeconds() == null ? 0L : config.getNotKickSeconds();
+                boolean withinProtection = mode == ConnectMode.KICK
+                        && notKickSeconds > 0
+                        && System.currentTimeMillis() - existing.getConnectTime() <= notKickSeconds * 1000L;
+                if (mode == ConnectMode.UNIQUE || withinProtection) {
+                    throw new ConnectRejectedException(
+                            MqttConnectReturnCode.CONNECTION_REFUSED_CLIENT_IDENTIFIER_NOT_VALID.byteValue());
+                }
             }
             if (request.cleanStart() && existing != null) {
                 destroyInternal(existing, DestroyReason.CLEAN_START);

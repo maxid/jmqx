@@ -1,8 +1,10 @@
 package plus.jmqx.broker.mqtt.session;
 
+import io.netty.handler.codec.mqtt.MqttConnectReturnCode;
 import io.netty.handler.codec.mqtt.MqttQoS;
 import io.netty.handler.codec.mqtt.MqttVersion;
 import org.junit.jupiter.api.Test;
+import plus.jmqx.broker.config.ConnectMode;
 import plus.jmqx.broker.mqtt.MqttConfiguration;
 import plus.jmqx.broker.mqtt.channel.MqttConnection;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
@@ -33,6 +35,8 @@ class DefaultSessionManagerTest {
     private MqttConfiguration config() {
         MqttConfiguration config = new MqttConfiguration();
         config.setSessionExpirySweepIntervalMillis(10L);
+        config.setConnectMode(ConnectMode.KICK);
+        config.setNotKickSeconds(0);
         return config;
     }
 
@@ -121,6 +125,48 @@ class DefaultSessionManagerTest {
             assertFalse(first.isCurrent(session));
             assertSame(session, second.currentSession());
             assertSame(second, session.getMqttConnection());
+        } finally {
+            manager.shutdown();
+        }
+    }
+
+    @Test
+    void uniqueModeRejectsOnlineDuplicate() {
+        MqttConfiguration config = config();
+        config.setConnectMode(ConnectMode.UNIQUE);
+        DefaultSessionManager manager = manager(config);
+        try {
+            MqttConnection first = MqttConnection.init(null, null);
+            MqttSession session = manager.connect(first, request("c-unique", false, 30)).session();
+            MqttConnection second = MqttConnection.init(null, null);
+
+            SessionManager.ConnectRejectedException rejected = assertThrows(
+                    SessionManager.ConnectRejectedException.class,
+                    () -> manager.connect(second, request("c-unique", false, 30)));
+            assertEquals(MqttConnectReturnCode.CONNECTION_REFUSED_CLIENT_IDENTIFIER_NOT_VALID.byteValue(),
+                    rejected.reasonCode());
+            assertSame(session, manager.get("c-unique"));
+            assertEquals(SessionStatus.INIT, second.currentSession().getStatus());
+        } finally {
+            manager.shutdown();
+        }
+    }
+
+    @Test
+    void kickProtectionRejectsRecentDuplicate() {
+        MqttConfiguration config = config();
+        config.setConnectMode(ConnectMode.KICK);
+        config.setNotKickSeconds(30);
+        DefaultSessionManager manager = manager(config);
+        try {
+            MqttConnection first = MqttConnection.init(null, null);
+            MqttSession session = manager.connect(first, request("c-protect", false, 30)).session();
+            session.setConnectTime(System.currentTimeMillis());
+            MqttConnection second = MqttConnection.init(null, null);
+
+            assertThrows(SessionManager.ConnectRejectedException.class,
+                    () -> manager.connect(second, request("c-protect", false, 30)));
+            assertSame(first, session.getMqttConnection());
         } finally {
             manager.shutdown();
         }
