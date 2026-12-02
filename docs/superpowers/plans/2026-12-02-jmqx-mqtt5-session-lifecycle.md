@@ -1,5 +1,8 @@
 # jmqx MQTT v5 首期会话生命周期 Implementation Plan
 
+> **状态（2026-12-03）**：Phase A 已实现并通过全量回归与最终审查（broker 112/0、网络 25/0、client IT 35/0、Bootstrap IT 4/0；jmqx-cluster 无集成 IT）。
+> 非阻塞遗留见 Task 13 开头清单。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 在 `jmqx-broker` 落地 MQTT v5 会话生命周期：Clean Start、Session Expiry、`sessionPresent`、Will Delay/Properties、Assigned Client Identifier，并把网络连接与会话状态解耦。
@@ -4301,6 +4304,13 @@ git commit -m "feat(v5): Bootstrap 关闭会话调度器并补充示例配置映
 > 9. Task 12 质量复审记录：`ReceiveContext.shutdown()` 目前只 dispose `ExpiryQueue`，`jmqx-dispatch` / `jmqx-cluster`
 >    boundedElastic、`MqttReceiveContext.loopResources`、`TimeAckManager`、traffic shaping handler 与 `MqttTransport`
 >    注册的 JVM shutdown hook 均未释放；同 JVM 反复建/停会累积线程与 hook。单列跟进，不在 Task 12 范围。
+> 10. 最终审查记录：集群 Close 广播位于二次 `isCurrent` 检查之后、CONNACK 之前；source 在广播与 CONNACK 之间被
+>     takeover/TCP 失败时，远端旧会话可能已被销毁而新连接未收到 CONNACK。彻底修复需在 `CloseMqttMessage` 携带
+>     origin/generation 或增加 CONNACK 成功屏障；当前窗口极窄，作为已知残余。
+> 11. `ConnectProcessor` 的 Close 广播当前未按 `clusterConfig.isEnabled()` 与 `source.isCurrent(session)` 守卫，
+>    集群关闭时也会产生一次空调度；建议后续补守卫与 ConnectProcessor 层回归测试。
+> 12. `reconnectAfterExpiryPublishesDueWillAndDestroys` 单测只断言 Will 清理，无法证明 `publishDueWill` 被调用；
+>    真实发布由 `willDeadlineElapsedBeforeReconnectStillPublishes` 网络用例覆盖。建议改名或改为真实发布捕获。
 
 **Files:**
 - Modify as needed: `ConnectProcessor` / `SessionManager` / `MqttSession` / `MqttConnection`
