@@ -35,7 +35,7 @@ public class Bootstrap {
     private final        AclManager         aclManager;
     private final        AuthManager        authManager;
     private final        PlatformDispatcher platformDispatcher;
-    private              ContextHolder      holder;
+    private volatile     ContextHolder      holder;
 
     /**
      * 创建服务入口

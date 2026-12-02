@@ -153,6 +153,33 @@ class DefaultSessionManagerTest {
     }
 
     @Test
+    void disconnectOnOfflineSessionDoesNotMutateWill() {
+        DefaultSessionManager manager = manager(config());
+        try {
+            MqttConnection connection = MqttConnection.init(null, null);
+            MqttSession session = manager.connect(connection, request("c-offline-will", false, 30)).session();
+            MqttSession.Will will = MqttSession.Will.builder()
+                    .willTopic("w/offline")
+                    .willMessage(new byte[]{1})
+                    .mqttQoS(MqttQoS.AT_MOST_ONCE)
+                    .delaySeconds(5)
+                    .build();
+            session.setWill(will);
+            manager.detach(connection);
+            assertEquals(SessionStatus.OFFLINE, session.getStatus());
+            long expiry = session.getSessionExpiryInterval();
+
+            manager.disconnect(session, (byte) 0x00, null);
+
+            assertSame(will, session.getWill());
+            assertEquals(expiry, session.getSessionExpiryInterval());
+            assertEquals(SessionStatus.OFFLINE, session.getStatus());
+        } finally {
+            manager.shutdown();
+        }
+    }
+
+    @Test
     void takeoverReleasesOldConnection() {
         DefaultSessionManager manager = manager(config());
         try {

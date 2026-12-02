@@ -174,6 +174,9 @@ public class DefaultSessionManager implements SessionManager {
             if (expectedGeneration > 0 && session.getGeneration() != expectedGeneration) {
                 return;
             }
+            if (session.getStatus() != SessionStatus.ONLINE) {
+                return;
+            }
             if (reasonCode == 0x00) {
                 session.setWill(null);
             }

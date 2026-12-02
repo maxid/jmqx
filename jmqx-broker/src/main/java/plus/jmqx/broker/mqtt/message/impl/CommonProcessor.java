@@ -8,6 +8,7 @@ import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import io.netty.handler.codec.mqtt.MqttQoS;
 import io.netty.handler.codec.mqtt.MqttReasonCodeAndPropertiesVariableHeader;
 import lombok.extern.slf4j.Slf4j;
+import plus.jmqx.broker.mqtt.channel.MqttConnection;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
 import plus.jmqx.broker.mqtt.channel.SessionStatus;
 import plus.jmqx.broker.mqtt.context.ReceiveContext;
@@ -95,22 +96,27 @@ public class CommonProcessor extends NamespceMessageProcessor<MqttMessage> {
                 }
                 Long expiryOverride = MqttPropertiesUtils.getUnsignedInt(
                         disconnectProperties, MqttProperties.MqttPropertyType.SESSION_EXPIRY_INTERVAL);
-                Connection tcpConnection = session.getConnection();
+                // 使用来源连接：迟到的 DISCONNECT 不能关闭 takeover 后的新连接
+                MqttConnection source = wrapper.getConnection();
+                Connection tcpConnection = source != null ? source.getConnection() : session.getConnection();
                 plus.jmqx.broker.mqtt.session.SessionManager sessionManager = context.getSessionManager();
-                if (sessionManager != null) {
-                    // 传入消息入队时的 generation：被接管连接的迟到 DISCONNECT 会在锁内被丢弃
-                    sessionManager.disconnect(session, reasonCode, expiryOverride, wrapper.getGeneration());
-                } else {
-                    session.setWill(null);
-                }
-                context.dispatch(d -> d.onDisconnect(DisconnectMessage.builder()
-                                .clientId(session.getClientId())
-                                .username(session.getUsername())
-                                .build())
-                        .subscribeOn(contextHolder().getDispatchScheduler())
-                        .subscribe());
-                if (tcpConnection != null && !tcpConnection.isDisposed()) {
-                    tcpConnection.dispose();
+                try {
+                    if (sessionManager != null) {
+                        // 传入消息入队时的 generation：被接管连接的迟到 DISCONNECT 会在锁内被丢弃
+                        sessionManager.disconnect(session, reasonCode, expiryOverride, wrapper.getGeneration());
+                    } else {
+                        session.setWill(null);
+                    }
+                    context.dispatch(d -> d.onDisconnect(DisconnectMessage.builder()
+                                    .clientId(session.getClientId())
+                                    .username(session.getUsername())
+                                    .build())
+                            .subscribeOn(contextHolder().getDispatchScheduler())
+                            .subscribe());
+                } finally {
+                    if (tcpConnection != null && !tcpConnection.isDisposed()) {
+                        tcpConnection.dispose();
+                    }
                 }
                 break;
             case PUBREC:
