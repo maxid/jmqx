@@ -6,6 +6,7 @@ import reactor.core.scheduler.Scheduler;
 import reactor.core.scheduler.Schedulers;
 
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.TimeUnit;
@@ -15,6 +16,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * 会话过期 / Will Delay 分桶调度队列
  * <p>
  * 按 tickMillis 分桶，单线程周期扫描；每 tick 限批，避免大规模同时过期造成长停顿。
+ * <p>
+ * 并发契约：{@code tasks} 是权威索引，{@code buckets} 是辅助索引；锁顺序固定为
+ * tasks bin -> bucket monitor -> ConcurrentSkipListMap internal。bucket monitor 保护
+ * 桶的插入、删除以及“判空后从外层映射摘除”三个动作。
  *
  * @author maxid
  * @since 2026/12/2
@@ -69,7 +74,7 @@ public final class ExpiryQueue implements Disposable {
         this.tickMillis = Math.max(1L, tickMillis);
         this.maxTasksPerTick = Math.max(1, maxTasksPerTick);
         this.ownsScheduler = scheduler == null;
-        this.scheduler = scheduler != null ? scheduler : Schedulers.newSingle("jmqx-session-expiry");
+        this.scheduler = scheduler != null ? scheduler : Schedulers.newSingle("jmqx-session-expiry", true);
         this.ticker = autoStart ? this.scheduler.schedulePeriodically(
                 () -> {
                     try {
@@ -90,12 +95,13 @@ public final class ExpiryQueue implements Disposable {
      * @param action   任务动作
      */
     public void schedule(String key, TaskType type, long deadline, Runnable action) {
+        Objects.requireNonNull(action, "action");
         if (disposed) {
             return;
         }
         String taskKey = taskKey(key, type);
         long bucketKey = bucketOf(deadline);
-        ExpiryTask task = new ExpiryTask(taskKey, bucketKey, action, new AtomicBoolean(false));
+        ExpiryTask task = new ExpiryTask(taskKey, bucketKey, deadline, action, new AtomicBoolean(false));
         tasks.compute(taskKey, (k, old) -> {
             if (old != null) {
                 old.cancelled.set(true);
@@ -129,6 +135,9 @@ public final class ExpiryQueue implements Disposable {
      * @param now 当前时间（epoch millis）
      */
     void sweepOnce(long now) {
+        if (disposed) {
+            return;
+        }
         long currentBucket = bucketOf(now);
         int processed = 0;
         for (Map.Entry<Long, ConcurrentHashMap<String, ExpiryTask>> bucketEntry
@@ -139,8 +148,11 @@ public final class ExpiryQueue implements Disposable {
                 if (processed >= maxTasksPerTick) {
                     break;
                 }
-                processed++;
                 ExpiryTask task = entry.getValue();
+                if (task.deadline() > now) {
+                    continue;
+                }
+                processed++;
                 boolean claimed = tasks.remove(entry.getKey(), task);
                 if (claimed) {
                     removeFromBucket(bucketKey, entry.getKey(), task);
@@ -190,6 +202,14 @@ public final class ExpiryQueue implements Disposable {
         return disposed || (ticker != null && ticker.isDisposed());
     }
 
+    int taskCount() {
+        return tasks.size();
+    }
+
+    int bucketCount() {
+        return buckets.size();
+    }
+
     private void insertIntoBucket(long bucketKey, String taskKey, ExpiryTask task) {
         for (;;) {
             ConcurrentHashMap<String, ExpiryTask> bucket = buckets.get(bucketKey);
@@ -211,7 +231,7 @@ public final class ExpiryQueue implements Disposable {
     }
 
     private void removeFromBucket(ExpiryTask task) {
-        removeFromBucket(task.bucketKey(), task.key(), task);
+        removeFromBucket(task.bucketKey(), task.taskKey(), task);
     }
 
     private void removeFromBucket(long bucketKey, String taskKey, ExpiryTask task) {
@@ -248,6 +268,7 @@ public final class ExpiryQueue implements Disposable {
     /**
      * 过期任务
      */
-    private record ExpiryTask(String key, long bucketKey, Runnable action, AtomicBoolean cancelled) {
+    private record ExpiryTask(String taskKey, long bucketKey, long deadline, Runnable action,
+                              AtomicBoolean cancelled) {
     }
 }
