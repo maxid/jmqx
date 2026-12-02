@@ -260,13 +260,35 @@ public class MqttMessageBuilder {
      * @return CONNACK 消息
      */
     public static MqttConnAckMessage connectAckMessage(MqttConnectReturnCode connectReturnCode, byte version) {
+        return connectAckMessage(connectReturnCode, version, false, null);
+    }
+
+    /**
+     * 创建 CONNACK 消息（带 sessionPresent 与附加属性）
+     *
+     * @param connectReturnCode 连接返回码
+     * @param version           MQTT 协议版本
+     * @param sessionPresent    是否复用了已有会话
+     * @param extraProperties   附加属性（v5）；v3 忽略
+     * @return CONNACK 消息
+     */
+    public static MqttConnAckMessage connectAckMessage(MqttConnectReturnCode connectReturnCode, byte version,
+                                                       boolean sessionPresent,
+                                                       MqttProperties extraProperties) {
         MqttProperties properties = MqttProperties.NO_PROPERTIES;
         if (MqttVersion.MQTT_5.protocolLevel() == version) {
             properties = new MqttProperties();
             // support retain msg
-            properties.add(new MqttProperties.IntegerProperty(MqttProperties.MqttPropertyType.RETAIN_AVAILABLE.value(), 1));
+            properties.add(new MqttProperties.IntegerProperty(
+                    MqttProperties.MqttPropertyType.RETAIN_AVAILABLE.value(), 1));
             // don't support shared subscription
-            properties.add(new MqttProperties.IntegerProperty(MqttProperties.MqttPropertyType.SHARED_SUBSCRIPTION_AVAILABLE.value(), 0));
+            properties.add(new MqttProperties.IntegerProperty(
+                    MqttProperties.MqttPropertyType.SHARED_SUBSCRIPTION_AVAILABLE.value(), 0));
+            if (extraProperties != null) {
+                for (MqttProperties.MqttProperty<?> property : extraProperties.listAll()) {
+                    properties.add(property);
+                }
+            }
             // mqtt3.0 error code transform
             switch (connectReturnCode) {
                 case CONNECTION_REFUSED_IDENTIFIER_REJECTED:
@@ -284,10 +306,12 @@ public class MqttMessageBuilder {
                 case CONNECTION_REFUSED_NOT_AUTHORIZED:
                     connectReturnCode = CONNECTION_REFUSED_NOT_AUTHORIZED_5;
                     break;
-
+                default:
+                    break;
             }
         }
-        MqttConnAckVariableHeader mqttConnAckVariableHeader = new MqttConnAckVariableHeader(connectReturnCode, false, properties);
+        MqttConnAckVariableHeader mqttConnAckVariableHeader =
+                new MqttConnAckVariableHeader(connectReturnCode, sessionPresent, properties);
         MqttFixedHeader mqttFixedHeader = new MqttFixedHeader(
                 MqttMessageType.CONNACK, false, MqttQoS.AT_MOST_ONCE, false, 0X02);
         return new MqttConnAckMessage(mqttFixedHeader, mqttConnAckVariableHeader);
