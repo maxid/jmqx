@@ -73,6 +73,9 @@ public class DefaultSessionManager implements SessionManager {
             connection.close();
             throw new IllegalStateException("CONNECT is only allowed once per connection");
         }
+        if (connection.getConnection() != null && !connection.active()) {
+            throw new IllegalStateException("connection already closed");
+        }
         String clientId = request.clientId();
         if (clientId == null) {
             connection.close();
@@ -143,7 +146,7 @@ public class DefaultSessionManager implements SessionManager {
             if (sessionRegistry.get(session.getClientId()) != session) {
                 return;
             }
-            if (session.getGeneration() != expectedGeneration) {
+            if (expectedGeneration > 0 && session.getGeneration() != expectedGeneration) {
                 return;
             }
             if (reasonCode == 0x00) {
@@ -379,6 +382,7 @@ public class DefaultSessionManager implements SessionManager {
         if (old == null || old == newConnection) {
             return;
         }
+        session.setGeneration(session.getGeneration() + 1);
         old.markSuperseded();
         old.detachSession();
         // 接管窗口内先标记 OFFLINE，fan-out 走离线队列；新连接 attach 后由 CONNACK 后的补发送达
@@ -401,6 +405,7 @@ public class DefaultSessionManager implements SessionManager {
             return;
         }
         String clientId = session.getClientId();
+        session.setGeneration(session.getGeneration() + 1);
         boolean registered = sessionRegistry.get(clientId) == session;
         expiryQueue.cancel(clientId, ExpiryQueue.TaskType.SESSION_EXPIRY);
         expiryQueue.cancel(clientId, ExpiryQueue.TaskType.WILL);

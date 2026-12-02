@@ -41,7 +41,8 @@ public class MessageWrapper<T extends MqttMessage> {
      */
     private       MqttSession       session;
     /**
-     * 消息入队时会话 generation 快照，用于处理阶段丢弃被接管连接的迟到消息
+     * 消息入队时会话 generation 快照，用于处理阶段丢弃被接管连接的迟到消息。
+     * generation 不一致的迟到消息会被丢弃，QoS0 可能丢失（Phase A 取舍）。
      */
     private       long              generation;
 

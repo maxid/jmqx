@@ -153,6 +153,41 @@ class DefaultSessionManagerTest {
     }
 
     @Test
+    void destroyAdvancesGeneration() {
+        DefaultSessionManager manager = manager(config());
+        try {
+            MqttConnection first = MqttConnection.init(null, null);
+            MqttSession old = manager.connect(first, request("c-destroy-gen", false, 30)).session();
+            long generation = old.getGeneration();
+
+            MqttConnection second = MqttConnection.init(null, null);
+            MqttSession fresh = manager.connect(second, request("c-destroy-gen", true, 30)).session();
+
+            assertTrue(old.getGeneration() > generation);
+            assertEquals(SessionStatus.DESTROYED, old.getStatus());
+            assertEquals(SessionStatus.ONLINE, fresh.getStatus());
+            assertFalse(old == fresh);
+        } finally {
+            manager.shutdown();
+        }
+    }
+
+    @Test
+    void zeroExpectedGenerationSkipsDisconnectFence() {
+        DefaultSessionManager manager = manager(config());
+        try {
+            MqttConnection connection = MqttConnection.init(null, null);
+            MqttSession session = manager.connect(connection, request("c-zero-gen", false, 30)).session();
+
+            manager.disconnect(session, (byte) 0x00, null, 0L);
+
+            assertEquals(SessionStatus.OFFLINE, session.getStatus());
+        } finally {
+            manager.shutdown();
+        }
+    }
+
+    @Test
     void staleDisconnectGenerationIsIgnored() {
         DefaultSessionManager manager = manager(config());
         try {

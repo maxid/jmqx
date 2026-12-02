@@ -9,6 +9,10 @@ import plus.jmqx.broker.mqtt.channel.MqttSession;
  * 连接计数契约：{@link #connect} 不递增连接数，调用方必须在 CONNACK 成功后执行
  * increment；{@link #detach}、{@link #disconnect}、{@link #destroy} 在连接被移除时
  * 各自递减一次（接管路径由旧连接递减，新连接仍由 CONNACK 成功方递增）。
+ * <p>
+ * 代际栅栏：会话 attach/takeover/destroy 会推进 generation，入站 wrapper 携带入队快照；
+ * 处理阶段 generation 不一致或会话已 DESTROYED 的迟到消息会被丢弃（QoS0 可能丢失，
+ * Phase A 取舍）。
  *
  * @author maxid
  * @since 2026/12/2
@@ -26,6 +30,9 @@ public interface SessionManager {
 
     /**
      * 客户端 DISCONNECT（带来源消息的会话 generation 快照，用于丢弃被接管连接的迟到报文）
+     * <p>
+     * {@code expectedGeneration <= 0} 表示不校验（兼容未设置快照的自定义 MessageDispatcher）；
+     * 内置 dispatcher 总是传 &gt;= 1 的值。
      *
      * @param session               会话
      * @param reasonCode            DISCONNECT 原因码

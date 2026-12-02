@@ -240,9 +240,13 @@ public class MqttMessageDispatcher implements MessageDispatcher {
         recordPoolSnapshot(pool, pending.get(), activeCount, threads, overflow.get());
         try {
             MqttSession wrapperSession = wrapper.getSession();
-            if (wrapperSession != null && wrapper.getGeneration() != wrapperSession.getGeneration()) {
-                log.debug("drop stale {} message for clientId={} (gen {} -> {})", messageType,
-                        wrapperSession.getClientId(), wrapper.getGeneration(), wrapperSession.getGeneration());
+            if (wrapperSession != null
+                    && (wrapperSession.getStatus() == SessionStatus.DESTROYED
+                            || wrapper.getGeneration() != wrapperSession.getGeneration())) {
+                MetricsManagerHolder.get().recordDroppedMessage("stale_generation");
+                log.debug("drop stale {} message for clientId={} (gen {} -> {}, status {})", messageType,
+                        wrapperSession.getClientId(), wrapper.getGeneration(),
+                        wrapperSession.getGeneration(), wrapperSession.getStatus());
                 return;
             }
             MessageProcessor<MqttMessage> processor = processorMap.get(messageType);
