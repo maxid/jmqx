@@ -92,12 +92,16 @@ public class MqttConnection {
 
     /**
      * 是否为当前有效连接
+     * <p>
+     * 同时校验双向绑定：会话当前绑定的连接必须是本连接，避免了同一会话重新
+     * attach 到新连接后旧连接仍被判定为当前连接。
      *
      * @param session 会话
      * @return 是否有效
      */
     public boolean isCurrent(MqttSession session) {
-        return !superseded && this.session == session;
+        return session != null && !superseded && this.session == session
+                && session.getMqttConnection() == this;
     }
 
     /**

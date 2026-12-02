@@ -242,10 +242,13 @@ public class MqttSession {
 
     /**
      * 关闭设备连接
+     * <p>
+     * 仅清理连接瞬态资源并保留会话与连接的绑定关系，确保底层连接 dispose 时注册的
+     * 关闭回调（遗愿发布、会话清理等）仍能正常触发。
      */
     public void close() {
         MqttConnection current = this.mqttConnection;
-        this.clearConnectionState();
+        this.clearTransientState();
         if (!this.sessionPersistent && this.topics != null) {
             this.topics.clear();
         }
@@ -353,9 +356,27 @@ public class MqttSession {
     }
 
     /**
-     * 清理连接相关状态
+     * 清理连接相关状态并解除会话与连接的绑定
+     * <p>
+     * 调用后 {@link #mqttConnection} 与 {@link #connection} 均被置空，仅用于 SessionManager
+     * 的 detach/takeover/destroy 等明确需要解绑的场景；必须在连接已 dispose 或已被
+     * {@link MqttConnection#markSuperseded()}、且无在途消息处理时调用，
+     * 否则底层关闭回调会因反向绑定失效而被忽略。
+     * <p>
+     * Phase A 已知限制：本方法不会取消 {@link TimeAckManager} 中已注册的旧连接重试
+     * （重试 key 含 channel hash），接管/销毁时旧重试最多自行重试 5 次后停止；
+     * 后续任务不得假设该方法会清空重试表。
      */
     public void clearConnectionState() {
+        this.clearTransientState();
+        this.mqttConnection = null;
+        this.connection = null;
+    }
+
+    /**
+     * 清理连接瞬态资源，但保留会话与连接的绑定
+     */
+    private void clearTransientState() {
         if (this.replyMqttMessageMap != null) {
             this.clearReplyMessage();
         }
@@ -370,8 +391,6 @@ public class MqttSession {
                 close.dispose();
             }
         }
-        this.mqttConnection = null;
-        this.connection = null;
     }
 
     private void removeReply(MqttMessageType type, Integer messageId) {
