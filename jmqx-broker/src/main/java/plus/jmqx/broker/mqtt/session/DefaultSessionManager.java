@@ -19,6 +19,7 @@ import plus.jmqx.broker.mqtt.channel.MqttSession;
 import plus.jmqx.broker.mqtt.channel.SessionStatus;
 import plus.jmqx.broker.mqtt.context.ContextHolder;
 import plus.jmqx.broker.mqtt.context.NamespaceContextHolder;
+import plus.jmqx.broker.mqtt.message.CloseMqttMessage;
 import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
 import plus.jmqx.broker.mqtt.message.SubscribeTopicMessage;
 import plus.jmqx.broker.mqtt.registry.MessageRegistry;
@@ -95,6 +96,20 @@ public class DefaultSessionManager implements SessionManager {
             if (existing != null && existing.getStatus() == SessionStatus.DESTROYED) {
                 existing = null;
             }
+            long now = System.currentTimeMillis();
+            if (existing != null && existing.getStatus() == SessionStatus.OFFLINE) {
+                long expireAt = existing.getExpireAt();
+                if (expireAt > 0 && expireAt != Long.MAX_VALUE && expireAt <= now) {
+                    publishDueWill(existing);
+                    destroyInternal(existing, DestroyReason.EXPIRED);
+                    recordSessionExpiredSafely();
+                    existing = null;
+                } else if (existing.getWill() != null
+                        && existing.getWillAt() > 0
+                        && existing.getWillAt() <= now) {
+                    publishDueWill(existing);
+                }
+            }
             if (existing != null && existing.getStatus() == SessionStatus.ONLINE) {
                 ConnectMode mode = config.getConnectMode();
                 long notKickSeconds = config.getNotKickSeconds() == null ? 0L : config.getNotKickSeconds();
@@ -146,7 +161,9 @@ public class DefaultSessionManager implements SessionManager {
             session.setSessionPersistent(capped > 0);
             session.setAssignedClientId(request.assignedClientId());
             session.setWill(request.will());
+            session.setWillAt(0);
             session.setExpireAt(0);
+            clusterClose(clientId);
             if (clusterRegistry != null) {
                 try {
                     clusterRegistry.registerSession(clientId);
@@ -179,6 +196,7 @@ public class DefaultSessionManager implements SessionManager {
             }
             if (reasonCode == 0x00) {
                 session.setWill(null);
+                session.setWillAt(0);
             }
             if (sessionExpiryOverride != null) {
                 if (session.getConnectSessionExpiry() == 0 && sessionExpiryOverride > 0) {
@@ -274,7 +292,9 @@ public class DefaultSessionManager implements SessionManager {
             if (willAt <= now) {
                 safePublishWill(session);
                 session.setWill(null);
+                session.setWillAt(0);
             } else {
+                session.setWillAt(willAt);
                 scheduleWill(session, willAt);
             }
         }
@@ -285,6 +305,7 @@ public class DefaultSessionManager implements SessionManager {
             if (session.getWill() != null) {
                 safePublishWill(session);
                 session.setWill(null);
+                session.setWillAt(0);
             }
             destroyInternal(session, DestroyReason.DISCONNECT);
         } else {
@@ -311,6 +332,7 @@ public class DefaultSessionManager implements SessionManager {
                     if (session.getWill() != null) {
                         safePublishWill(session);
                         session.setWill(null);
+                        session.setWillAt(0);
                     }
                 } finally {
                     try {
@@ -340,11 +362,20 @@ public class DefaultSessionManager implements SessionManager {
                 if (session.getWill() != null) {
                     safePublishWill(session);
                     session.setWill(null);
+                    session.setWillAt(0);
                 }
             } finally {
                 lock.unlock();
             }
         });
+    }
+
+    private void publishDueWill(MqttSession session) {
+        if (session.getWill() != null) {
+            safePublishWill(session);
+            session.setWill(null);
+        }
+        session.setWillAt(0);
     }
 
     private void publishWill(MqttSession session) {
@@ -423,6 +454,7 @@ public class DefaultSessionManager implements SessionManager {
         // Phase A：跨连接不恢复 QoS2 飞行态与重试表，接管时统一清理
         session.clearConnectionState();
         session.setWill(null);
+        session.setWillAt(0);
         if (session.getProtocolVersion() == MqttVersion.MQTT_5.protocolLevel()) {
             old.writeAndClose(MqttMessageBuilder.disconnectMessage(
                     MqttReasonCodes.Disconnect.SESSION_TAKEN_OVER.byteValue()));
@@ -454,6 +486,7 @@ public class DefaultSessionManager implements SessionManager {
                 current.markSuperseded();
                 current.detachSession();
                 session.setWill(null);
+                session.setWillAt(0);
                 current.close();
             }
             session.setGeneration(session.getGeneration() + 1);
@@ -478,6 +511,7 @@ public class DefaultSessionManager implements SessionManager {
                 clusterRegistry.unregisterSession(clientId);
             }
         }
+        session.setWillAt(0);
         session.setStatus(SessionStatus.DESTROYED);
         session.clearConnectionState();
 
@@ -486,6 +520,25 @@ public class DefaultSessionManager implements SessionManager {
             decrementConnectionsSafely();
         }
         log.info("mqtt session destroyed clientId={} reason={}", clientId, reason);
+    }
+
+    private void clusterClose(String clientId) {
+        if (clusterRegistry == null) {
+            return;
+        }
+        MqttConfiguration.ClusterConfig clusterConfig = config.getClusterConfig();
+        if (clusterConfig == null || !clusterConfig.isEnabled()) {
+            return;
+        }
+        CloseMqttMessage closeMqttMessage = new CloseMqttMessage();
+        closeMqttMessage.setClientId(clientId);
+        try {
+            // 必须在 registerSession 之前求值：Scube 在 spreadMessage 中同步解析旧节点
+            SchedulerTasks.subscribeOnCluster(contextHolder(),
+                    clusterRegistry.spreadPublishMessage(new ClusterMessage(closeMqttMessage))).subscribe();
+        } catch (Exception e) {
+            log.warn("cluster close broadcast failed clientId={}", clientId, e);
+        }
     }
 
     private void clusterUnsubscribe(String topicFilter) {
@@ -512,6 +565,14 @@ public class DefaultSessionManager implements SessionManager {
             publishWill(session);
         } catch (Exception e) {
             log.warn("publish will failed clientId={}", session.getClientId(), e);
+        }
+    }
+
+    private void recordSessionExpiredSafely() {
+        try {
+            MetricsManagerHolder.get().recordSessionExpired();
+        } catch (Exception e) {
+            log.warn("record session expired metric failed", e);
         }
     }
 

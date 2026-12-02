@@ -10,8 +10,6 @@ import io.netty.handler.codec.mqtt.MqttProperties;
 import io.netty.handler.codec.mqtt.MqttQoS;
 import io.netty.handler.codec.mqtt.MqttVersion;
 import lombok.extern.slf4j.Slf4j;
-import plus.jmqx.broker.cluster.ClusterMessage;
-import plus.jmqx.broker.concurrent.SchedulerTasks;
 import plus.jmqx.broker.config.ConnectMode;
 import plus.jmqx.broker.metrics.MetricsManagerHolder;
 import plus.jmqx.broker.mqtt.MqttConfiguration;
@@ -20,7 +18,6 @@ import plus.jmqx.broker.mqtt.channel.MqttSession;
 import plus.jmqx.broker.mqtt.channel.SessionStatus;
 import plus.jmqx.broker.mqtt.context.MqttReceiveContext;
 import plus.jmqx.broker.mqtt.context.ReceiveContext;
-import plus.jmqx.broker.mqtt.message.CloseMqttMessage;
 import plus.jmqx.broker.mqtt.message.MessageWrapper;
 import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
 import plus.jmqx.broker.mqtt.message.NamespceMessageProcessor;
@@ -289,14 +286,6 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
                     source.close();
                 }
             });
-        }
-
-        if (source.isCurrent(session)) {
-            CloseMqttMessage closeMqttMessage = new CloseMqttMessage();
-            closeMqttMessage.setClientId(clientId);
-            SchedulerTasks.subscribeOnCluster(contextHolder(),
-                            context.getClusterRegistry().spreadPublishMessage(new ClusterMessage(closeMqttMessage)))
-                    .subscribe();
         }
 
         if (assignedClientId != null) {

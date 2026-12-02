@@ -69,6 +69,16 @@ public class MqttSession {
 
     private volatile long           generation;
 
+    /**
+     * Will 计划发布时刻（epoch millis），0 表示无待发布 Will
+     */
+    private volatile long           willAt;
+
+    /**
+     * 连接标识哈希快照，解绑连接后仍保持稳定，用于重试键生成
+     */
+    private volatile int            connectionId;
+
     @JsonIgnore
     private volatile Set<SubscribeTopic> topics;
 
@@ -122,6 +132,8 @@ public class MqttSession {
         session.setMqttConnection(mqttConnection);
         session.setConnection(mqttConnection != null ? mqttConnection.getConnection() : null);
         session.setAddress(mqttConnection != null ? mqttConnection.getAddress() : null);
+        session.setConnectionId(mqttConnection != null
+                ? mqttConnection.idHash() : System.identityHashCode(session));
         return session;
     }
 
@@ -134,6 +146,7 @@ public class MqttSession {
         this.mqttConnection = mqttConnection;
         this.connection = mqttConnection != null ? mqttConnection.getConnection() : null;
         this.address = mqttConnection != null ? mqttConnection.getAddress() : null;
+        this.connectionId = mqttConnection != null ? mqttConnection.idHash() : this.connectionId;
         this.generation++;
     }
 
@@ -327,7 +340,7 @@ public class MqttSession {
      * @return 消息 ID
      */
     public long generateId(MqttMessageType type, Integer messageId) {
-        return (long) connection.channel().hashCode() << 32 | (long) type.value() << 28 | messageId << 4 >>> 4;
+        return (long) connectionId << 32 | (long) type.value() << 28 | messageId << 4 >>> 4;
     }
 
     /**

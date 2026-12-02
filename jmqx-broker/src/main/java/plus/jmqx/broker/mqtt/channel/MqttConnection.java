@@ -76,6 +76,18 @@ public class MqttConnection {
     }
 
     /**
+     * 连接标识哈希（解绑会话后仍可用）
+     *
+     * @return 哈希
+     */
+    public int idHash() {
+        if (connection != null && connection.channel() != null) {
+            return connection.channel().hashCode();
+        }
+        return System.identityHashCode(this);
+    }
+
+    /**
      * 绑定持久会话
      *
      * @param session 会话

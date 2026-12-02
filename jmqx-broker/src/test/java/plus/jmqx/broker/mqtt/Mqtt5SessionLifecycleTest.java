@@ -582,4 +582,58 @@ class Mqtt5SessionLifecycleTest {
             broker.shutdown();
         }
     }
+
+    @Test
+    void expiredBeforeSweepReconnectStartsNewSession() throws Exception {
+        int port = randomPort();
+        MqttConfiguration config = config(port);
+        config.setSessionExpirySweepIntervalMillis(60_000L);
+        Bootstrap broker = start(config);
+        try (RawMqttClient first = new RawMqttClient(config.getPort())) {
+            assertAccepted(first.connect(MqttVersion.MQTT_5, "expire-before-sweep", false, 1, null));
+            first.disconnect((byte) 0x00);
+        }
+        Thread.sleep(1300);
+        try (RawMqttClient second = new RawMqttClient(config.getPort())) {
+            MqttConnAckMessage ack = second.connect(MqttVersion.MQTT_5, "expire-before-sweep", false, 30, null);
+            assertAccepted(ack);
+            assertFalse(ack.variableHeader().isSessionPresent());
+        } finally {
+            broker.shutdown();
+        }
+    }
+
+    @Test
+    void willDeadlineElapsedBeforeReconnectStillPublishes() throws Exception {
+        int port = randomPort();
+        MqttConfiguration config = config(port);
+        config.setSessionExpirySweepIntervalMillis(60_000L);
+        Bootstrap broker = start(config);
+        RawMqttClient subscriber = new RawMqttClient(config.getPort());
+        RawMqttClient willClient = new RawMqttClient(config.getPort());
+        try {
+            assertAccepted(subscriber.connect(MqttVersion.MQTT_5, "will-deadline-sub", true, 0, null));
+            subscriber.subscribe("will/deadline", MqttQoS.AT_MOST_ONCE);
+
+            assertAccepted(willClient.connect(MqttVersion.MQTT_5, "will-deadline-client", false, 30,
+                    new RawMqttClient.WillSpec("will/deadline", "gone", MqttQoS.AT_MOST_ONCE,
+                            false, 1, null, null, null)));
+            willClient.closeAbrupt();
+            Thread.sleep(1300);
+
+            RawMqttClient reconnected = new RawMqttClient(config.getPort());
+            try {
+                assertAccepted(reconnected.connect(MqttVersion.MQTT_5, "will-deadline-client", false, 30, null));
+                MqttPublishMessage message = subscriber.awaitPublish("will/deadline", TIMEOUT);
+                assertNotNull(message);
+                assertPayload(message, "gone");
+            } finally {
+                reconnected.close();
+            }
+        } finally {
+            subscriber.close();
+            willClient.close();
+            broker.shutdown();
+        }
+    }
 }
