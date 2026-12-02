@@ -273,5 +273,6 @@ dist
 .flattened-pom.xml
 .m2
 .vscode
+# Local tool config; shared project skills/agents live in .agents/
 .claude
 

@@ -56,6 +56,17 @@ Jmqx 是在 [SMQTT 1.x](https://github.com/quickmsg/smqtt) 基础上的重构版
 25. 增强：`ConnectMessage` 携带 MQTT Keep Alive（秒）；PINGREQ 仍在 EventLoop 回 PONG，并在 `dispatchScheduler` 回调 `PlatformDispatcher.onPing`（默认空实现）（2026-9-14）（1.4.20）
 26. 修复：jmqx-client 对端断连（Connection reset / 入站流结束 / 连接 dispose）统一按 SERVER 断开回调，不再被误判为良性断开而静默；服务端下发 DISCONNECT 经 peerDisconnect 回调引擎，并以状态原子切换保证同一轮断开只通知一次（2026-9-15）（1.4.21）
 
+## 发布
+
+发布到 Maven Central 的完整流程、检查清单、失败回滚与安全规则见 [docs/releasing.md](docs/releasing.md)。
+Agent/工具统一入口见 [AGENTS.md](AGENTS.md)，项目 skills 位于 [`.agents/skills/`](.agents/skills/)。
+
+发布分为三个阶段：
+
+1. `release-prepare`：待版本调整（移除 SNAPSHOT、更新 changelog 与 README、创建发布提交和本地 tag）。
+2. `release-publish`：人工执行 `mvn clean deploy` 并在仓库控制台确认上线，随后校验制品并推送。
+3. `release-next`：将 `revision` 升级到下一个 `-SNAPSHOT`，开始下一版研发。
+
 ## 使用示例
 
 - 单元测试方式启动：单节点
