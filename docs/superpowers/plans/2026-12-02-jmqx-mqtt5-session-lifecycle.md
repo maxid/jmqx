@@ -3734,13 +3734,20 @@ git commit -m "test(v5): 增加 raw Netty 会话生命周期网络测试"
 >    若 `existing != null && existing.getStatus() == ONLINE` 且
 >    `mode == UNIQUE` 或（`mode == KICK` 且 `now - existing.getConnectTime() <= notKickSeconds*1000`），
 >    抛出新增的 `SessionManager.ConnectRejectedException(byte reasonCode)`（或等价的受控拒绝信号）。
->    `ConnectProcessor` 捕获该异常并发送 CONNACK（v3 `CONNECTION_REFUSED_IDENTIFIER_REJECTED`，v5 由
->    `MqttMessageBuilder` 映射为 0x89）后关闭连接。预检查仍保留为快速路径，锁内复核为最终判定。
-> 2. 每 TCP 只允许一次 CONNECT：`DefaultSessionManager.connect` 已在入口校验 placeholder 状态必须为 INIT，
->    非 INIT 时关闭连接并抛 `IllegalStateException`；`ConnectProcessor` 必须保证不在一次连接内重复调用 `connect`。
-> 3. `MqttMessageDispatcher.initSession` 现在只对 INIT 占位会话写入 clientId/username，第二次 CONNECT 不会改键。
+>    `ConnectProcessor` 捕获该异常并发送 CONNACK 后关闭连接：v3 使用
+>    `CONNECTION_REFUSED_IDENTIFIER_REJECTED`；v5 若走现有 `MqttMessageBuilder` 映射会得到 0x85
+>    （Client Identifier Not Valid），如需 0x89（Server Busy）必须在异常中携带具体 reason code 并直接构造 CONNACK。
+>    预检查仍保留为快速路径，锁内复核为最终判定。
+> 2. 每 TCP 只允许一次 CONNECT：`MqttConnection.tryReserveConnect()` 以 CAS 原子预留，
+>    `DefaultSessionManager.connect` 在入口先行预留，失败即关闭连接并抛 `IllegalStateException`；
+>    placeholder 状态必须为 INIT 作为二次校验。`ConnectProcessor` 不得在一次连接内重复调用 `connect`。
+> 3. `MqttMessageDispatcher.initSession` 只对 INIT 占位会话写入 clientId/username，第二次 CONNECT 不会改键。
 > 4. keepalive 读空闲回调只调用 `current.close()`，由本任务注册的 `onDispose(detach)` 执行 `SessionManager.detach`
 >    （连接此时已 dispose，满足 `clearConnectionState` 前置条件）。
+> 5. `parseWill` 的 `WILL_DELAY_INTERVAL` 必须使用 `getUnsignedInt`（0xFFFFFFFF 是合法最大延迟）；
+>    `PUBLICATION_EXPIRY_INTERVAL` 保留 `getInt` 原样（-1 表示 0xFFFFFFFF，`willProperties` 以 `!= 0` 编码）。
+> 6. DISCONNECT 处理调用 4 参 `disconnect(session, reasonCode, expiryOverride, wrapper.getGeneration())`，
+>    由 SessionManager 在锁内按 generation 丢弃已入队的旧连接迟到报文。
 
 **Files:**
 - Rewrite: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/impl/ConnectProcessor.java`
@@ -3989,8 +3996,8 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
                 .willTopic(payload.willTopic())
                 .willMessage(payload.willMessageInBytes())
                 .mqttQoS(MqttQoS.valueOf(header.willQos()))
-                .delaySeconds(MqttPropertiesUtils.getInt(properties,
-                        MqttProperties.MqttPropertyType.WILL_DELAY_INTERVAL, 0))
+                .delaySeconds(Optional.ofNullable(MqttPropertiesUtils.getUnsignedInt(properties,
+                        MqttProperties.MqttPropertyType.WILL_DELAY_INTERVAL)).orElse(0L))
                 .messageExpiryInterval(MqttPropertiesUtils.getInt(properties,
                         MqttProperties.MqttPropertyType.PUBLICATION_EXPIRY_INTERVAL, 0))
                 .payloadFormat(MqttPropertiesUtils.getByte(properties,
@@ -4117,7 +4124,8 @@ git commit -m "feat(v5): CONNECT 接入会话生命周期、Clean Start 与 Assi
                 Connection tcpConnection = session.getConnection();
                 plus.jmqx.broker.mqtt.session.SessionManager sessionManager = context.getSessionManager();
                 if (sessionManager != null) {
-                    sessionManager.disconnect(session, reasonCode, expiryOverride);
+                    // 传入消息入队时的 generation：被接管连接的迟到 DISCONNECT 会在锁内被丢弃
+                    sessionManager.disconnect(session, reasonCode, expiryOverride, wrapper.getGeneration());
                 } else {
                     session.setWill(null);
                 }
