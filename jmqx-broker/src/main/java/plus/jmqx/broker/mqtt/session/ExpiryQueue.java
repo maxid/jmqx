@@ -98,7 +98,14 @@ public final class ExpiryQueue implements Disposable {
             old.cancelled.set(true);
             removeFromBucket(old);
         }
-        buckets.computeIfAbsent(bucketKey, k -> new ConcurrentHashMap<>()).put(taskKey, task);
+        buckets.compute(bucketKey, (k, bucket) -> {
+            ConcurrentHashMap<String, ExpiryTask> target = bucket;
+            if (target == null) {
+                target = new ConcurrentHashMap<>();
+            }
+            target.put(taskKey, task);
+            return target;
+        });
     }
 
     /**
@@ -147,9 +154,7 @@ public final class ExpiryQueue implements Disposable {
                     log.warn("session expiry task error key={}", entry.getKey(), e);
                 }
             }
-            if (bucket.isEmpty()) {
-                buckets.remove(bucketKey, bucket);
-            }
+            buckets.computeIfPresent(bucketKey, (k, b) -> b.isEmpty() ? null : b);
             if (processed >= maxTasksPerTick) {
                 break;
             }
@@ -191,9 +196,7 @@ public final class ExpiryQueue implements Disposable {
             return;
         }
         bucket.remove(task.key(), task);
-        if (bucket.isEmpty()) {
-            buckets.remove(task.bucketKey(), bucket);
-        }
+        buckets.computeIfPresent(task.bucketKey(), (k, b) -> b.isEmpty() ? null : b);
     }
 
     private String taskKey(String key, TaskType type) {
