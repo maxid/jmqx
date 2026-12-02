@@ -1,6 +1,5 @@
 package plus.jmqx.broker;
 
-import lombok.AllArgsConstructor;
 import lombok.ToString;
 import lombok.extern.slf4j.Slf4j;
 import plus.jmqx.broker.acl.AclManager;
@@ -28,7 +27,6 @@ import java.util.List;
  */
 @Slf4j
 @ToString
-@AllArgsConstructor
 public class Bootstrap {
 
     private static final Sinks.One<Void>    START_ONLY_MQTT = Sinks.one();
@@ -37,6 +35,23 @@ public class Bootstrap {
     private final        AclManager         aclManager;
     private final        AuthManager        authManager;
     private final        PlatformDispatcher platformDispatcher;
+    private              ContextHolder      holder;
+
+    /**
+     * 创建服务入口
+     *
+     * @param config             MQTT 配置
+     * @param aclManager         ACL 管理器
+     * @param authManager        鉴权管理器
+     * @param platformDispatcher 平台分发器
+     */
+    public Bootstrap(MqttConfiguration config, AclManager aclManager,
+                     AuthManager authManager, PlatformDispatcher platformDispatcher) {
+        this.config = config;
+        this.aclManager = aclManager;
+        this.authManager = authManager;
+        this.platformDispatcher = platformDispatcher;
+    }
 
     /**
      * 创建服务入口（仅配置）
@@ -96,6 +111,7 @@ public class Bootstrap {
      */
     public Mono<Bootstrap> start() throws Exception {
         ContextHolder holder = contextHolder();
+        this.holder = holder;
         holder.setAclManager(aclManager);
         holder.setAuthManager(authManager);
         int dispatchThreads = SchedulerTasks.resolveSize(
@@ -141,11 +157,17 @@ public class Bootstrap {
 
     /**
      * 关闭服务
+     * <p>
+     * 仅关闭本实例启动时持有的上下文；未启动或启动失败时为空操作。
+     * 传输先于会话调度关闭，关闭过程为 best-effort。
      */
     public void shutdown() {
         transports.forEach(Transport::dispose);
-        ReceiveContext<?> context = NamespaceContextHolder.get(
-                config.getClusterConfig().getNamespace(), config.getClusterConfig().getNode()).getContext();
+        ContextHolder holder = this.holder;
+        if (holder == null) {
+            return;
+        }
+        ReceiveContext<?> context = holder.getContext();
         if (context != null) {
             context.shutdown();
         }

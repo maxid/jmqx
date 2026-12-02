@@ -41,6 +41,17 @@ public class NamespaceContextHolder {
     }
 
     /**
+     * 查找已存在的上下文（不创建）
+     *
+     * @param namespace 命名空间
+     * @param node      节点名称
+     * @return 上下文持有器；不存在返回 null
+     */
+    public static ContextHolder find(String namespace, String node) {
+        return WRAPPER.get(key(namespace, node));
+    }
+
+    /**
      * 检查命名空间冲突
      *
      * @param namespace 命名空间

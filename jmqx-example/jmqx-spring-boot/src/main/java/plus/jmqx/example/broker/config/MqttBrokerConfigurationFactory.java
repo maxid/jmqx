@@ -248,8 +248,12 @@ public class MqttBrokerConfigurationFactory
             config.getClusterConfig().setPort(clusterPort);
             config.getClusterConfig().setNode(clusterNode);
         }
-        config.setSessionExpirySweepIntervalMillis(sessionExpirySweepIntervalMillis);
-        config.setMaxExpiryTasksPerTick(maxExpiryTasksPerTick);
+        if (sessionExpirySweepIntervalMillis != null && sessionExpirySweepIntervalMillis > 0) {
+            config.setSessionExpirySweepIntervalMillis(sessionExpirySweepIntervalMillis);
+        }
+        if (maxExpiryTasksPerTick != null && maxExpiryTasksPerTick > 0) {
+            config.setMaxExpiryTasksPerTick(maxExpiryTasksPerTick);
+        }
         config.setMaxSessionExpiryInterval(maxSessionExpiryInterval);
         config.setV3SessionExpirySeconds(v3SessionExpirySeconds);
         config.setAssignedClientIdPrefix(assignedClientIdPrefix);
