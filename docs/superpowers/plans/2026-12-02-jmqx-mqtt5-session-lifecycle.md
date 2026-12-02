@@ -3754,6 +3754,11 @@ git commit -m "test(v5): 增加 raw Netty 会话生命周期网络测试"
 >    `PUBLICATION_EXPIRY_INTERVAL` 保留 `getInt` 原样（-1 表示 0xFFFFFFFF，`willProperties` 以 `!= 0` 编码）。
 > 6. DISCONNECT 处理调用 4 参 `disconnect(session, reasonCode, expiryOverride, wrapper.getGeneration())`，
 >    由 SessionManager 在锁内按 generation 丢弃已入队的旧连接迟到报文。
+> 7. ACL/Auth offload 的异步续作（如 `SubscribeProcessor.applySubscribeResult`）可能在会话 destroy 后执行；
+>    `processWrapper` 的 generation/DESTROYED 栅栏覆盖不到这些续作。续作入口必须复核
+>    `session.getStatus()` 与 `sessionRegistry.get(clientId) == session`，不匹配则丢弃并释放 payload。
+> 8. `connect` 成功返回后立即 `incrementConnections()`，再检查 `connection.active()`；若已关闭则
+>    `detach(connection)` 配对递减并返回，不派发 onConnect。
 
 **Files:**
 - Rewrite: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/impl/ConnectProcessor.java`
@@ -3946,6 +3951,8 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
                 header.keepAliveTimeSeconds(), header.isCleanSession(), requestedExpiry, will);
         ConnectResult result = context.getSessionManager().connect(connection, request);
         MqttSession session = result.session();
+        // connect 成功即计一次连接；若随后发现 TCP 已关闭，detach 会配对递减（净额 0）
+        MetricsManagerHolder.get().incrementConnections();
         if (connection.getConnection() != null && !connection.active()) {
             // 鉴权/并发 CONNECT 期间 TCP 已关闭：回滚绑定，避免留下 ONLINE 幽灵会话
             context.getSessionManager().detach(connection);
@@ -3980,7 +3987,6 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
             current.onDispose(c -> context.getSessionManager().detach(c));
         }
 
-        MetricsManagerHolder.get().incrementConnections();
         if (assignedClientId != null) {
             MetricsManagerHolder.get().recordAssignedClientId();
         }
