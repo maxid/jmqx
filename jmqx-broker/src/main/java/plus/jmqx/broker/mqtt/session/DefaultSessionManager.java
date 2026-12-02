@@ -123,14 +123,22 @@ public class DefaultSessionManager implements SessionManager {
                 existing.setStatus(SessionStatus.ONLINE);
                 session = existing;
                 sessionPresent = true;
-                MetricsManagerHolder.get().recordSessionResumed();
+                try {
+                    MetricsManagerHolder.get().recordSessionResumed();
+                } catch (Exception e) {
+                    log.warn("record session resumed metric failed clientId={}", clientId, e);
+                }
             } else {
                 session = candidate;
                 session.initFromConnect(request);
                 connection.attach(session);
                 sessionRegistry.registry(clientId, session);
                 sessionPresent = false;
-                MetricsManagerHolder.get().recordSessionCreated();
+                try {
+                    MetricsManagerHolder.get().recordSessionCreated();
+                } catch (Exception e) {
+                    log.warn("record session created metric failed clientId={}", clientId, e);
+                }
             }
             long capped = capExpiry(request.protocolVersion(), request.sessionExpiryInterval());
             session.setSessionExpiryInterval(capped);
@@ -140,7 +148,11 @@ public class DefaultSessionManager implements SessionManager {
             session.setWill(request.will());
             session.setExpireAt(0);
             if (clusterRegistry != null) {
-                clusterRegistry.registerSession(clientId);
+                try {
+                    clusterRegistry.registerSession(clientId);
+                } catch (Exception e) {
+                    log.warn("cluster registerSession failed clientId={}", clientId, e);
+                }
             }
             return new ConnectResult(session, sessionPresent, request.assignedClientId(), capped);
         } finally {

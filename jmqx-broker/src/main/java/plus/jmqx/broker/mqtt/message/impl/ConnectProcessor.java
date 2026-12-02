@@ -24,6 +24,7 @@ import plus.jmqx.broker.mqtt.message.CloseMqttMessage;
 import plus.jmqx.broker.mqtt.message.MessageWrapper;
 import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
 import plus.jmqx.broker.mqtt.message.NamespceMessageProcessor;
+import plus.jmqx.broker.mqtt.message.SessionMessage;
 import plus.jmqx.broker.mqtt.message.dispatch.ConnectMessage;
 import plus.jmqx.broker.mqtt.message.dispatch.ConnectionLostMessage;
 import plus.jmqx.broker.mqtt.registry.MessageRegistry;
@@ -134,7 +135,7 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
         byte[] password = payload.passwordInBytes();
         if (!context.getAuthExecutor().requiresOffload()) {
             if (!context.getAuthExecutor().authInline(clientId, username, password)) {
-                session.setStatus(SessionStatus.AUTH_FAILED);
+                markAuthFailed(session);
                 dispatchConnectionLost(session, context, SessionStatus.AUTH_FAILED);
                 rejected(session, mqttVersion,
                         MqttConnectReturnCode.CONNECTION_REFUSED_BAD_USER_NAME_OR_PASSWORD);
@@ -147,7 +148,7 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
         context.getAuthExecutor().execute(clientId, username, password)
                 .thenAccept(passed -> scheduleOnControl(() -> {
                     if (!passed) {
-                        session.setStatus(SessionStatus.AUTH_FAILED);
+                        markAuthFailed(session);
                         dispatchConnectionLost(session, context, SessionStatus.AUTH_FAILED);
                         rejected(session, mqttVersion,
                                 MqttConnectReturnCode.CONNECTION_REFUSED_BAD_USER_NAME_OR_PASSWORD);
@@ -158,9 +159,35 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
                 }));
     }
 
+    /**
+     * 鉴权失败时仅将 INIT 占位会话标记为 AUTH_FAILED
+     * <p>
+     * 同 TCP 的第二个 CONNECT 复用已 ONLINE 的共享会话，不能把会话状态改写为 AUTH_FAILED，
+     * 否则 onDispose(detach) 会因状态非 ONLINE 提前返回，留下幽灵会话与连接计数泄漏。
+     *
+     * @param session 鉴权失败时的会话
+     */
+    static void markAuthFailed(MqttSession session) {
+        if (session.getStatus() == SessionStatus.INIT) {
+            session.setStatus(SessionStatus.AUTH_FAILED);
+        }
+    }
+
     private void afterAuthenticated(MqttConnectMessage message, MqttSession placeholder, MqttReceiveContext context,
                                     MqttConnectVariableHeader header, MqttConnectPayload payload,
                                     String clientId, String assignedClientId, String username, byte mqttVersion) {
+        try {
+            doAfterAuthenticated(message, placeholder, context, header, payload, clientId, assignedClientId,
+                    username, mqttVersion);
+        } catch (RuntimeException e) {
+            log.warn("CONNECT post-auth failed for [{}], closing", clientId, e);
+            closeConnection(placeholder);
+        }
+    }
+
+    private void doAfterAuthenticated(MqttConnectMessage message, MqttSession placeholder, MqttReceiveContext context,
+                                      MqttConnectVariableHeader header, MqttConnectPayload payload,
+                                      String clientId, String assignedClientId, String username, byte mqttVersion) {
         placeholder.disposableClose();
 
         // 连接准入：新 clientId 才占用连接容量；恢复已有会话（含离线）不重复占位
@@ -178,6 +205,16 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
             // 鉴权/排队期间 TCP 已断开，不再注册会话
             return;
         }
+        if (header.isWillFlag() && (header.willQos() < 0 || header.willQos() > 2)) {
+            MetricsManagerHolder.get().recordDroppedMessage("malformed_will_qos");
+            if (mqttVersion == MqttVersion.MQTT_5.protocolLevel()) {
+                rejected(placeholder, mqttVersion, MqttConnectReturnCode.CONNECTION_REFUSED_MALFORMED_PACKET);
+            } else {
+                // v3 无合法的 malformed packet 返回码，直接关闭 TCP
+                closeConnection(placeholder);
+            }
+            return;
+        }
         MqttSession.Will will = parseWill(header, payload);
         long requestedExpiry = resolveSessionExpiry(header, mqttVersion, context.getConfiguration());
         ConnectRequest request = new ConnectRequest(clientId, assignedClientId, username, mqttVersion,
@@ -186,16 +223,36 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
         try {
             result = context.getSessionManager().connect(connection, request);
         } catch (SessionManager.ConnectRejectedException e) {
+            MetricsManagerHolder.get().recordDroppedMessage("connect_rejected");
             dispatchConnectionLost(placeholder, context, SessionStatus.INIT);
             rejected(placeholder, mqttVersion, rejectionCode(mqttVersion, e.reasonCode()));
             return;
         }
         MqttSession session = result.session();
         // connect 成功即计一次连接；若随后发现 TCP 已关闭，detach 会配对递减（净额 0）
-        MetricsManagerHolder.get().incrementConnections();
+        try {
+            MetricsManagerHolder.get().incrementConnections();
+        } catch (Exception e) {
+            log.warn("record connection metric failed for [{}]", clientId, e);
+        }
         if (connection.getConnection() != null && !connection.active()) {
             // 鉴权/并发 CONNECT 期间 TCP 已关闭：回滚绑定，避免留下 ONLINE 幽灵会话
             context.getSessionManager().detach(connection);
+            return;
+        }
+        if (!connection.isCurrent(session)) {
+            // 已被 takeover / cleanStart 取代；连接计数由接管方处理，不能重复 detach
+            return;
+        }
+
+        connection.onDispose(c -> context.getSessionManager().detach(c));
+
+        if (connection.getConnection() != null && !connection.active()) {
+            // onDispose 可能已同步执行；detach 的绑定校验保证幂等
+            context.getSessionManager().detach(connection);
+            return;
+        }
+        if (!connection.isCurrent(session)) {
             return;
         }
 
@@ -205,41 +262,35 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
         }
 
         long idleTimeout = (long) header.keepAliveTimeSeconds() * MILLI_SECOND_PERIOD << 1;
-        if (idleTimeout > 0 && session.getConnection() != null) {
-            session.getConnection().onReadIdle(idleTimeout, () -> {
-                MqttConnection current = session.getMqttConnection();
-                if (current != null) {
-                    // 关闭 TCP，由下方 onDispose(detach) 统一走 SessionManager.detach：
+        if (idleTimeout > 0 && connection.getConnection() != null) {
+            connection.getConnection().onReadIdle(idleTimeout, () -> {
+                if (connection.isCurrent(session)) {
+                    // 关闭 TCP，由 onDispose(detach) 统一走 SessionManager.detach：
                     // 此时连接已 dispose，满足 clearConnectionState 的前置条件，且 detach 的绑定校验可防重复
-                    current.close();
+                    connection.close();
                 }
             });
         }
 
-        CloseMqttMessage closeMqttMessage = new CloseMqttMessage();
-        closeMqttMessage.setClientId(clientId);
-        SchedulerTasks.subscribeOnCluster(contextHolder(),
-                        context.getClusterRegistry().spreadPublishMessage(new ClusterMessage(closeMqttMessage)))
-                .subscribe();
-
-        MqttConnection current = session.getMqttConnection();
-        if (current != null) {
-            current.onDispose(c -> context.getSessionManager().detach(c));
-        }
-        if (connection.getConnection() != null && !connection.active()) {
-            // onDispose 可能已同步执行；detach 的绑定校验保证幂等
-            context.getSessionManager().detach(connection);
-            return;
+        if (connection.isCurrent(session)) {
+            CloseMqttMessage closeMqttMessage = new CloseMqttMessage();
+            closeMqttMessage.setClientId(clientId);
+            SchedulerTasks.subscribeOnCluster(contextHolder(),
+                            context.getClusterRegistry().spreadPublishMessage(new ClusterMessage(closeMqttMessage)))
+                    .subscribe();
         }
 
         if (assignedClientId != null) {
             MetricsManagerHolder.get().recordAssignedClientId();
         }
+        if (!connection.isCurrent(session)) {
+            return;
+        }
         context.getEventRegistry().registry(Event.CONNECT, session, message, context);
         context.dispatch(d -> d.onConnect(toConnectMessage(session, header))
                 .subscribeOn(contextHolder().getDispatchScheduler())
                 .subscribe());
-        ok(session, context, mqttVersion, result);
+        ok(session, connection, context, mqttVersion, result);
     }
 
     private boolean supportedVersion(byte mqttVersion) {
@@ -287,32 +338,55 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
         return configured != null && configured > 0 ? configured : Long.MAX_VALUE;
     }
 
-    private void ok(MqttSession session, MqttReceiveContext context, byte mqttVersion, ConnectResult result) {
-        MqttProperties extra = new MqttProperties();
-        if (result.assignedClientId() != null) {
-            extra.add(new MqttProperties.StringProperty(
-                    MqttProperties.MqttPropertyType.ASSIGNED_CLIENT_IDENTIFIER.value(), result.assignedClientId()));
+    private void ok(MqttSession session, MqttConnection connection, MqttReceiveContext context,
+                    byte mqttVersion, ConnectResult result) {
+        if (!connection.isCurrent(session)) {
+            return;
         }
-        if (result.sessionExpiryInterval() != session.getConnectSessionExpiry()
-                && result.sessionExpiryInterval() != Long.MAX_VALUE) {
-            extra.add(new MqttProperties.IntegerProperty(
-                    MqttProperties.MqttPropertyType.SESSION_EXPIRY_INTERVAL.value(),
-                    (int) result.sessionExpiryInterval()));
+        MqttProperties extra = null;
+        if (mqttVersion == MqttVersion.MQTT_5.protocolLevel()) {
+            String assignedClientId = result.assignedClientId();
+            boolean expiryChanged = result.sessionExpiryInterval() != session.getConnectSessionExpiry()
+                    && result.sessionExpiryInterval() != Long.MAX_VALUE;
+            if (assignedClientId != null || expiryChanged) {
+                extra = new MqttProperties();
+                if (assignedClientId != null) {
+                    extra.add(new MqttProperties.StringProperty(
+                            MqttProperties.MqttPropertyType.ASSIGNED_CLIENT_IDENTIFIER.value(), assignedClientId));
+                }
+                if (expiryChanged) {
+                    extra.add(new MqttProperties.IntegerProperty(
+                            MqttProperties.MqttPropertyType.SESSION_EXPIRY_INTERVAL.value(),
+                            (int) result.sessionExpiryInterval()));
+                }
+            }
         }
         // MQTT 3.1 的 CONNACK byte1 bit0 是保留位，不写 sessionPresent
         boolean sessionPresent = result.sessionPresent()
                 && mqttVersion != MqttVersion.MQTT_3_1.protocolLevel();
         MqttConnAckMessage ack = MqttMessageBuilder.connectAckMessage(
-                MqttConnectReturnCode.CONNECTION_ACCEPTED, mqttVersion,
-                sessionPresent, extra.isEmpty() ? null : extra);
-        session.write(ack, false);
-        sendOfflineMessage(context.getMessageRegistry(), session);
+                MqttConnectReturnCode.CONNECTION_ACCEPTED, mqttVersion, sessionPresent, extra);
+        connection.write(ack, false);
+        if (!connection.isCurrent(session)) {
+            return;
+        }
+        sendOfflineMessage(context.getMessageRegistry(), session, connection);
     }
 
-    private void sendOfflineMessage(MessageRegistry messageRegistry, MqttSession session) {
-        Optional.ofNullable(messageRegistry.getSessionMessage(session.getClientId()))
-                .ifPresent(messages -> messages.forEach(msg ->
-                        session.write(msg.toPublishMessage(session), msg.getQos() > 0)));
+    private void sendOfflineMessage(MessageRegistry messageRegistry, MqttSession session, MqttConnection connection) {
+        if (!connection.isCurrent(session)) {
+            return;
+        }
+        List<SessionMessage> messages = messageRegistry.getSessionMessage(session.getClientId());
+        if (messages == null) {
+            return;
+        }
+        for (SessionMessage message : messages) {
+            if (!connection.isCurrent(session)) {
+                return;
+            }
+            connection.write(message.toPublishMessage(session), message.getQos() > 0);
+        }
     }
 
     private void rejected(MqttSession session, byte mqttVersion, MqttConnectReturnCode code) {
@@ -327,9 +401,22 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
         }
     }
 
-    private MqttConnectReturnCode rejectionCode(byte mqttVersion, byte reasonCode) {
+    private void closeConnection(MqttSession session) {
+        MqttConnection current = session.getMqttConnection();
+        if (current != null) {
+            current.close();
+        } else {
+            session.close();
+        }
+    }
+
+    static MqttConnectReturnCode rejectionCode(byte mqttVersion, byte reasonCode) {
         if (mqttVersion != MqttVersion.MQTT_5.protocolLevel()) {
             return MqttConnectReturnCode.CONNECTION_REFUSED_IDENTIFIER_REJECTED;
+        }
+        int code = reasonCode & 0xFF;
+        if (code < 0x80) {
+            return MqttConnectReturnCode.CONNECTION_REFUSED_CLIENT_IDENTIFIER_NOT_VALID;
         }
         try {
             return MqttConnectReturnCode.valueOf(reasonCode);

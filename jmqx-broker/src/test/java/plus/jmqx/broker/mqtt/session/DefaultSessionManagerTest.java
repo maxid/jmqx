@@ -153,6 +153,28 @@ class DefaultSessionManagerTest {
     }
 
     @Test
+    void uniqueModeRejectsCleanStartDuplicate() {
+        MqttConfiguration config = config();
+        config.setConnectMode(ConnectMode.UNIQUE);
+        DefaultSessionManager manager = manager(config);
+        try {
+            MqttConnection first = MqttConnection.init(null, null);
+            MqttSession session = manager.connect(first, request("c-unique-clean", false, 30)).session();
+            session.getTopics().add(new plus.jmqx.broker.mqtt.topic.SubscribeTopic(
+                    "t/keep", MqttQoS.AT_MOST_ONCE, session));
+            MqttConnection second = MqttConnection.init(null, null);
+
+            assertThrows(SessionManager.ConnectRejectedException.class,
+                    () -> manager.connect(second, request("c-unique-clean", true, 30)));
+            assertEquals(SessionStatus.ONLINE, session.getStatus());
+            assertSame(session, manager.get("c-unique-clean"));
+            assertEquals(1, session.getTopics().size());
+        } finally {
+            manager.shutdown();
+        }
+    }
+
+    @Test
     void kickProtectionRejectsRecentDuplicate() {
         MqttConfiguration config = config();
         config.setConnectMode(ConnectMode.KICK);

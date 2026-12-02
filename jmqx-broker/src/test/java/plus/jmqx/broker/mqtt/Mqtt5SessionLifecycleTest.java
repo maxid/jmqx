@@ -144,6 +144,33 @@ class Mqtt5SessionLifecycleTest {
         throw new AssertionError("offline queue not populated before expiry: " + clientId);
     }
 
+    private static void awaitNoResidue(MqttConfiguration config, String clientId, String topic, MqttQoS qos,
+                                       Duration timeout) {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        while (System.nanoTime() < deadline) {
+            ReceiveContext<?> ctx = NamespaceContextHolder.get(
+                    config.getClusterConfig().getNamespace(), config.getClusterConfig().getNode())
+                    .getContext();
+            if (ctx == null) {
+                throw new AssertionError("context missing while awaiting no residue: " + clientId);
+            }
+            boolean topicClean = ctx.getTopicRegistry().getSubscribesByTopic(topic, qos).isEmpty();
+            plus.jmqx.broker.mqtt.registry.MessageRegistry registry = ctx.getMessageRegistry();
+            boolean queueClean = !(registry instanceof plus.jmqx.broker.mqtt.registry.impl.DefaultMessageRegistry dmr)
+                    || !dmr.hasSessionMessage(clientId);
+            if (topicClean && queueClean) {
+                return;
+            }
+            try {
+                Thread.sleep(20);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError("interrupted while awaiting no residue: " + clientId, e);
+            }
+        }
+        throw new AssertionError("session residue not cleaned: clientId=" + clientId + ", topic=" + topic);
+    }
+
     private static PlatformDispatcher noopDispatcher() {
         return new PlatformDispatcher() {
             @Override
@@ -261,14 +288,14 @@ class Mqtt5SessionLifecycleTest {
         Bootstrap broker = start(config);
         try (RawMqttClient subscriber = new RawMqttClient(config.getPort());
              RawMqttClient publisher = new RawMqttClient(config.getPort())) {
-            assertAccepted(subscriber.connect(MqttVersion.MQTT_5, "expire-1", false, 3, null));
+            assertAccepted(subscriber.connect(MqttVersion.MQTT_5, "expire-1", false, 5, null));
             subscriber.subscribe("session/expire", MqttQoS.AT_LEAST_ONCE);
             subscriber.disconnect((byte) 0x00);
 
             assertAccepted(publisher.connect(MqttVersion.MQTT_5, "expire-pub", true, 0, null));
             publisher.publishAndAwaitAck("session/expire", "queued", MqttQoS.AT_LEAST_ONCE);
             awaitOfflineQueue(config, "expire-1", Duration.ofSeconds(2));
-            awaitSessionAbsent(config, "expire-1", TIMEOUT);
+            awaitSessionAbsent(config, "expire-1", Duration.ofSeconds(8));
 
             RawMqttClient reconnect = new RawMqttClient(config.getPort());
             MqttConnAckMessage ack = reconnect.connect(MqttVersion.MQTT_5, "expire-1", false, 30, null);
@@ -533,14 +560,15 @@ class Mqtt5SessionLifecycleTest {
         Bootstrap broker = start(config);
         try (RawMqttClient subscriber = new RawMqttClient(config.getPort());
              RawMqttClient publisher = new RawMqttClient(config.getPort())) {
-            assertAccepted(subscriber.connect(MqttVersion.MQTT_5, "residue-1", false, 3, null));
+            assertAccepted(subscriber.connect(MqttVersion.MQTT_5, "residue-1", false, 5, null));
             subscriber.subscribe("residue/topic", MqttQoS.AT_LEAST_ONCE);
             subscriber.disconnect((byte) 0x00);
 
             assertAccepted(publisher.connect(MqttVersion.MQTT_5, "residue-pub", true, 0, null));
             publisher.publishAndAwaitAck("residue/topic", "queued", MqttQoS.AT_LEAST_ONCE);
             awaitOfflineQueue(config, "residue-1", Duration.ofSeconds(2));
-            awaitSessionAbsent(config, "residue-1", TIMEOUT);
+            awaitSessionAbsent(config, "residue-1", Duration.ofSeconds(8));
+            awaitNoResidue(config, "residue-1", "residue/topic", MqttQoS.AT_LEAST_ONCE, Duration.ofSeconds(2));
 
             ReceiveContext<?> context = NamespaceContextHolder.get(
                     config.getClusterConfig().getNamespace(), config.getClusterConfig().getNode())
