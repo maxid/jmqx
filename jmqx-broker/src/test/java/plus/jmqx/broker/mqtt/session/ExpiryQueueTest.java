@@ -1,5 +1,6 @@
 package plus.jmqx.broker.mqtt.session;
 
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import reactor.core.scheduler.Scheduler;
 import reactor.core.scheduler.Schedulers;
@@ -226,6 +227,53 @@ class ExpiryQueueTest {
             pool.shutdownNow();
             queue.dispose();
         }
+    }
+
+    @Test
+    void concurrentScheduleWithDisposeLeavesNoResidue() throws Exception {
+        int producers = 4;
+        int perProducer = 50;
+        int rounds = 500;
+        ExecutorService pool = Executors.newFixedThreadPool(producers);
+        try {
+            for (int round = 0; round < rounds; round++) {
+                ExpiryQueue queue = queue(1000);
+                CountDownLatch start = new CountDownLatch(1);
+                CountDownLatch scheduling = new CountDownLatch(producers);
+                Future<?>[] futures = new Future<?>[producers];
+                for (int p = 0; p < producers; p++) {
+                    int base = p * perProducer;
+                    futures[p] = pool.submit(() -> {
+                        await(start);
+                        scheduling.countDown();
+                        for (int i = 0; i < perProducer; i++) {
+                            int index = base + i;
+                            String key = "d" + index;
+                            queue.schedule(key, ExpiryQueue.TaskType.SESSION_EXPIRY, 0L, () -> {
+                            });
+                            if ((index & 1) == 0) {
+                                queue.cancel(key, ExpiryQueue.TaskType.SESSION_EXPIRY);
+                            }
+                        }
+                    });
+                }
+                start.countDown();
+                assertTrue(scheduling.await(10, TimeUnit.SECONDS), "producers did not start");
+                queue.dispose();
+                for (Future<?> future : futures) {
+                    future.get(10, TimeUnit.SECONDS);
+                }
+                assertEquals(0, queue.taskCount(), "round " + round + " task residue");
+                assertEquals(0, queue.bucketCount(), "round " + round + " bucket residue");
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @AfterAll
+    static void disposeTestScheduler() {
+        TEST_SCHEDULER.dispose();
     }
 
     private static void await(CountDownLatch latch) {

@@ -11,6 +11,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /**
  * 会话过期 / Will Delay 分桶调度队列
@@ -19,11 +20,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * 未到期或同时到期条目造成长停顿，超预算的条目留到后续 tick 继续处理。
  * <p>
  * 并发契约：{@code tasks} 是权威索引，{@code buckets} 是辅助索引；锁顺序固定为
- * tasks bin -> bucket monitor -> ConcurrentSkipListMap internal。bucket monitor 保护
- * 桶的插入、删除以及“判空后从外层映射摘除”三个动作。
+ * lifecycle read -> tasks bin -> bucket monitor -> ConcurrentSkipListMap internal。
+ * bucket monitor 保护桶的插入、删除以及“判空后从外层映射摘除”三个动作。dispose 先发布
+ * disposed，再持 lifecycle write 等待在途 schedule 退出，随后替换并清理索引，保证退役
+ * 过程不会与插入竞争；sweep/cancel 只删除不插入，不参与 lifecycle 锁。
  * <p>
- * 终止语义：{@link #dispose()} 之后不再接受 schedule/cancel，并清理内部索引；与 dispose
- * 并发的 schedule 会在 compute 返回后做身份匹配清理，避免在 clear 之后残留任务。sweep
+ * 终止语义：{@link #dispose()} 之后不再接受 schedule/cancel；与 dispose 并发的 schedule
+ * 会在 compute 返回后以 value 匹配方式清理自己的任务与桶条目，作为防御性兜底。sweep
  * 在每个条目处理前检查 disposed，关闭后立即返回。ticker 包装层捕获 {@link Throwable}
  * 并记录日志，保证单次 Error（例如 Will 回调中的 StackOverflowError）不会永久终止周期
  * 扫描；单任务 action 的异常仍按 {@link Exception} 隔离，Error 会中止当前 tick，但后续
@@ -53,11 +56,16 @@ public final class ExpiryQueue implements Disposable {
     private final int                                        maxTasksPerTick;
     private final boolean                                    ownsScheduler;
     private final Scheduler                                  scheduler;
-    private final ConcurrentSkipListMap<Long, ConcurrentHashMap<String, ExpiryTask>> buckets =
+    private volatile ConcurrentSkipListMap<Long, ConcurrentHashMap<String, ExpiryTask>> buckets =
             new ConcurrentSkipListMap<>();
-    private final ConcurrentHashMap<String, ExpiryTask>                          tasks   =
-            new ConcurrentHashMap<>();
+    private volatile ConcurrentHashMap<String, ExpiryTask> tasks = new ConcurrentHashMap<>();
     private final Disposable                                 ticker;
+    /**
+     * 生命周期读写锁：schedule 持读锁完成“检查 disposed + 插入 + 事后清理”，dispose 持写锁
+     * 等待在途 schedule 结束后再替换并清理索引（旧映射整体退役）。sweep/cancel 只删除不插入，
+     * 无需参与该锁。
+     */
+    private final ReentrantReadWriteLock                     lifecycleLock = new ReentrantReadWriteLock();
     private volatile boolean                                 disposed;
 
     /**
@@ -105,31 +113,32 @@ public final class ExpiryQueue implements Disposable {
      */
     public void schedule(String key, TaskType type, long deadline, Runnable action) {
         Objects.requireNonNull(action, "action");
-        if (disposed) {
-            return;
-        }
-        String taskKey = taskKey(key, type);
-        long bucketKey = bucketOf(deadline);
-        ExpiryTask task = new ExpiryTask(taskKey, bucketKey, deadline, action, new AtomicBoolean(false));
-        tasks.compute(taskKey, (k, old) -> {
-            if (old != null) {
-                old.cancelled.set(true);
-                removeFromBucket(old);
+        lifecycleLock.readLock().lock();
+        try {
+            if (disposed) {
+                return;
             }
-            insertIntoBucket(bucketKey, taskKey, task);
-            return task;
-        });
-        if (disposed) {
-            // dispose 可能在 compute 期间完成并 clear；仅在映射仍是本次插入的 task 实例时
-            // 清理，避免误删并发 schedule 的新任务，也避免在 clear 之后残留任务。
-            tasks.computeIfPresent(taskKey, (k, current) -> {
-                if (current != task) {
-                    return current;
+            String taskKey = taskKey(key, type);
+            long bucketKey = bucketOf(deadline);
+            ExpiryTask task = new ExpiryTask(taskKey, bucketKey, deadline, action, new AtomicBoolean(false));
+            tasks.compute(taskKey, (k, old) -> {
+                if (old != null) {
+                    old.cancelled.set(true);
+                    removeFromBucket(old);
                 }
-                current.cancelled.set(true);
-                removeFromBucket(current);
-                return null;
+                insertIntoBucket(bucketKey, taskKey, task);
+                return task;
             });
+            if (disposed) {
+                // dispose 先发布 disposed 再等待写锁，本方法持读锁期间可能观察到该标记；
+                // dispose 的索引替换会等待本方法退出。这里无条件做两步 value 校验清理，
+                // 作为防御性兜底，且不会误删并发 schedule 的新任务。
+                task.cancelled.set(true);
+                tasks.remove(taskKey, task);
+                removeFromBucket(task);
+            }
+        } finally {
+            lifecycleLock.readLock().unlock();
         }
     }
 
@@ -155,9 +164,11 @@ public final class ExpiryQueue implements Disposable {
      * <p>
      * 每 tick 预算 {@code maxTasksPerTick} 同时约束扫描与执行：无论条目是否到期，每检查
      * 一个桶条目都计入扫描预算；扫描或执行任一预算用尽即停止本 tick，超预算的条目留到
-     * 后续 tick 继续处理。
+     * 后续 tick 继续处理。取舍：同一当前桶内，未到期条目可能使后面的已到期条目延迟到
+     * 下一 tick 处理，延迟上界为 tick 粒度，不丢任务。
      * <p>
-     * 每个条目处理前检查 disposed，关闭后立即返回。单个任务 action 抛出的
+     * 每个条目处理前检查 disposed，关闭后立即返回；claim 成功后、执行 action 前还会再检查
+     * 一次（best-effort）。单个任务 action 抛出的
      * {@link Exception} 仅记录并继续本 tick；{@link Error} 会中止本 tick，但 ticker 包装层
      * 捕获后后续 tick 仍会继续。
      *
@@ -196,6 +207,9 @@ public final class ExpiryQueue implements Disposable {
                         // 会阻塞等待映射发布，因此不存在“映射尚未发布导致 claim 失败”的窗口；
                         // 保留桶条目仅为防御性设计。
                     } else {
+                        if (disposed) {
+                            return scanned;
+                        }
                         try {
                             task.action.run();
                         } catch (Exception e) {
@@ -223,8 +237,11 @@ public final class ExpiryQueue implements Disposable {
     /**
      * 关闭队列
      * <p>
-     * 关闭后拒绝新的 schedule/cancel 并清空索引；与 schedule 并发时由 schedule 在 compute
-     * 返回后做身份匹配清理，与 sweep 并发时 sweep 会在下个条目处理前退出。
+     * 先发布 disposed 标记，再获取写锁等待所有在途 schedule 退出；随后在写锁内把
+     * tasks / buckets 替换为新的空映射并清理退役的旧映射。ConcurrentHashMap.clear 与
+     * 并发删除（sweep/cancel）竞争时可能漏删条目，替换映射可确保旧索引整体退役，
+     * 不会残留到关闭后的状态。先清 tasks 再清 buckets，缩小并发 sweep 观察到
+     * “有桶无任务”的窗口。
      */
     @Override
     public void dispose() {
@@ -232,14 +249,23 @@ public final class ExpiryQueue implements Disposable {
             return;
         }
         disposed = true;
-        if (ticker != null && !ticker.isDisposed()) {
-            ticker.dispose();
+        lifecycleLock.writeLock().lock();
+        try {
+            if (ticker != null && !ticker.isDisposed()) {
+                ticker.dispose();
+            }
+            if (ownsScheduler) {
+                scheduler.dispose();
+            }
+            ConcurrentHashMap<String, ExpiryTask> retiredTasks = tasks;
+            ConcurrentSkipListMap<Long, ConcurrentHashMap<String, ExpiryTask>> retiredBuckets = buckets;
+            tasks = new ConcurrentHashMap<>();
+            buckets = new ConcurrentSkipListMap<>();
+            retiredTasks.clear();
+            retiredBuckets.clear();
+        } finally {
+            lifecycleLock.writeLock().unlock();
         }
-        if (ownsScheduler) {
-            scheduler.dispose();
-        }
-        buckets.clear();
-        tasks.clear();
     }
 
     /**
