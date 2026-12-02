@@ -14,9 +14,23 @@ import plus.jmqx.broker.mqtt.session.ConnectRequest;
 import plus.jmqx.broker.mqtt.session.DefaultSessionManager;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ConnectProcessorTest {
+
+    @Test
+    void sourceConnectionPrefersWrapperConnection() {
+        MqttConnection bound = MqttConnection.init(null, null);
+        MqttSession session = bound.currentSession();
+        MqttConnection successor = MqttConnection.init(null, null);
+        successor.attach(session);
+        MqttConnection wrapper = MqttConnection.init(null, null);
+
+        // wrapper 记录的是本次报文来源连接，优先级高于会话当前绑定（可能已被 takeover）
+        assertSame(wrapper, ConnectProcessor.sourceConnection(wrapper, session));
+        assertSame(successor, ConnectProcessor.sourceConnection(null, session));
+    }
 
     @Test
     void v3RejectionUsesIdentifierRejected() {

@@ -284,7 +284,7 @@ public class DefaultSessionManager implements SessionManager {
         }
 
         notifyClosed(session);
-        MetricsManagerHolder.get().decrementConnections();
+        decrementConnectionsSafely();
     }
 
     private void scheduleExpiry(MqttSession session, long deadline) {
@@ -422,7 +422,7 @@ public class DefaultSessionManager implements SessionManager {
             old.close();
         }
         notifyClosed(session);
-        MetricsManagerHolder.get().decrementConnections();
+        decrementConnectionsSafely();
     }
 
     private void destroyInternal(MqttSession session, DestroyReason reason) {
@@ -473,7 +473,7 @@ public class DefaultSessionManager implements SessionManager {
 
         if (wasOnline) {
             notifyClosed(session);
-            MetricsManagerHolder.get().decrementConnections();
+            decrementConnectionsSafely();
         }
         log.info("mqtt session destroyed clientId={} reason={}", clientId, reason);
     }
@@ -502,6 +502,14 @@ public class DefaultSessionManager implements SessionManager {
             publishWill(session);
         } catch (Exception e) {
             log.warn("publish will failed clientId={}", session.getClientId(), e);
+        }
+    }
+
+    private void decrementConnectionsSafely() {
+        try {
+            MetricsManagerHolder.get().decrementConnections();
+        } catch (Exception e) {
+            log.warn("decrement connections metric failed", e);
         }
     }
 
