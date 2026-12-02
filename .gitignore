@@ -274,5 +274,7 @@ dist
 .m2
 .vscode
 # Local tool config; shared project skills/agents live in .agents/
-.claude
+.claude/*
+!.claude/skills
+.claude/settings.local.json
 

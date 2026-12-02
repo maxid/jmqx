@@ -21,6 +21,8 @@ scripts/release/                # 只读前置检查与制品校验脚本
 约定：
 
 - `.agents` 是项目级、工具无关的 Agent 资产目录，随仓库提交。
+- `.claude/skills` 是指向 `.agents/skills` 的兼容符号链接，仅用于支持工具专用目录的环境；
+  源文件与修改都必须落在 `.agents/skills`。
 - 每个 skill 一个目录，入口固定为 `SKILL.md`。
 - `SKILL.md` frontmatter 的 `name` / `description` 用于任务路由；执行前必须读取全文。
 - `docs/releasing.md` 是流程的唯一事实源；skill 是可执行摘要，两者冲突时以规范为准。
@@ -77,8 +79,8 @@ revision 为正式版本，但 tag 缺失或未指向 HEAD
 如果当前环境能把 `.agents/skills/` 注册为可调用 skill（或通过 Skill 工具枚举到
 `release-prepare` / `release-publish` / `release-next`），优先直接调用对应 skill。
 
-若环境只识别工具专用目录（例如 `.claude/skills/`）而未加载 `.agents/skills/`，不要复制文件；
-用文件读取工具读取 `.agents/skills/<name>/SKILL.md` 后按其执行。
+若环境只识别工具专用目录（例如 `.claude/skills/`），使用指向 `.agents/skills` 的兼容符号链接；
+不要复制文件，也不要在链接目录中产生独立修改。
 
 ### 3.4 仅支持 `AGENTS.md` 的环境
 

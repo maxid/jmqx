@@ -41,7 +41,8 @@
 | `verify-artifacts.sh` | `scripts/release/` | 发布后制品只读校验 |
 
 Agent 与 skill 均不绑定具体仓库厂商：发布 profile、serverId、仓库地址从 POM 与 Maven
-settings 中发现。
+settings 中发现。`.claude/skills` 是指向 `.agents/skills` 的兼容符号链接，源文件仍以
+`.agents/skills` 为准。
 
 ## 3. 流程总览
 
