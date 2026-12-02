@@ -67,4 +67,38 @@ class MqttProtocolCompatibilityTest {
         assertEquals(0, ((MqttProperties.IntegerProperty) shared).value());
     }
 
+    @Test
+    void wrapPublishStripsPropertiesForV3Target() {
+        io.netty.buffer.ByteBuf payload = io.netty.buffer.Unpooled.wrappedBuffer("x".getBytes());
+        io.netty.handler.codec.mqtt.MqttProperties properties = new io.netty.handler.codec.mqtt.MqttProperties();
+        properties.add(new io.netty.handler.codec.mqtt.MqttProperties.StringProperty(
+                io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.CONTENT_TYPE.value(), "text/plain"));
+        io.netty.handler.codec.mqtt.MqttPublishMessage source = outerPublish(properties, payload);
+
+        io.netty.handler.codec.mqtt.MqttPublishMessage v3 =
+                plus.jmqx.broker.mqtt.util.MessageUtils.wrapPublishMessage(
+                        source, io.netty.handler.codec.mqtt.MqttQoS.AT_MOST_ONCE, 0,
+                        MqttVersion.MQTT_3_1_1.protocolLevel());
+        io.netty.handler.codec.mqtt.MqttPublishMessage v5 =
+                plus.jmqx.broker.mqtt.util.MessageUtils.wrapPublishMessage(
+                        source, io.netty.handler.codec.mqtt.MqttQoS.AT_MOST_ONCE, 0,
+                        MqttVersion.MQTT_5.protocolLevel());
+
+        assertSame(io.netty.handler.codec.mqtt.MqttProperties.NO_PROPERTIES, v3.variableHeader().properties());
+        org.junit.jupiter.api.Assertions.assertNotNull(
+                v5.variableHeader().properties().getProperty(
+                        io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.CONTENT_TYPE.value()));
+        io.netty.util.ReferenceCountUtil.release(source);
+    }
+
+    private static io.netty.handler.codec.mqtt.MqttPublishMessage outerPublish(
+            io.netty.handler.codec.mqtt.MqttProperties properties, io.netty.buffer.ByteBuf payload) {
+        io.netty.handler.codec.mqtt.MqttFixedHeader fixed = new io.netty.handler.codec.mqtt.MqttFixedHeader(
+                io.netty.handler.codec.mqtt.MqttMessageType.PUBLISH, false,
+                io.netty.handler.codec.mqtt.MqttQoS.AT_MOST_ONCE, false, 0);
+        io.netty.handler.codec.mqtt.MqttPublishVariableHeader header =
+                new io.netty.handler.codec.mqtt.MqttPublishVariableHeader("t", 0, properties);
+        return new io.netty.handler.codec.mqtt.MqttPublishMessage(fixed, header, payload);
+    }
+
 }

@@ -120,7 +120,8 @@ public class CommonProcessor extends NamespceMessageProcessor<MqttMessage> {
                                         log.warn("skip publish to [{}]: no available packet ID", t2.getSession().getClientId());
                                         return;
                                     }
-                                    t2.getSession().write(MessageUtils.wrapPublishMessage(pmsg, t2.getQoS(), packetId), t2.getQoS().value() > 0);
+                                    t2.getSession().write(MessageUtils.wrapPublishMessage(
+                                            pmsg, t2.getQoS(), packetId, t2.getSession().getProtocolVersion()), t2.getQoS().value() > 0);
                                 });
                         Optional.ofNullable(context.getTimeAckManager().getAck(session.generateId(MqttMessageType.PUBREC, header2.messageId()))).ifPresent(Ack::stop);
                     } finally {

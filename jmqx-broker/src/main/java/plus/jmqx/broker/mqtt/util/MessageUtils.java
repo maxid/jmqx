@@ -5,7 +5,9 @@ import io.netty.handler.codec.mqtt.MqttFixedHeader;
 import io.netty.handler.codec.mqtt.MqttMessage;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import io.netty.handler.codec.mqtt.MqttPublishVariableHeader;
+import io.netty.handler.codec.mqtt.MqttProperties;
 import io.netty.handler.codec.mqtt.MqttQoS;
+import io.netty.handler.codec.mqtt.MqttVersion;
 import lombok.extern.slf4j.Slf4j;
 
 /**
@@ -80,6 +82,28 @@ public class MessageUtils {
         MqttFixedHeader srcFixedHeader = message.fixedHeader();
         MqttFixedHeader fixedHeader = new MqttFixedHeader(srcFixedHeader.messageType(), false, mqttQoS, false, srcFixedHeader.remainingLength());
         MqttPublishVariableHeader variableHeader = new MqttPublishVariableHeader(srcVariableHeader.topicName(), messageId, srcVariableHeader.properties());
+        return new MqttPublishMessage(fixedHeader, variableHeader, message.payload().copy());
+    }
+
+    /**
+     * 按目标协议版本包装发布消息；v3 目标剥离 MQTT 5 Properties
+     *
+     * @param message         源发布消息
+     * @param mqttQoS         下发 QoS
+     * @param messageId       消息 ID
+     * @param protocolVersion 目标协议版本
+     * @return 发布消息
+     */
+    public static MqttPublishMessage wrapPublishMessage(MqttPublishMessage message, MqttQoS mqttQoS,
+                                                        int messageId, byte protocolVersion) {
+        MqttPublishVariableHeader srcVariableHeader = message.variableHeader();
+        MqttFixedHeader srcFixedHeader = message.fixedHeader();
+        MqttFixedHeader fixedHeader = new MqttFixedHeader(srcFixedHeader.messageType(), false,
+                mqttQoS, false, srcFixedHeader.remainingLength());
+        MqttProperties properties = MqttVersion.MQTT_5.protocolLevel() == protocolVersion
+                ? srcVariableHeader.properties() : MqttProperties.NO_PROPERTIES;
+        MqttPublishVariableHeader variableHeader =
+                new MqttPublishVariableHeader(srcVariableHeader.topicName(), messageId, properties);
         return new MqttPublishMessage(fixedHeader, variableHeader, message.payload().copy());
     }
 

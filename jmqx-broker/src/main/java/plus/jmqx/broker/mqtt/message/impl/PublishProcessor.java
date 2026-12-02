@@ -224,7 +224,8 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
             log.warn("skip publish to [{}]: no available packet ID", clientId);
             return;
         }
-        MqttPublishMessage pmsg = MessageUtils.wrapPublishMessage(message, matched.getQoS(), packetId);
+        MqttPublishMessage pmsg = MessageUtils.wrapPublishMessage(
+                message, matched.getQoS(), packetId, session.getProtocolVersion());
         session.write(pmsg, matched.getQoS().value() > 0);
     }
 
@@ -268,7 +269,8 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
                         log.warn("skip publish to [{}]: no available packet ID", t2.getSession().getClientId());
                         return;
                     }
-                    MqttPublishMessage pmsg = MessageUtils.wrapPublishMessage(message, t2.getQoS(), packetId);
+                    MqttPublishMessage pmsg = MessageUtils.wrapPublishMessage(
+                            message, t2.getQoS(), packetId, t2.getSession().getProtocolVersion());
                     t2.getSession().write(pmsg, t2.getQoS().value() > 0);
                 });
     }
