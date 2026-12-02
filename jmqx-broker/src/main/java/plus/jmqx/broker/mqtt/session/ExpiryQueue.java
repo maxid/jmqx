@@ -38,12 +38,14 @@ public final class ExpiryQueue implements Disposable {
 
     private final long                                       tickMillis;
     private final int                                        maxTasksPerTick;
+    private final boolean                                    ownsScheduler;
     private final Scheduler                                  scheduler;
     private final ConcurrentHashMap<Long, ConcurrentHashMap<String, ExpiryTask>> buckets =
             new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, ExpiryTask>                          tasks   =
             new ConcurrentHashMap<>();
     private final Disposable                                 ticker;
+    private volatile boolean                                 disposed;
 
     /**
      * 创建并启动过期队列
@@ -66,6 +68,7 @@ public final class ExpiryQueue implements Disposable {
     ExpiryQueue(long tickMillis, int maxTasksPerTick, Scheduler scheduler, boolean autoStart) {
         this.tickMillis = Math.max(1L, tickMillis);
         this.maxTasksPerTick = Math.max(1, maxTasksPerTick);
+        this.ownsScheduler = scheduler == null;
         this.scheduler = scheduler != null ? scheduler : Schedulers.newSingle("jmqx-session-expiry");
         this.ticker = autoStart ? this.scheduler.schedulePeriodically(
                 () -> {
@@ -158,8 +161,15 @@ public final class ExpiryQueue implements Disposable {
      */
     @Override
     public void dispose() {
+        if (disposed) {
+            return;
+        }
+        disposed = true;
         if (ticker != null && !ticker.isDisposed()) {
             ticker.dispose();
+        }
+        if (ownsScheduler) {
+            scheduler.dispose();
         }
         buckets.clear();
         tasks.clear();
@@ -172,7 +182,7 @@ public final class ExpiryQueue implements Disposable {
      */
     @Override
     public boolean isDisposed() {
-        return ticker != null && ticker.isDisposed();
+        return disposed || (ticker != null && ticker.isDisposed());
     }
 
     private void removeFromBucket(ExpiryTask task) {

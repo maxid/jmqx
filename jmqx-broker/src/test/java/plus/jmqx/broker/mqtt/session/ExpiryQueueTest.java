@@ -6,6 +6,7 @@ import reactor.core.scheduler.Schedulers;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ExpiryQueueTest {
 
@@ -51,5 +52,14 @@ class ExpiryQueueTest {
         queue.sweepOnce(1500L);
         assertEquals(5, runs.get());
         queue.dispose();
+    }
+
+    @Test
+    void disposeIsIdempotentAndReportsDisposed() {
+        ExpiryQueue queue = queue(100);
+        queue.dispose();
+        assertTrue(queue.isDisposed());
+        queue.dispose();
+        assertTrue(queue.isDisposed());
     }
 }
