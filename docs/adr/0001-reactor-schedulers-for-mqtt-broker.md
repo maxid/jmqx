@@ -257,12 +257,24 @@ reactor-netty 入站默认在 **EL** 上交付。`publishOn` / `subscribeOn` 才
 
 ## 11. 后续对标用法（给本仓库）
 
-对标时建议按业务行勾选：
+对标时建议按业务行勾选（2026-12-01 已完成对标，差异与证据见
+[ADR-0002](./0002-jmqx-thread-model-decisions.md) 与
+[roadmap](./0001-roadmap-schedulers-alignment.md)）：
 
-- [ ] 实际 `subscribeOn` / `publishOn` / `LoopResources` 是否落在本 ADR 推荐域
-- [ ] 鉴权 / 持久化 / 集群控制是否隔离
-- [ ] 是否存在 EL 阻塞红线
-- [ ] 压测下 EL pending 与各池队列是否符合预期
+- [x] 实际 `subscribeOn` / `publishOn` / `LoopResources` 是否落在本 ADR 推荐域
+      —— EL=`jmqx-event-loop`；publish/control=`jmqx-publish`/`jmqx-control`；
+      auth/acl=`jmqx-auth-io`/`jmqx-acl-io`；dispatch=`jmqx-dispatch`；cluster=`jmqx-cluster`；
+      独立 cluster-el/ctrl 为已接受偏差（ADR-0002 §1）。
+- [x] 鉴权 / 持久化 / 集群控制是否隔离
+      —— auth/acl 独立有界池；持久化当前为内存实现（persist 池未触发，R9 条件项）；
+      集群控制使用 ScaleCube transport + CHM 路由表，出站扩散走 `jmqx-cluster`。
+- [x] 是否存在 EL 阻塞红线
+      —— Auth/ACL 已 offload + 回流；Interceptor 同步执行为文档化契约（R5）；
+      未发现生产路径上的 EL 阻塞。
+- [x] 压测下 EL pending 与各池队列是否符合预期
+      —— QoS1 8 客户端×120s、集群双节点 4×30s、3000 连接压测：acked==dispatch、
+      无 ERROR/OOM、无持续溢出；R8 已暴露各池 queueDepth/active/rejected/timeout。
+      EL pending 精确采样未单独接入，列为后续可选增强，不影响本次对标结论。
 
 差异记录到新的 ADR 或「对标报告」，而不是直接改本参考文档的决策语义。
 
