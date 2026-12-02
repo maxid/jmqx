@@ -4293,6 +4293,11 @@ git commit -m "feat(v5): Bootstrap 关闭会话调度器并补充示例配置映
 > 4. `incrementConnectionsSafely` 失败被吞而递减仍执行，自定义 MetricsManager 异常时计数可能为 -1。
 > 5. `dispatchConnectionLost` 在读迟到续作时使用共享会话当时的 clientId/username，事件元数据可能属于新会话。
 > 6. Probe6/Probe7（迟到 CONNECT 续作不得作用于后继连接）目前只有 `sourceConnection` 单测，缺 raw-socket 集成回归。
+> 7. `CommonProcessor` DISCONNECT 的 `session.getConnection()` 捕获可能已指向 takeover 后的新连接；应优先使用
+>    `wrapper.getConnection()` 来源连接（与 Task 10 source 方案一致），仅在为空时回退。
+> 8. DISCONNECT 写入后客户端立即关闭 TCP 与异步 control 线程处理存在排序竞态：`onDispose → detach(NETWORK_CLOSED)`
+>    可能先于 DISCONNECT 处理，导致 0x00 仍按异常断开发布 Will。修复需要把终端 detach 串行化到控制通道，或对
+>    `NETWORK_CLOSED` 的 Will 发布做可证明安全的延迟；独立任务评估，勿用测试 sleep 掩盖。
 
 **Files:**
 - Modify as needed: `ConnectProcessor` / `SessionManager` / `MqttSession` / `MqttConnection`
