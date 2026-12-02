@@ -11,6 +11,7 @@ import plus.jmqx.broker.cluster.ClusterSession;
 import plus.jmqx.broker.config.Configuration;
 import plus.jmqx.broker.metrics.MetricsManagerHolder;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
+import plus.jmqx.broker.mqtt.channel.SessionStatus;
 import plus.jmqx.broker.mqtt.context.ContextHolder;
 import plus.jmqx.broker.mqtt.context.NamespaceContextHolder;
 import plus.jmqx.broker.mqtt.context.ReceiveContext;
@@ -200,12 +201,16 @@ public class MqttMessageDispatcher implements MessageDispatcher {
      */
     private void initSession(MqttSession session, MqttMessage mqttMessage, MqttMessageType messageType) {
         if (MqttMessageType.CONNECT.equals(messageType)) {
-            MqttConnectMessage message = (MqttConnectMessage) mqttMessage;
-            MqttConnectPayload payload = message.payload();
-            String clientId = payload.clientIdentifier();
-            String username = payload.userName();
-            session.setClientId(clientId);
-            session.setUsername(username);
+            if (session.getStatus() == SessionStatus.INIT) {
+                MqttConnectMessage message = (MqttConnectMessage) mqttMessage;
+                MqttConnectPayload payload = message.payload();
+                String clientId = payload.clientIdentifier();
+                String username = payload.userName();
+                session.setClientId(clientId);
+                session.setUsername(username);
+            } else {
+                log.warn("ignore CONNECT payload for session in status {}", session.getStatus());
+            }
         }
         if (MqttMessageType.CONNECT.equals(messageType) || MqttMessageType.DISCONNECT.equals(messageType)) {
             log.debug("【{}】{}", messageType, session);

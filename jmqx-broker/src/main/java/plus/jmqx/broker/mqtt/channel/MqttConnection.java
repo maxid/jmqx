@@ -91,6 +91,13 @@ public class MqttConnection {
     }
 
     /**
+     * 解绑会话引用（接管/销毁时调用，阻止旧连接继续分发到共享会话）
+     */
+    public void detachSession() {
+        this.session = null;
+    }
+
+    /**
      * 是否为当前有效连接
      * <p>
      * 同时校验双向绑定：会话当前绑定的连接必须是本连接，避免了同一会话重新

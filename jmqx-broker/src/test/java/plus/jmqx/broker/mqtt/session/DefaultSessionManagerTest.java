@@ -11,9 +11,13 @@ import plus.jmqx.broker.mqtt.registry.impl.DefaultMessageRegistry;
 import plus.jmqx.broker.mqtt.registry.impl.DefaultSessionRegistry;
 import plus.jmqx.broker.mqtt.registry.impl.DefaultTopicRegistry;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DefaultSessionManagerTest {
@@ -31,60 +35,225 @@ class DefaultSessionManagerTest {
     }
 
     private ConnectRequest request(String clientId, boolean cleanStart, long expiry) {
-        return new ConnectRequest(clientId, null, null, MqttVersion.MQTT_5.protocolLevel(),
+        return request(clientId, MqttVersion.MQTT_5, cleanStart, expiry);
+    }
+
+    private ConnectRequest request(String clientId, MqttVersion version, boolean cleanStart, long expiry) {
+        return new ConnectRequest(clientId, null, null, version.protocolLevel(),
                 60, cleanStart, expiry, null);
     }
 
     @Test
     void newSessionThenResumeKeepsSubscription() {
-        MqttConfiguration config = config();
-        DefaultSessionManager manager = manager(config);
-        MqttConnection first = MqttConnection.init(null, null);
+        DefaultSessionManager manager = manager(config());
+        try {
+            MqttConnection first = MqttConnection.init(null, null);
 
-        ConnectResult created = manager.connect(first, request("c1", false, 30));
-        assertFalse(created.sessionPresent());
-        MqttSession session = created.session();
-        session.setStatus(SessionStatus.ONLINE);
-        session.getTopics().add(new plus.jmqx.broker.mqtt.topic.SubscribeTopic(
-                "t/1", MqttQoS.AT_MOST_ONCE, session));
-        manager.detach(first);
+            ConnectResult created = manager.connect(first, request("c1", false, 30));
+            assertFalse(created.sessionPresent());
+            MqttSession session = created.session();
+            session.setStatus(SessionStatus.ONLINE);
+            session.getTopics().add(new plus.jmqx.broker.mqtt.topic.SubscribeTopic(
+                    "t/1", MqttQoS.AT_MOST_ONCE, session));
+            manager.detach(first);
 
-        MqttConnection second = MqttConnection.init(null, null);
-        ConnectResult resumed = manager.connect(second, request("c1", false, 30));
-        assertTrue(resumed.sessionPresent());
-        assertSame(session, resumed.session());
-        assertEquals(1, resumed.session().getTopics().size());
-        manager.shutdown();
+            MqttConnection second = MqttConnection.init(null, null);
+            ConnectResult resumed = manager.connect(second, request("c1", false, 30));
+            assertTrue(resumed.sessionPresent());
+            assertSame(session, resumed.session());
+            assertEquals(1, resumed.session().getTopics().size());
+        } finally {
+            manager.shutdown();
+        }
     }
 
     @Test
     void cleanStartDestroysOldSession() {
-        MqttConfiguration config = config();
-        DefaultSessionManager manager = manager(config);
-        MqttConnection first = MqttConnection.init(null, null);
-        MqttSession old = manager.connect(first, request("c2", false, 30)).session();
-        old.setStatus(SessionStatus.ONLINE);
+        DefaultSessionManager manager = manager(config());
+        try {
+            MqttConnection first = MqttConnection.init(null, null);
+            MqttSession old = manager.connect(first, request("c2", false, 30)).session();
+            old.setStatus(SessionStatus.ONLINE);
 
-        MqttConnection second = MqttConnection.init(null, null);
-        ConnectResult result = manager.connect(second, request("c2", true, 30));
-        assertFalse(result.sessionPresent());
-        assertFalse(old == result.session());
-        assertEquals(SessionStatus.ONLINE, result.session().getStatus());
-        manager.shutdown();
+            MqttConnection second = MqttConnection.init(null, null);
+            ConnectResult result = manager.connect(second, request("c2", true, 30));
+            assertFalse(result.sessionPresent());
+            assertFalse(old == result.session());
+            assertEquals(SessionStatus.ONLINE, result.session().getStatus());
+        } finally {
+            manager.shutdown();
+        }
     }
 
     @Test
     void normalDisconnectSchedulesExpiryAndClearsWill() {
-        MqttConfiguration config = config();
-        DefaultSessionManager manager = manager(config);
-        MqttConnection connection = MqttConnection.init(null, null);
-        MqttSession session = manager.connect(connection, request("c3", false, 30)).session();
-        session.setWill(MqttSession.Will.builder().willTopic("w").willMessage(new byte[]{1}).build());
-        session.setStatus(SessionStatus.ONLINE);
+        DefaultSessionManager manager = manager(config());
+        try {
+            MqttConnection connection = MqttConnection.init(null, null);
+            MqttSession session = manager.connect(connection, request("c3", false, 30)).session();
+            session.setWill(MqttSession.Will.builder().willTopic("w").willMessage(new byte[]{1}).build());
+            session.setStatus(SessionStatus.ONLINE);
 
-        manager.disconnect(session, (byte) 0x00, null);
-        assertEquals(SessionStatus.OFFLINE, session.getStatus());
-        assertEquals(null, session.getWill());
-        manager.shutdown();
+            manager.disconnect(session, (byte) 0x00, null);
+            assertEquals(SessionStatus.OFFLINE, session.getStatus());
+            assertEquals(null, session.getWill());
+        } finally {
+            manager.shutdown();
+        }
+    }
+
+    @Test
+    void takeoverReleasesOldConnection() {
+        DefaultSessionManager manager = manager(config());
+        try {
+            MqttConnection first = MqttConnection.init(null, null);
+            MqttSession session = manager.connect(first, request("c-takeover", false, 30)).session();
+            assertSame(session, first.currentSession());
+
+            MqttConnection second = MqttConnection.init(null, null);
+            ConnectResult resumed = manager.connect(second, request("c-takeover", false, 30));
+
+            assertTrue(resumed.sessionPresent());
+            assertSame(session, resumed.session());
+            assertNull(first.currentSession());
+            assertFalse(first.isCurrent(session));
+            assertSame(session, second.currentSession());
+            assertSame(second, session.getMqttConnection());
+        } finally {
+            manager.shutdown();
+        }
+    }
+
+    @Test
+    void secondConnectOnSameConnectionRejected() {
+        DefaultSessionManager manager = manager(config());
+        try {
+            MqttConnection connection = MqttConnection.init(null, null);
+            MqttSession session = manager.connect(connection, request("c-once", false, 30)).session();
+
+            assertThrows(IllegalStateException.class,
+                    () -> manager.connect(connection, request("c-once", false, 30)));
+
+            assertSame(session, connection.currentSession());
+            assertEquals(SessionStatus.ONLINE, session.getStatus());
+            assertEquals(1, manager.sessionCount());
+        } finally {
+            manager.shutdown();
+        }
+    }
+
+    @Test
+    void zeroExpiryDestroysOnDetach() {
+        DefaultSessionManager manager = manager(config());
+        try {
+            MqttConnection connection = MqttConnection.init(null, null);
+            MqttSession session = manager.connect(connection, request("c-zero", false, 0)).session();
+
+            manager.detach(connection);
+
+            assertEquals(SessionStatus.DESTROYED, session.getStatus());
+            assertNull(manager.get("c-zero"));
+        } finally {
+            manager.shutdown();
+        }
+    }
+
+    @Test
+    void maxExpiryKeepsSession() {
+        DefaultSessionManager manager = manager(config());
+        try {
+            MqttConnection connection = MqttConnection.init(null, null);
+            MqttSession session = manager.connect(connection,
+                    request("c-max", false, Long.MAX_VALUE)).session();
+
+            manager.detach(connection);
+
+            assertEquals(SessionStatus.OFFLINE, session.getStatus());
+            assertSame(session, manager.get("c-max"));
+            assertEquals(Long.MAX_VALUE, session.getExpireAt());
+        } finally {
+            manager.shutdown();
+        }
+    }
+
+    @Test
+    void throwingEventSinkDoesNotBreakDetach() {
+        MqttConfiguration config = config();
+        DefaultSessionManager manager = new DefaultSessionManager(config, new DefaultSessionRegistry(),
+                new DefaultTopicRegistry(), new DefaultMessageRegistry(), null, session -> {
+            throw new RuntimeException("sink failure");
+        });
+        try {
+            MqttConnection connection = MqttConnection.init(null, null);
+            MqttSession session = manager.connect(connection, request("c-sink", false, 30)).session();
+
+            assertDoesNotThrow(() -> manager.detach(connection));
+
+            assertEquals(SessionStatus.OFFLINE, session.getStatus());
+            assertSame(session, manager.get("c-sink"));
+        } finally {
+            manager.shutdown();
+        }
+    }
+
+    @Test
+    void staleDestroyDoesNotTouchNewSession() {
+        DefaultSessionManager manager = manager(config());
+        try {
+            MqttConnection first = MqttConnection.init(null, null);
+            MqttSession old = manager.connect(first, request("c-stale", false, 30)).session();
+
+            MqttConnection second = MqttConnection.init(null, null);
+            MqttSession fresh = manager.connect(second, request("c-stale", true, 30)).session();
+            assertNotSame(old, fresh);
+
+            manager.destroy(old, SessionManager.DestroyReason.EXPIRED);
+
+            assertSame(fresh, manager.get("c-stale"));
+            assertEquals(SessionStatus.ONLINE, fresh.getStatus());
+            assertEquals(SessionStatus.DESTROYED, old.getStatus());
+        } finally {
+            manager.shutdown();
+        }
+    }
+
+    @Test
+    void capExpiryProtocolAware() {
+        MqttConfiguration config = config();
+        config.setMaxSessionExpiryInterval(10L);
+        DefaultSessionManager manager = manager(config);
+        try {
+            MqttConnection v3Connection = MqttConnection.init(null, null);
+            ConnectResult v3 = manager.connect(v3Connection,
+                    request("c-cap-v3", MqttVersion.MQTT_3_1_1, false, 100));
+            assertEquals(100L, v3.sessionExpiryInterval());
+            assertEquals(100L, v3.session().getSessionExpiryInterval());
+
+            MqttConnection v5Connection = MqttConnection.init(null, null);
+            ConnectResult v5 = manager.connect(v5Connection,
+                    request("c-cap-v5", MqttVersion.MQTT_5, false, 100));
+            assertEquals(10L, v5.sessionExpiryInterval());
+            assertEquals(10L, v5.session().getSessionExpiryInterval());
+        } finally {
+            manager.shutdown();
+        }
+    }
+
+    @Test
+    void willWithoutQosDoesNotThrow() {
+        DefaultSessionManager manager = manager(config());
+        try {
+            MqttConnection connection = MqttConnection.init(null, null);
+            MqttSession session = manager.connect(connection, request("c-will", false, 0)).session();
+            session.setWill(MqttSession.Will.builder().willTopic("w").willMessage(new byte[]{1}).build());
+
+            assertDoesNotThrow(() -> manager.detach(connection));
+
+            assertEquals(SessionStatus.DESTROYED, session.getStatus());
+            assertNull(manager.get("c-will"));
+            assertNull(session.getWill());
+        } finally {
+            manager.shutdown();
+        }
     }
 }

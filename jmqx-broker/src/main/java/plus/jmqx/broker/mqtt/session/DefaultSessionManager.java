@@ -66,7 +66,15 @@ public class DefaultSessionManager implements SessionManager {
 
     @Override
     public ConnectResult connect(MqttConnection connection, ConnectRequest request) {
+        MqttSession candidate = connection.currentSession();
+        if (candidate == null || candidate.getStatus() != SessionStatus.INIT) {
+            connection.close();
+            throw new IllegalStateException("CONNECT is only allowed once per connection");
+        }
         String clientId = request.clientId();
+        if (clientId == null) {
+            throw new IllegalArgumentException("clientId must be resolved before connect");
+        }
         ReentrantLock lock = lock(clientId);
         lock.lock();
         try {
@@ -100,7 +108,7 @@ public class DefaultSessionManager implements SessionManager {
                 sessionPresent = false;
                 MetricsManagerHolder.get().recordSessionCreated();
             }
-            long capped = capExpiry(request.sessionExpiryInterval());
+            long capped = capExpiry(request.protocolVersion(), request.sessionExpiryInterval());
             session.setSessionExpiryInterval(capped);
             session.setConnectSessionExpiry(request.sessionExpiryInterval());
             session.setSessionPersistent(capped > 0);
@@ -134,7 +142,7 @@ public class DefaultSessionManager implements SessionManager {
                 if (session.getConnectSessionExpiry() == 0 && sessionExpiryOverride > 0) {
                     log.warn("invalid DISCONNECT session expiry for [{}]: CONNECT had 0", session.getClientId());
                 } else {
-                    session.setSessionExpiryInterval(capExpiry(sessionExpiryOverride));
+                    session.setSessionExpiryInterval(capExpiry(session.getProtocolVersion(), sessionExpiryOverride));
                     session.setSessionPersistent(session.getSessionExpiryInterval() > 0);
                 }
             }
@@ -207,17 +215,17 @@ public class DefaultSessionManager implements SessionManager {
 
         long now = System.currentTimeMillis();
         long expirySeconds = session.getSessionExpiryInterval();
-        long expiryAt = expirySeconds == Long.MAX_VALUE ? Long.MAX_VALUE : now + expirySeconds * 1000L;
+        long expiryAt = expirySeconds == Long.MAX_VALUE ? Long.MAX_VALUE : deadline(now, expirySeconds);
         session.setExpireAt(expiryAt);
 
         if (reason != DetachReason.NORMAL_DISCONNECT && session.getWill() != null) {
             MqttSession.Will will = session.getWill();
-            long willAt = now + will.getDelaySeconds() * 1000L;
+            long willAt = deadline(now, will.getDelaySeconds());
             if (expiryAt != Long.MAX_VALUE) {
                 willAt = Math.min(willAt, expiryAt);
             }
             if (willAt <= now) {
-                publishWill(session);
+                safePublishWill(session);
                 session.setWill(null);
             } else {
                 scheduleWill(session, willAt);
@@ -228,7 +236,7 @@ public class DefaultSessionManager implements SessionManager {
             // v3 永不 / v5 无过期：仅保留内存会话
         } else if (expirySeconds == 0) {
             if (session.getWill() != null) {
-                publishWill(session);
+                safePublishWill(session);
                 session.setWill(null);
             }
             destroyInternal(session, DestroyReason.DISCONNECT);
@@ -236,9 +244,7 @@ public class DefaultSessionManager implements SessionManager {
             scheduleExpiry(session, expiryAt);
         }
 
-        if (eventSink != null) {
-            eventSink.onClosed(session);
-        }
+        notifyClosed(session);
         MetricsManagerHolder.get().decrementConnections();
     }
 
@@ -254,12 +260,15 @@ public class DefaultSessionManager implements SessionManager {
                         || sessionRegistry.get(clientId) != session) {
                     return;
                 }
-                if (session.getWill() != null) {
-                    publishWill(session);
-                    session.setWill(null);
+                try {
+                    if (session.getWill() != null) {
+                        safePublishWill(session);
+                        session.setWill(null);
+                    }
+                } finally {
+                    destroyInternal(session, DestroyReason.EXPIRED);
+                    MetricsManagerHolder.get().recordSessionExpired();
                 }
-                destroyInternal(session, DestroyReason.EXPIRED);
-                MetricsManagerHolder.get().recordSessionExpired();
             } finally {
                 lock.unlock();
             }
@@ -279,7 +288,7 @@ public class DefaultSessionManager implements SessionManager {
                     return;
                 }
                 if (session.getWill() != null) {
-                    publishWill(session);
+                    safePublishWill(session);
                     session.setWill(null);
                 }
             } finally {
@@ -293,7 +302,8 @@ public class DefaultSessionManager implements SessionManager {
         if (will == null || will.getWillTopic() == null) {
             return;
         }
-        Set<SubscribeTopic> targets = topicRegistry.getSubscribesByTopic(will.getWillTopic(), will.getMqttQoS());
+        MqttQoS willQoS = will.getMqttQoS() == null ? MqttQoS.AT_MOST_ONCE : will.getMqttQoS();
+        Set<SubscribeTopic> targets = topicRegistry.getSubscribesByTopic(will.getWillTopic(), willQoS);
         if (targets.isEmpty()) {
             log.debug("no subscribers for will topic [{}], skip", will.getWillTopic());
             return;
@@ -356,6 +366,7 @@ public class DefaultSessionManager implements SessionManager {
             return;
         }
         old.markSuperseded();
+        old.detachSession();
         // 接管窗口内先标记 OFFLINE，fan-out 走离线队列；新连接 attach 后由 CONNACK 后的补发送达
         session.setStatus(SessionStatus.OFFLINE);
         // Phase A：跨连接不恢复 QoS2 飞行态与重试表，接管时统一清理
@@ -367,9 +378,7 @@ public class DefaultSessionManager implements SessionManager {
         } else {
             old.close();
         }
-        if (eventSink != null) {
-            eventSink.onClosed(session);
-        }
+        notifyClosed(session);
         MetricsManagerHolder.get().decrementConnections();
     }
 
@@ -378,6 +387,7 @@ public class DefaultSessionManager implements SessionManager {
             return;
         }
         String clientId = session.getClientId();
+        boolean registered = sessionRegistry.get(clientId) == session;
         expiryQueue.cancel(clientId, ExpiryQueue.TaskType.SESSION_EXPIRY);
         expiryQueue.cancel(clientId, ExpiryQueue.TaskType.WILL);
 
@@ -390,6 +400,7 @@ public class DefaultSessionManager implements SessionManager {
             wasOnline = false;
         } else if (current != null) {
             current.markSuperseded();
+            current.detachSession();
             session.setWill(null);
             current.close();
         }
@@ -397,24 +408,27 @@ public class DefaultSessionManager implements SessionManager {
         session.setConnection(null);
 
         sessionRegistry.close(session);
-        Set<String> topicFilters = session.getTopics().stream()
+        Set<SubscribeTopic> topics = session.getTopics();
+        Set<String> topicFilters = topics == null ? Set.of() : topics.stream()
                 .map(SubscribeTopic::getTopicFilter)
                 .collect(Collectors.toSet());
         topicRegistry.clear(session);
-        session.getTopics().clear();
-        topicFilters.forEach(this::clusterUnsubscribe);
-        // 取出并清空离线队列
-        messageRegistry.getSessionMessage(clientId);
-        if (clusterRegistry != null) {
-            clusterRegistry.unregisterSession(clientId);
+        if (topics != null) {
+            topics.clear();
+        }
+        if (registered) {
+            topicFilters.forEach(this::clusterUnsubscribe);
+            // 取出并清空离线队列
+            messageRegistry.getSessionMessage(clientId);
+            if (clusterRegistry != null) {
+                clusterRegistry.unregisterSession(clientId);
+            }
         }
         session.setStatus(SessionStatus.DESTROYED);
         session.clearConnectionState();
 
         if (wasOnline) {
-            if (eventSink != null) {
-                eventSink.onClosed(session);
-            }
+            notifyClosed(session);
             MetricsManagerHolder.get().decrementConnections();
         }
         log.info("mqtt session destroyed clientId={} reason={}", clientId, reason);
@@ -439,7 +453,39 @@ public class DefaultSessionManager implements SessionManager {
                 config.getClusterConfig().getNode());
     }
 
-    private long capExpiry(long requested) {
+    private void safePublishWill(MqttSession session) {
+        try {
+            publishWill(session);
+        } catch (Exception e) {
+            log.warn("publish will failed clientId={}", session.getClientId(), e);
+        }
+    }
+
+    private void notifyClosed(MqttSession session) {
+        if (eventSink == null) {
+            return;
+        }
+        try {
+            eventSink.onClosed(session);
+        } catch (Exception e) {
+            log.warn("session event sink error clientId={}", session.getClientId(), e);
+        }
+    }
+
+    private long deadline(long now, long seconds) {
+        if (seconds <= 0) {
+            return now;
+        }
+        if (seconds >= (Long.MAX_VALUE - now) / 1000L) {
+            return Long.MAX_VALUE;
+        }
+        return now + seconds * 1000L;
+    }
+
+    private long capExpiry(byte protocolVersion, long requested) {
+        if (protocolVersion != MqttVersion.MQTT_5.protocolLevel()) {
+            return requested;
+        }
         Long max = config.getMaxSessionExpiryInterval();
         if (max != null && max > 0 && requested != Long.MAX_VALUE && requested > max) {
             return max;

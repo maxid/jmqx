@@ -5,6 +5,10 @@ import plus.jmqx.broker.mqtt.channel.MqttSession;
 
 /**
  * MQTT 会话生命周期管理
+ * <p>
+ * 连接计数契约：{@link #connect} 不递增连接数，调用方必须在 CONNACK 成功后执行
+ * increment；{@link #detach}、{@link #disconnect}、{@link #destroy} 在连接被移除时
+ * 各自递减一次（接管路径由旧连接递减，新连接仍由 CONNACK 成功方递增）。
  *
  * @author maxid
  * @since 2026/12/2
@@ -60,7 +64,10 @@ public interface SessionManager {
     int sessionCount();
 
     /**
-     * 关闭调度器
+     * 关闭过期调度
+     * <p>
+     * 仅停止会话过期 / Will 延迟调度，调用前必须先停止接收新连接。调用后
+     * schedule/cancel 静默 no-op，但不销毁已有会话。
      */
     void shutdown();
 
