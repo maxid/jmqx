@@ -106,6 +106,7 @@ public class CommonProcessor extends NamespceMessageProcessor<MqttMessage> {
                         sessionManager.disconnect(session, reasonCode, expiryOverride, wrapper.getGeneration());
                     } else {
                         session.setWill(null);
+                        session.setWillAt(0);
                     }
                     context.dispatch(d -> d.onDisconnect(DisconnectMessage.builder()
                                     .clientId(session.getClientId())

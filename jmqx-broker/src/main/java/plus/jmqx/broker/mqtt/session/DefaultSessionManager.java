@@ -19,7 +19,6 @@ import plus.jmqx.broker.mqtt.channel.MqttSession;
 import plus.jmqx.broker.mqtt.channel.SessionStatus;
 import plus.jmqx.broker.mqtt.context.ContextHolder;
 import plus.jmqx.broker.mqtt.context.NamespaceContextHolder;
-import plus.jmqx.broker.mqtt.message.CloseMqttMessage;
 import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
 import plus.jmqx.broker.mqtt.message.SubscribeTopicMessage;
 import plus.jmqx.broker.mqtt.registry.MessageRegistry;
@@ -163,7 +162,6 @@ public class DefaultSessionManager implements SessionManager {
             session.setWill(request.will());
             session.setWillAt(0);
             session.setExpireAt(0);
-            clusterClose(clientId);
             if (clusterRegistry != null) {
                 try {
                     clusterRegistry.registerSession(clientId);
@@ -511,6 +509,7 @@ public class DefaultSessionManager implements SessionManager {
                 clusterRegistry.unregisterSession(clientId);
             }
         }
+        session.setWill(null);
         session.setWillAt(0);
         session.setStatus(SessionStatus.DESTROYED);
         session.clearConnectionState();
@@ -520,25 +519,6 @@ public class DefaultSessionManager implements SessionManager {
             decrementConnectionsSafely();
         }
         log.info("mqtt session destroyed clientId={} reason={}", clientId, reason);
-    }
-
-    private void clusterClose(String clientId) {
-        if (clusterRegistry == null) {
-            return;
-        }
-        MqttConfiguration.ClusterConfig clusterConfig = config.getClusterConfig();
-        if (clusterConfig == null || !clusterConfig.isEnabled()) {
-            return;
-        }
-        CloseMqttMessage closeMqttMessage = new CloseMqttMessage();
-        closeMqttMessage.setClientId(clientId);
-        try {
-            // 必须在 registerSession 之前求值：Scube 在 spreadMessage 中同步解析旧节点
-            SchedulerTasks.subscribeOnCluster(contextHolder(),
-                    clusterRegistry.spreadPublishMessage(new ClusterMessage(closeMqttMessage))).subscribe();
-        } catch (Exception e) {
-            log.warn("cluster close broadcast failed clientId={}", clientId, e);
-        }
     }
 
     private void clusterUnsubscribe(String topicFilter) {

@@ -11,7 +11,6 @@ import io.scalecube.transport.netty.tcp.TcpTransportFactory;
 import lombok.extern.slf4j.Slf4j;
 import plus.jmqx.broker.metrics.MetricsManagerHolder;
 import plus.jmqx.broker.mqtt.MqttConfiguration;
-import plus.jmqx.broker.mqtt.message.CloseMqttMessage;
 import plus.jmqx.broker.mqtt.message.HeapMqttMessage;
 import plus.jmqx.broker.util.PortUtil;
 import reactor.core.publisher.Flux;
@@ -32,6 +31,9 @@ import java.util.stream.Collectors;
 
 /**
  * 基于 scube-cluster 实现 MQTT Broker 集群注册中心
+ * <p>
+ * CLOSE 事件始终广播到其他成员，不按 sessionNodes 定向：stale 的本地会话路由可能
+ * 把关闭消息解析为本节点并在 spreadMessage 中被丢弃。
  *
  * @author maxid
  * @since 2025/4/22 09:56
@@ -175,7 +177,9 @@ public class ScubeClusterRegistry implements ClusterRegistry {
      * 扩散集群消息
      * <p>
      * PUBLISH 事件：根据主题路由表过滤，只发给有匹配订阅的节点。
-     * CLOSE / PUBLISH_TARGET：通过会话路由表发送到目标节点。
+     * CLOSE / SUBSCRIBE 等事件：全量广播到其他节点；CLOSE 不依赖会话路由表，
+     * 避免 stale 本地路由抑制关闭消息。
+     * PUBLISH_TARGET：通过会话路由表发送到目标节点。
      * 未知目标降级为全量广播。
      *
      * @param clusterMessage 集群消息
@@ -408,18 +412,16 @@ public class ScubeClusterRegistry implements ClusterRegistry {
 
     /**
      * 解析定向消息的目标节点
+     * <p>
+     * 仅 PUBLISH_TARGET 需要按会话路由表定向；CLOSE 必须全量广播（otherMembers()
+     * 已排除本节点），否则本节点 sessionNodes 中的 stale 路由会把 CLOSE 解析为
+     * 本节点并在 spreadMessage 中被丢弃。
      *
      * @param clusterMessage 集群消息
      * @return 目标节点 ID，非定向消息返回 null
      */
-    private String resolveTargetNode(ClusterMessage clusterMessage) {
+    String resolveTargetNode(ClusterMessage clusterMessage) {
         ClusterMessage.ClusterEvent event = clusterMessage.getClusterEvent();
-        if (ClusterMessage.ClusterEvent.CLOSE.equals(event)) {
-            Object msg = clusterMessage.getMessage();
-            if (msg instanceof CloseMqttMessage closeMsg) {
-                return sessionNodes.get(closeMsg.getClientId());
-            }
-        }
         if (ClusterMessage.ClusterEvent.PUBLISH_TARGET.equals(event)) {
             Object msg = clusterMessage.getMessage();
             if (msg instanceof HeapMqttMessage heapMsg) {

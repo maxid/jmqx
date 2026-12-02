@@ -4,10 +4,6 @@ import io.netty.handler.codec.mqtt.MqttConnectReturnCode;
 import io.netty.handler.codec.mqtt.MqttQoS;
 import io.netty.handler.codec.mqtt.MqttVersion;
 import org.junit.jupiter.api.Test;
-import plus.jmqx.broker.cluster.ClusterMessage;
-import plus.jmqx.broker.cluster.ClusterNode;
-import plus.jmqx.broker.cluster.ClusterRegistry;
-import plus.jmqx.broker.cluster.ClusterStatus;
 import plus.jmqx.broker.config.ConnectMode;
 import plus.jmqx.broker.mqtt.MqttConfiguration;
 import plus.jmqx.broker.mqtt.channel.MqttConnection;
@@ -17,11 +13,7 @@ import plus.jmqx.broker.mqtt.message.SessionMessage;
 import plus.jmqx.broker.mqtt.registry.impl.DefaultMessageRegistry;
 import plus.jmqx.broker.mqtt.registry.impl.DefaultSessionRegistry;
 import plus.jmqx.broker.mqtt.registry.impl.DefaultTopicRegistry;
-import reactor.core.publisher.Flux;
-import reactor.core.publisher.Mono;
 
-import java.util.ArrayList;
-import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -112,6 +104,7 @@ class DefaultSessionManagerTest {
             manager.disconnect(session, (byte) 0x00, null);
             assertEquals(SessionStatus.OFFLINE, session.getStatus());
             assertEquals(null, session.getWill());
+            assertEquals(0, session.getWillAt());
         } finally {
             manager.shutdown();
         }
@@ -510,54 +503,31 @@ class DefaultSessionManagerTest {
     }
 
     @Test
-    void clusterCloseBroadcastBeforeLocalRegistration() {
-        List<String> order = new ArrayList<>();
-        ClusterRegistry clusterRegistry = new ClusterRegistry() {
-            @Override
-            public void registry(MqttConfiguration.ClusterConfig config) {
-            }
-
-            @Override
-            public Flux<ClusterMessage> handlerClusterMessage() {
-                return Flux.empty();
-            }
-
-            @Override
-            public Flux<ClusterStatus> clusterEvent() {
-                return Flux.empty();
-            }
-
-            @Override
-            public List<ClusterNode> getClusterNode() {
-                return List.of();
-            }
-
-            @Override
-            public Mono<Void> spreadMessage(ClusterMessage clusterMessage) {
-                order.add("close");
-                return Mono.empty();
-            }
-
-            @Override
-            public void registerSession(String clientId) {
-                order.add("register");
-            }
-
-            @Override
-            public Mono<Void> shutdown() {
-                return Mono.empty();
-            }
-        };
+    void reconnectAfterExpiryPublishesDueWillAndDestroys() {
         MqttConfiguration config = config();
-        config.getClusterConfig().setEnabled(true);
-        DefaultSessionManager manager = new DefaultSessionManager(config, new DefaultSessionRegistry(),
-                new DefaultTopicRegistry(), new DefaultMessageRegistry(), clusterRegistry, session -> {
-        });
+        config.setSessionExpirySweepIntervalMillis(60_000L);
+        DefaultSessionManager manager = manager(config);
         try {
-            MqttConnection connection = MqttConnection.init(null, null);
-            manager.connect(connection, request("c-cluster", false, 30));
+            MqttConnection first = MqttConnection.init(null, null);
+            MqttSession old = manager.connect(first, request("c-exp-will", false, 1)).session();
+            old.setWill(MqttSession.Will.builder()
+                    .willTopic("w/expired")
+                    .willMessage(new byte[]{1})
+                    .mqttQoS(MqttQoS.AT_MOST_ONCE)
+                    .delaySeconds(5)
+                    .build());
+            old.setStatus(SessionStatus.ONLINE);
+            manager.detach(first);
+            old.setExpireAt(System.currentTimeMillis() - 1);
+            old.setWillAt(System.currentTimeMillis() - 1);
 
-            assertEquals(List.of("close", "register"), order);
+            MqttConnection second = MqttConnection.init(null, null);
+            ConnectResult result = manager.connect(second, request("c-exp-will", false, 30));
+
+            assertFalse(result.sessionPresent());
+            assertEquals(SessionStatus.DESTROYED, old.getStatus());
+            assertNull(old.getWill());
+            assertEquals(0, old.getWillAt());
         } finally {
             manager.shutdown();
         }
