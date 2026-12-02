@@ -58,6 +58,7 @@ Jmqx 是在 [SMQTT 1.x](https://github.com/quickmsg/smqtt) 基础上的重构版
 27. 修复：恢复 QoS1/QoS2 消息顺序与离线 min QoS 语义——QoS1 PUBACK 与 QoS2 PUBCOMP 移回消息扇出之后，离线消息按 min(发布 QoS, 订阅 QoS) 缓存，并新增回归测试（2026-12-2）（1.4.22）
 28. 增强：完成 ADR-0001 roadmap 三期（R8/R3/R7/R6）——MetricsManager 增加线程池队列深度/活跃线程/拒绝与超时指标，MqttSession 跨线程字段 volatile 加固，补充调度器基准测试与线程模型 ADR-0002（2026-12-2）（1.4.22）
 29. 文档：完成 ADR-0001 对标清单勾选并补全 roadmap 证据（2026-12-2）（1.4.22）
+30. 增强：MQTT 5 会话生命周期首期——Clean Start 语义修正、Session Expiry、CONNACK sessionPresent、Will Delay/Properties、Assigned Client Identifier；会话与网络连接解耦（2026-12-2）（1.4.23-SNAPSHOT）
 
 ## 发布
 

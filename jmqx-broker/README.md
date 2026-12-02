@@ -32,22 +32,24 @@ Jmqx 的核心模块，提供完整的 MQTT Broker 实现。作为一个可内�
 | Retain 消息                                                  | ✅   | 与 `Retain Available=1` 一致                                                                                                                                                         | 新订阅者立即拿到主题最新状态（如设备影子）              |
 | 通配符订阅 `+` / `#`                                         | ✅   | 主题树已实现；CONNACK **未单独宣告** Wildcard Subscription Available                                                                                                                 | 按层级批量订阅（如 `device/+/status`）                  |
 | User Property（PUBLISH）                                     | ⚠️   | 在线 fan-out 透传完整 Properties；Retain / 离线队列目前主要持久化 User Property                                                                                                      | 业务自定义元数据随消息传递（如 traceId、租户）          |
-| Clean Start / 会话持久化                                     | ⚠️   | 仅处理 Clean Session 位；**不读** Session Expiry Interval                                                                                                                            | 断线后是否保留订阅/离线消息（粗粒度）                   |
-| CONNACK 其它 Properties                                      | ❌   | 无 Receive Maximum、Maximum Packet Size、Topic Alias Maximum、Assigned Client Identifier、Server Keep Alive、Maximum QoS、Subscription Identifier Available、Response Information 等 | 能力协商、限流、别名上限等高级会话参数                  |
-| CONNACK `sessionPresent`                                     | ❌   | 当前恒为 `false`，不反映会话恢复                                                                                                                                                     | 客户端判断是否复用了服务端持久会话                      |
-| Session Expiry Interval                                      | ❌   | CONNECT / DISCONNECT 均未处理                                                                                                                                                        | 指定会话在断线后保留多久再清理                          |
-| Will Delay / Will Properties                                 | ❌   | 仅基础 Will（Topic/Payload/QoS/Retain）；连接关闭即发，无延迟                                                                                                                        | 短暂闪断不误发遗愿；遗愿带额外属性                      |
+| Clean Start / 会话持久化                                     | ✅   | 按 Clean Start 位丢弃/恢复会话；Session Expiry 默认 0（不设置时断线即清理）                                                                                                          | 断线后是否保留订阅/离线消息（粗粒度）                   |
+| CONNACK 其它 Properties                                      | ❌   | 无 Receive Maximum、Maximum Packet Size、Topic Alias Maximum、Server Keep Alive、Maximum QoS、Subscription Identifier Available、Response Information 等                             | 能力协商、限流、别名上限等高级会话参数                  |
+| CONNACK `sessionPresent`                                     | ✅   | 按 Clean Start / cleanSession 与已有会话恢复状态设置；MQTT 3.1 的保留位不写                                                                                                           | 客户端判断是否复用了服务端持久会话                      |
+| Session Expiry Interval                                      | ✅   | CONNECT / DISCONNECT 均支持；maxSessionExpiryInterval 可截断；CONNECT 为 0 时忽略 DISCONNECT 的覆盖                                                                                  | 指定会话在断线后保留多久再清理                          |
+| Will Delay / Will Properties                                 | ✅   | 支持 Will Delay（受 Session Expiry 封顶）与 v5 Will Properties；0x00 正常断开不发布，0x04 按延迟发布                                                                                 | 短暂闪断不误发遗愿；遗愿带额外属性                      |
 | Topic Alias                                                  | ❌   | 未实现                                                                                                                                                                               | 高频短报文用数字别名压缩主题名，省带宽                  |
 | Subscription Identifier                                      | ❌   | 未实现                                                                                                                                                                               | 一条 PUBLISH 对应多个订阅时客户端按 ID 分发处理         |
 | Shared Subscription（`$share/...`）                          | ❌   | 与 CONNACK 宣告一致，无选路逻辑                                                                                                                                                      | 多消费者负载均衡消费同一主题                            |
 | 订阅选项（No Local / Retain As Published / Retain Handling） | ❌   | SUBSCRIBE 仅使用 Topic Filter + QoS                                                                                                                                                  | 不收自己发的消息、保留原 Retain 标志、控制是否收 Retain |
 | Request/Response（Response Topic / Correlation Data 等）     | ❌   | 未实现语义                                                                                                                                                                           | MQTT 上的 RPC/请求响应关联                              |
 | Receive Maximum / 协议流控                                   | ❌   | 仅有本地配置 `maxInflightQos2`，非 MQTT 5 Receive Maximum                                                                                                                            | 限制飞行中 QoS>0 报文数，防接收端过载                   |
-| Assigned Client Identifier                                   | ❌   | 空 `clientId` 不分配服务端标识                                                                                                                                                       | 匿名/临时客户端由 Broker 分配 ID                        |
+| Assigned Client Identifier                                   | ✅   | 空 clientId 按协议分配并通过 CONNACK 回传（v5）；v3.1.1 仅内部生成、不宣告                                                                                                           | 匿名/临时客户端由 Broker 分配 ID                        |
 | Enhanced Authentication（AUTH 包）                           | ❌   | 仅用户名/密码等 `AuthManager` SPI                                                                                                                                                    | SCRAM、挑战应答等多轮增强认证                           |
 | UNSUBACK / 成功路径 PUB* Reason Code                         | ❌   | 多为 MQTT 3.x 形态报文                                                                                                                                                               | 成功/失败路径统一用 Reason Code 诊断                    |
 | Reason String / 控制包 User Property                         | ❌   | CONNACK 等控制包未附带                                                                                                                                                               | 给人读的失败说明、控制面扩展元数据                      |
 
+> 会话状态仅存内存；QoS1/QoS2 飞行态跨重连不恢复（断连即清理）；集群节点间不共享会话。
+> Will 按在线订阅者直接 fan-out，不写离线队列/Retain；会话过期或集群同 ID 接管会清空离线队列。
 > 自定义客户端若依赖上表 ❌ / ⚠️ 项，请先按实际行为验证，或停留在 MQTT 3.1.1。`jmqx-client` 的 v5 API 能力面更宽，**仍受本 Broker 实现范围约束**。
 
 ## 架构概览
@@ -220,6 +222,11 @@ EL (jmqx-event-loop) ──emit──► jmqx-publish / jmqx-control (parallel, 
 | `maxInflightQos2`         | 每会话 QoS2 飞行窗口，`0`=不限制                         | `0`      |
 | `maxTopicSubscriptions`   | 每会话订阅数上限，`0`=不限制                             | `0`      |
 | `metricsEnabled`          | 是否启用指标收集                                         | `false`  |
+| `sessionExpirySweepIntervalMillis` | 会话过期/Will Delay 扫描周期（毫秒）             | `1000`   |
+| `maxExpiryTasksPerTick`   | 单次扫描最多处理任务数                                   | `10000`  |
+| `maxSessionExpiryInterval` | v5 会话过期上限（秒），`0`=不限制                        | `0`      |
+| `v3SessionExpirySeconds`  | v3 持久会话过期（秒），`0`=永不过期                      | `0`      |
+| `assignedClientIdPrefix`  | 服务端分配 clientId 前缀                                 | `jmqx-`  |
 
 ### 集群
 
