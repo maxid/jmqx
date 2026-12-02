@@ -4123,6 +4123,10 @@ git commit -m "feat(v5): CONNECT 接入会话生命周期、Clean Start 与 Assi
 
 ## Task 11: CommonProcessor DISCONNECT 属性与原因码
 
+> **审查补充（Task 8 交接）**：`DefaultSessionManager.detachInternal` 在 `generation++` 之前应先对当前连接
+> `markSuperseded()` + `detachSession()`，再清理/推进代际，缩小迟到报文采样窗口；`destroyInternal` 的非 takeover
+> 分支同理（把顶部 generation++ 移到 mark/detach 之后；takeover 分支由 takeover 自行处理）。
+
 **Files:**
 - Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/impl/CommonProcessor.java`
 
