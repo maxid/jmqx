@@ -269,13 +269,60 @@ public class MqttSession {
     @Builder
     public static class Will {
 
+        /**
+         * 是否保留
+         */
         private boolean isRetain;
 
+        /**
+         * 遗愿主题
+         */
         private String willTopic;
 
+        /**
+         * 遗愿消息体
+         */
+        private byte[] willMessage;
+
+        /**
+         * 遗愿 QoS
+         */
         private MqttQoS mqttQoS;
 
-        private byte[] willMessage;
+        /**
+         * Will Delay Interval（秒）
+         */
+        private long delaySeconds;
+
+        /**
+         * Message Expiry Interval（秒）
+         */
+        private int messageExpiryInterval;
+
+        /**
+         * Payload Format Indicator
+         */
+        private Byte payloadFormat;
+
+        /**
+         * Content Type
+         */
+        private String contentType;
+
+        /**
+         * Response Topic
+         */
+        private String responseTopic;
+
+        /**
+         * Correlation Data
+         */
+        private byte[] correlationData;
+
+        /**
+         * User Properties
+         */
+        private Map<String, String> userProperties;
 
     }
 
