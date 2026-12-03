@@ -33,16 +33,16 @@ Jmqx 的核心模块，提供完整的 MQTT Broker 实现。作为一个可内�
 | 通配符订阅 `+` / `#`                                         | ✅   | 主题树已实现；CONNACK **未单独宣告** Wildcard Subscription Available                                                                                                                 | 按层级批量订阅（如 `device/+/status`）                  |
 | User Property（PUBLISH）                                     | ⚠️   | 在线 fan-out 透传完整 Properties；Retain / 离线队列目前主要持久化 User Property                                                                                                      | 业务自定义元数据随消息传递（如 traceId、租户）          |
 | Clean Start / 会话持久化                                     | ✅   | 按 Clean Start 位丢弃/恢复会话；Session Expiry 默认 0（不设置时断线即清理）                                                                                                          | 断线后是否保留订阅/离线消息（粗粒度）                   |
-| CONNACK 其它 Properties                                      | ❌   | 无 Receive Maximum、Maximum Packet Size、Topic Alias Maximum、Server Keep Alive、Maximum QoS、Subscription Identifier Available、Response Information 等                             | 能力协商、限流、别名上限等高级会话参数                  |
+| CONNACK 其它 Properties                                      | ⚠️   | 下发 Receive Maximum、Maximum Packet Size、Topic Alias Maximum、Server Keep Alive；Maximum QoS 仅在 <2 时下发（=2 按规范省略）。Subscription Identifier Available / Response Information 仍未支持                     | 能力协商、限流、别名上限等高级会话参数                  |
 | CONNACK `sessionPresent`                                     | ✅   | 按 Clean Start / cleanSession 与已有会话恢复状态设置；MQTT 3.1 的保留位不写                                                                                                           | 客户端判断是否复用了服务端持久会话                      |
 | Session Expiry Interval                                      | ✅   | CONNECT / DISCONNECT 均支持；maxSessionExpiryInterval 可截断；CONNECT 为 0 时忽略 DISCONNECT 的覆盖                                                                                  | 指定会话在断线后保留多久再清理                          |
 | Will Delay / Will Properties                                 | ✅   | 支持 Will Delay（受 Session Expiry 封顶）与 v5 Will Properties；0x00 正常断开不发布，0x04 按延迟发布                                                                                 | 短暂闪断不误发遗愿；遗愿带额外属性                      |
-| Topic Alias                                                  | ❌   | 未实现                                                                                                                                                                               | 高频短报文用数字别名压缩主题名，省带宽                  |
+| Topic Alias                                                  | ✅   | 入站别名解析与出站自动分配（LRU + 在途 pin）；别名按连接维护、不持久化                                                                                                                | 高频短报文用数字别名压缩主题名，省带宽                  |
 | Subscription Identifier                                      | ❌   | 未实现                                                                                                                                                                               | 一条 PUBLISH 对应多个订阅时客户端按 ID 分发处理         |
 | Shared Subscription（`$share/...`）                          | ❌   | 与 CONNACK 宣告一致，无选路逻辑                                                                                                                                                      | 多消费者负载均衡消费同一主题                            |
 | 订阅选项（No Local / Retain As Published / Retain Handling） | ❌   | SUBSCRIBE 仅使用 Topic Filter + QoS                                                                                                                                                  | 不收自己发的消息、保留原 Retain 标志、控制是否收 Retain |
 | Request/Response（Response Topic / Correlation Data 等）     | ❌   | 未实现语义                                                                                                                                                                           | MQTT 上的 RPC/请求响应关联                              |
-| Receive Maximum / 协议流控                                   | ❌   | 仅有本地配置 `maxInflightQos2`，非 MQTT 5 Receive Maximum                                                                                                                            | 限制飞行中 QoS>0 报文数，防接收端过载                   |
+| Receive Maximum / 协议流控                                   | ✅   | 双向：入站配额超限 DISCONNECT `0x93`；出站按客户端 Receive Maximum 排队并在 ACK 后排空，`maxPendingMessages` 限定队列；QoS1/2 在途消息跨重连不重放（既有残余）                              | 限制飞行中 QoS>0 报文数，防接收端过载                   |
 | Assigned Client Identifier                                   | ✅   | 空 clientId 按协议分配并通过 CONNACK 回传（v5）；v3.1.1 仅内部生成、不宣告                                                                                                           | 匿名/临时客户端由 Broker 分配 ID                        |
 | Enhanced Authentication（AUTH 包）                           | ❌   | 仅用户名/密码等 `AuthManager` SPI                                                                                                                                                    | SCRAM、挑战应答等多轮增强认证                           |
 | UNSUBACK / 成功路径 PUB* Reason Code                         | ❌   | 多为 MQTT 3.x 形态报文                                                                                                                                                               | 成功/失败路径统一用 Reason Code 诊断                    |
@@ -136,7 +136,7 @@ bootstrap.startAwait();
 | `websocketSecurePort` | `jmqx.tcp.websocket-secure-port` | MQTT over WSS 端口           | `8884`           |
 | `websocketPath`       | `jmqx.tcp.websocket-path`        | WebSocket 路径               | `/mqtt`          |
 | `wiretap`             | `jmqx.tcp.wiretap`               | Netty 二进制日志（需 DEBUG） | `true`           |
-| `messageMaxSize`      | `jmqx.tcp.message-max-size`      | 单帧最大字节数               | `4194304`（4MB） |
+| `messageMaxSize`      | `jmqx.tcp.message-max-size`      | 单帧最大字节数；同时作为 CONNACK Maximum Packet Size 宣告 | `4194304`（4MB） |
 | `options`             | `jmqx.tcp.options`               | Netty ServerBootstrap Option | —                |
 | `childOptions`        | `jmqx.tcp.child-options`         | Netty Child Option           | —                |
 
@@ -220,6 +220,11 @@ EL (jmqx-event-loop) ──emit──► jmqx-publish / jmqx-control (parallel, 
 | `maxTotalOfflineMessages` | 总离线消息上限，`0`=不限制                               | `0`      |
 | `maxRetainMessageCount`   | Retain 消息总数上限，`0`=不限制                          | `0`      |
 | `maxInflightQos2`         | 每会话 QoS2 飞行窗口，`0`=不限制                         | `0`      |
+| `receiveMaximum`          | 服务端入站 Receive Maximum，`1..65535`（`0` 归一化为 `65535`） | `65535`  |
+| `maximumQos`              | 服务端支持的最大 QoS（`0`/`1`/`2`，越界归一化为 `2`）     | `2`      |
+| `topicAliasMaximum`       | 服务端 Topic Alias 上限（入站与出站分配，`0..65535`）     | `16`     |
+| `serverKeepAliveSeconds`  | 服务端覆盖 Keep Alive（秒）：`null`=不覆盖，`0`=禁用，`>0`=覆盖 | `null`   |
+| `maxPendingMessages`      | 每会话出站待发队列上限，`0`=不限                          | `10000`  |
 | `maxTopicSubscriptions`   | 每会话订阅数上限，`0`=不限制                             | `0`      |
 | `metricsEnabled`          | 是否启用指标收集                                         | `false`  |
 | `sessionExpirySweepIntervalMillis` | 会话过期/Will Delay 扫描周期（毫秒）             | `1000`   |
