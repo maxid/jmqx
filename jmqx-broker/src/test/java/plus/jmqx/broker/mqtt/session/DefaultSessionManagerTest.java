@@ -15,6 +15,7 @@ import plus.jmqx.broker.mqtt.registry.impl.DefaultMessageRegistry;
 import plus.jmqx.broker.mqtt.registry.impl.DefaultSessionRegistry;
 import plus.jmqx.broker.mqtt.registry.impl.DefaultTopicRegistry;
 
+import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -495,6 +496,50 @@ class DefaultSessionManagerTest {
             assertSame(fresh, registry.get("c9"));
             assertEquals(1, messages.getSessionMessage("c9").size());
             assertEquals(SessionStatus.DESTROYED, old.getStatus());
+        } finally {
+            manager.shutdown();
+        }
+    }
+
+    @Test
+    void requeueStoresTailForCurrentSession() {
+        DefaultMessageRegistry messages = new DefaultMessageRegistry();
+        DefaultSessionManager manager = new DefaultSessionManager(config(), new DefaultSessionRegistry(),
+                new DefaultTopicRegistry(), messages, null, session -> {
+        });
+        try {
+            MqttConnection connection = MqttConnection.init(null, null);
+            MqttSession session = manager.connect(connection, request("c-requeue", false, 30)).session();
+            manager.detach(connection);
+
+            SessionMessage message = SessionMessage.builder()
+                    .clientId("c-requeue").topic("t").qos(1).body(new byte[]{1}).build();
+            manager.requeue(session, List.of(message));
+
+            assertEquals(1, messages.getSessionMessage("c-requeue").size());
+        } finally {
+            manager.shutdown();
+        }
+    }
+
+    @Test
+    void requeueDropsTailAfterCleanStartReplacement() {
+        DefaultMessageRegistry messages = new DefaultMessageRegistry();
+        DefaultSessionRegistry registry = new DefaultSessionRegistry();
+        DefaultSessionManager manager = new DefaultSessionManager(config(), registry,
+                new DefaultTopicRegistry(), messages, null, session -> {
+        });
+        try {
+            MqttConnection first = MqttConnection.init(null, null);
+            MqttSession old = manager.connect(first, request("c-requeue-clean", false, 30)).session();
+
+            MqttConnection second = MqttConnection.init(null, null);
+            manager.connect(second, request("c-requeue-clean", true, 30));
+
+            manager.requeue(old, List.of(SessionMessage.builder()
+                    .clientId("c-requeue-clean").topic("t").qos(1).body(new byte[]{1}).build()));
+
+            assertTrue(messages.getSessionMessage("c-requeue-clean").isEmpty());
         } finally {
             manager.shutdown();
         }

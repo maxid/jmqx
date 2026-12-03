@@ -2,6 +2,9 @@ package plus.jmqx.broker.mqtt.session;
 
 import plus.jmqx.broker.mqtt.channel.MqttConnection;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
+import plus.jmqx.broker.mqtt.message.SessionMessage;
+
+import java.util.List;
 
 /**
  * MQTT 会话生命周期管理
@@ -66,6 +69,22 @@ public interface SessionManager {
      * @param reason  销毁原因
      */
     void destroy(MqttSession session, DestroyReason reason);
+
+    /**
+     * 回填离线补发未写出的尾部消息
+     * <p>
+     * 实现必须在替换会话映射的同一临界区内复核 {@code registry.get(clientId) == session}，
+     * 避免 cleanStart 后污染新会话队列。回填尾部内部保序，但与检查点之后并发写入的新消息
+     * 之间不保证全局顺序。
+     * <p>
+     * 默认实现丢弃尾部；仅适用于没有持久离线队列的替代实现，{@link DefaultSessionManager}
+     * 必须覆写。
+     *
+     * @param session  原会话
+     * @param messages 未写出的尾部（按原顺序）
+     */
+    default void requeue(MqttSession session, List<SessionMessage> messages) {
+    }
 
     /**
      * 获取会话

@@ -387,27 +387,27 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
         if (!connection.isCurrent(session)) {
             return;
         }
-        sendOfflineMessage(context.getMessageRegistry(), context.getSessionRegistry(), session, connection);
+        sendOfflineMessage(context.getSessionManager(), context.getMessageRegistry(), session, connection);
     }
 
-    private void sendOfflineMessage(MessageRegistry messageRegistry, SessionRegistry sessionRegistry,
-                                    MqttSession session, MqttConnection connection) {
+    static void sendOfflineMessage(SessionManager sessionManager, MessageRegistry messageRegistry,
+                                   MqttSession session, MqttConnection connection) {
         List<SessionMessage> messages = messageRegistry.getSessionMessage(session.getClientId());
         if (messages == null || messages.isEmpty()) {
             return;
         }
-        for (int i = 0; i < messages.size(); i++) {
+        int index = 0;
+        for (; index < messages.size(); index++) {
             if (!connection.isCurrent(session)) {
-                // 仅当会话仍是 registry 当前映射时回填未写尾部，避免污染 cleanStart 后的新会话
-                if (sessionRegistry.get(session.getClientId()) == session) {
-                    for (int j = i; j < messages.size(); j++) {
-                        messageRegistry.saveSessionMessage(messages.get(j));
-                    }
-                }
-                return;
+                break;
             }
-            SessionMessage message = messages.get(i);
-            connection.write(message.toPublishMessage(session), message.getQos() > 0);
+            SessionMessage message = messages.get(index);
+            if (!connection.tryWrite(message.toPublishMessage(session), message.getQos() > 0)) {
+                break;
+            }
+        }
+        if (index < messages.size()) {
+            sessionManager.requeue(session, messages.subList(index, messages.size()));
         }
     }
 

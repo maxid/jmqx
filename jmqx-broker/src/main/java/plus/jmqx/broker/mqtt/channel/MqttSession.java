@@ -345,14 +345,15 @@ public class MqttSession {
      *
      * @param mqttMessage 消息体
      * @param retry       是否重试
+     * @return true 首包已提交到连接；false 未提交（消息已释放）
      */
-    public void write(MqttMessage mqttMessage, boolean retry) {
+    public boolean write(MqttMessage mqttMessage, boolean retry) {
         MqttConnection current = this.mqttConnection;
         if (current == null) {
             MessageUtils.safeRelease(mqttMessage);
-            return;
+            return false;
         }
-        current.write(mqttMessage, retry);
+        return current.write(mqttMessage, retry);
     }
 
     /**

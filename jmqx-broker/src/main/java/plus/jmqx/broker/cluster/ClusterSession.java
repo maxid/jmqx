@@ -2,6 +2,7 @@ package plus.jmqx.broker.cluster;
 
 import io.netty.handler.codec.mqtt.MqttMessage;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
+import plus.jmqx.broker.mqtt.util.MessageUtils;
 
 /**
  * 集群会话
@@ -39,9 +40,12 @@ public class ClusterSession extends MqttSession {
      *
      * @param mqttMessage 消息体
      * @param retry       是否重试
+     * @return 始终 false（消息已释放）
      */
     @Override
-    public void write(MqttMessage mqttMessage, boolean retry) {
+    public boolean write(MqttMessage mqttMessage, boolean retry) {
+        MessageUtils.safeRelease(mqttMessage);
+        return false;
     }
 
 

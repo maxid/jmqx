@@ -146,31 +146,69 @@ public class MqttConnection {
 
     /**
      * 写入消息
+     * <p>
+     * 普通写入口：首包提交失败时仍保留已注册的重试，避免在线 QoS&gt;0 消息在短暂背压下丢失。
      *
      * @param mqttMessage 消息
      * @param retry       是否注册重试
+     * @return true 首包已提交到连接；false 未提交（原消息已释放，重试可能仍保留）
      */
-    public void write(MqttMessage mqttMessage, boolean retry) {
+    public boolean write(MqttMessage mqttMessage, boolean retry) {
+        return write(mqttMessage, retry, false);
+    }
+
+    /**
+     * 离线补发专用写
+     * <p>
+     * 首包未提交时撤销刚注册的重试并释放重试副本，消息所有权交回调用方回填，
+     * 避免补发失败后既有离线队列又有在途重试造成重复投递。
+     *
+     * @param mqttMessage 消息
+     * @param retry       是否注册重试
+     * @return true 首包已提交到连接；false 未提交（原消息已释放）
+     */
+    public boolean tryWrite(MqttMessage mqttMessage, boolean retry) {
+        return write(mqttMessage, retry, true);
+    }
+
+    /**
+     * 写入实现
+     * <p>
+     * 入口守卫同时校验会话引用、接管标记与双向绑定：{@code superseded} 表示连接已被
+     * takeover/cleanStart 取代，{@code current.getMqttConnection() != this} 表示共享会话
+     * 已重新 attach 到新连接，两种情况都必须拒绝写入并释放消息。
+     *
+     * @param mqttMessage         消息
+     * @param retry               是否注册重试
+     * @param cancelRetryOnFailure 首包未提交时是否撤销重试
+     * @return true 首包已提交到连接；false 未提交
+     */
+    private boolean write(MqttMessage mqttMessage, boolean retry, boolean cancelRetryOnFailure) {
         MqttSession current = this.session;
-        if (current == null) {
+        if (current == null || superseded || current.getMqttConnection() != this) {
             MessageUtils.safeRelease(mqttMessage);
-            return;
+            return false;
         }
         if (Boolean.TRUE.equals(current.getIsCluster()) && !current.active()) {
             MessageUtils.safeRelease(mqttMessage);
-            return;
+            return false;
         }
-        if (retry) {
-            MqttMessage reply = getReplyMqttMessage(mqttMessage);
-            Runnable runnable = () -> writeMono(Mono.just(reply));
-            Runnable cleaner = () -> MessageUtils.safeRelease(reply);
-            Ack ack = new RetryAck(current.generateId(reply.fixedHeader().messageType(), getMessageId(reply)),
-                    5, 5, runnable, timeAckManager, cleaner);
-            ack.start();
-            writeMono(Mono.just(mqttMessage));
-        } else {
-            writeMono(Mono.just(mqttMessage));
+        if (!retry) {
+            return writeMono(mqttMessage);
         }
+        MqttMessage reply = getReplyMqttMessage(mqttMessage);
+        Ack ack = new RetryAck(current.generateId(reply.fixedHeader().messageType(), getMessageId(reply)),
+                5, 5, () -> submit(reply), timeAckManager, () -> MessageUtils.safeRelease(reply));
+        ack.start();
+        boolean submitted = submit(mqttMessage);
+        if (!submitted) {
+            if (cancelRetryOnFailure) {
+                ack.stop();
+                MessageUtils.safeRelease(reply);
+            }
+            MessageUtils.safeRelease(mqttMessage);
+        }
+        return submitted;
     }
 
     /**
@@ -256,13 +294,35 @@ public class MqttConnection {
         return connection != null && !connection.isDisposed();
     }
 
-    private void writeMono(Mono<MqttMessage> messageMono) {
+    /**
+     * 拦截式提交：仅提交到可写的活跃连接，失败不释放消息
+     *
+     * @param mqttMessage 消息
+     * @return true 已提交；false 未提交（所有权仍在调用方）
+     */
+    private boolean submit(MqttMessage mqttMessage) {
         if (connection == null) {
-            return;
+            return false;
         }
         if (connection.channel().isActive() && connection.channel().isWritable()) {
-            connection.outbound().sendObject(messageMono).then().subscribe();
+            connection.outbound().sendObject(Mono.just(mqttMessage)).then().subscribe();
+            return true;
         }
+        return false;
+    }
+
+    /**
+     * 提交并转移所有权：未提交时释放消息
+     *
+     * @param mqttMessage 消息
+     * @return true 已提交；false 未提交（消息已释放）
+     */
+    private boolean writeMono(MqttMessage mqttMessage) {
+        boolean submitted = submit(mqttMessage);
+        if (!submitted) {
+            MessageUtils.safeRelease(mqttMessage);
+        }
+        return submitted;
     }
 
     private int getMessageId(MqttMessage mqttMessage) {

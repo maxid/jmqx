@@ -21,12 +21,14 @@ import plus.jmqx.broker.mqtt.channel.SessionStatus;
 import plus.jmqx.broker.mqtt.context.ContextHolder;
 import plus.jmqx.broker.mqtt.context.NamespaceContextHolder;
 import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
+import plus.jmqx.broker.mqtt.message.SessionMessage;
 import plus.jmqx.broker.mqtt.message.SubscribeTopicMessage;
 import plus.jmqx.broker.mqtt.registry.MessageRegistry;
 import plus.jmqx.broker.mqtt.registry.SessionRegistry;
 import plus.jmqx.broker.mqtt.registry.TopicRegistry;
 import plus.jmqx.broker.mqtt.topic.SubscribeTopic;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.locks.ReentrantLock;
@@ -248,6 +250,31 @@ public class DefaultSessionManager implements SessionManager {
     @Override
     public MqttSession get(String clientId) {
         return sessionRegistry.get(clientId);
+    }
+
+    @Override
+    public void requeue(MqttSession session, List<SessionMessage> messages) {
+        if (session == null || session.getClientId() == null || messages == null || messages.isEmpty()) {
+            return;
+        }
+        String clientId = session.getClientId();
+        ReentrantLock lock = lock(clientId);
+        lock.lock();
+        try {
+            if (sessionRegistry.get(clientId) != session) {
+                return;
+            }
+            for (SessionMessage message : messages) {
+                if (!clientId.equals(message.getClientId())) {
+                    log.warn("requeue clientId mismatch: session={}, message={}, skip",
+                            clientId, message.getClientId());
+                    continue;
+                }
+                messageRegistry.saveSessionMessage(message);
+            }
+        } finally {
+            lock.unlock();
+        }
     }
 
     @Override
