@@ -356,8 +356,55 @@ public abstract class AbstractReceiveContext<T extends Configuration> implements
      */
     @Override
     public void shutdown() {
-        if (sessionManager != null) {
-            sessionManager.shutdown();
+        runQuietly("session manager shutdown", () -> {
+            if (sessionManager != null) {
+                sessionManager.shutdown();
+            }
+        });
+        runQuietly("cluster shutdown", () -> {
+            if (clusterRegistry != null) {
+                clusterRegistry.shutdown().subscribe(v -> {
+                }, e -> log.warn("cluster shutdown failed", e));
+            }
+        });
+        runQuietly("time ack manager stop", () -> {
+            if (timeAckManager != null) {
+                timeAckManager.stop();
+            }
+        });
+        runQuietly("traffic handler release", () -> {
+            if (trafficHandlerLoader != null) {
+                trafficHandlerLoader.release();
+            }
+        });
+        runQuietly("auth executor shutdown", () -> {
+            if (authExecutor != null) {
+                authExecutor.shutdown();
+            }
+        });
+        runQuietly("acl executor shutdown", () -> {
+            if (aclExecutor != null) {
+                aclExecutor.shutdown();
+            }
+        });
+        runQuietly("loop resources dispose", () -> {
+            if (loopResources != null) {
+                loopResources.dispose();
+            }
+        });
+    }
+
+    /**
+     * 执行资源释放动作，异常仅记录日志，避免中断后续释放
+     *
+     * @param name   动作名称（用于日志）
+     * @param action 释放动作
+     */
+    private void runQuietly(String name, Runnable action) {
+        try {
+            action.run();
+        } catch (Exception e) {
+            log.warn("{} failed", name, e);
         }
     }
 

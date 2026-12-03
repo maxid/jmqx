@@ -45,6 +45,26 @@ class OffloadExecutorMetricsTest {
         assertTrue(metrics.dropped.get() >= 1, "queue-full drop should be recorded");
     }
 
+    /**
+     * shutdown 后提交任务应走拒绝路径并返回 fallback，而不是抛异常。
+     *
+     * @throws Exception 测试异常
+     */
+    @Test
+    void shutdownRejectsNewTasksWithFallback() throws Exception {
+        OffloadExecutor executor = new OffloadExecutor(
+                "test", "ns", 100, 1, 10, 1, 10, "test_queue_full", new RecordingMetrics());
+        CompletableFuture<String> accepted = executor.supply(
+                () -> "accepted", "fallback", "accepted");
+        assertEquals("accepted", accepted.get(1, TimeUnit.SECONDS));
+
+        executor.shutdown();
+
+        CompletableFuture<String> rejected = executor.supply(
+                () -> "rejected", "fallback", "rejected");
+        assertEquals("fallback", rejected.get(1, TimeUnit.SECONDS));
+    }
+
     private static void sleep(long millis) {
         try {
             Thread.sleep(millis);

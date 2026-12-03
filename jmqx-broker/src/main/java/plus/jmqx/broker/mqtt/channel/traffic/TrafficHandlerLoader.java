@@ -17,4 +17,10 @@ public interface TrafficHandlerLoader {
      */
     AbstractTrafficShapingHandler get();
 
+    /**
+     * 释放流控处理器
+     */
+    default void release() {
+    }
+
 }

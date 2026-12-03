@@ -59,6 +59,13 @@ public class AuthExecutor {
     }
 
     /**
+     * 释放鉴权线程池
+     */
+    public void shutdown() {
+        offloadExecutor.shutdown();
+    }
+
+    /**
      * 当前鉴权实现是否需要 Offload
      *
      * @return 是否需要卸载

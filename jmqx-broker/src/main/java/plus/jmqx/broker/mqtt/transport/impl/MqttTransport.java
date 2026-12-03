@@ -28,7 +28,8 @@ public class MqttTransport implements Transport<MqttConfiguration> {
 
     private final Receiver          receiver;
     private final MqttConfiguration configuration;
-    private       DisposableServer  disposableServer;
+    private final Thread            shutdownHook;
+    private volatile DisposableServer disposableServer;
 
     /**
      * 构造 MQTT 传输实现
@@ -39,7 +40,9 @@ public class MqttTransport implements Transport<MqttConfiguration> {
     public MqttTransport(Receiver receiver, MqttConfiguration configuration) {
         this.receiver = receiver;
         this.configuration = configuration;
-        Runtime.getRuntime().addShutdownHook(new Thread(() -> Optional.ofNullable(disposableServer).ifPresent(DisposableServer::dispose)));
+        this.shutdownHook = new Thread(() ->
+                Optional.ofNullable(disposableServer).ifPresent(DisposableServer::dispose));
+        Runtime.getRuntime().addShutdownHook(shutdownHook);
     }
 
     /**
@@ -127,6 +130,14 @@ public class MqttTransport implements Transport<MqttConfiguration> {
      */
     @Override
     public void dispose() {
+        try {
+            Runtime.getRuntime().removeShutdownHook(shutdownHook);
+        } catch (IllegalStateException | IllegalArgumentException ignored) {
+            // JVM 正在关闭（hook 已由 JVM 接管）或 hook 已移除，重复 dispose 时安全忽略
+        } catch (SecurityException e) {
+            // 受限运行环境可能禁止操作 shutdown hook，继续释放 server
+            log.warn("remove shutdown hook failed", e);
+        }
         if (disposableServer != null) {
             this.disposableServer.dispose();
         }

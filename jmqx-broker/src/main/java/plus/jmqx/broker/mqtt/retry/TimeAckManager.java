@@ -24,7 +24,7 @@ public class TimeAckManager extends HashedWheelTimer implements AckManager {
      * @param wheel 轮盘大小
      */
     public TimeAckManager(long tick, TimeUnit unit, int wheel) {
-        super(tick, unit, wheel);
+        super(new io.netty.util.concurrent.DefaultThreadFactory("jmqx-ack", true), tick, unit, wheel);
     }
 
     /**

@@ -117,11 +117,27 @@ public class OffloadExecutor {
                     .whenComplete((result, error) -> recordMetrics());
         } catch (RejectedExecutionException e) {
             rejectedTotal.incrementAndGet();
-            log.warn("[{}] {} queue full (size={}), rejecting [{}]",
-                    namespace, name, ((ThreadPoolExecutor) executor).getQueue().size(), traceKey);
-            metricsManager.recordDroppedMessage(queueFullMetric);
+            ThreadPoolExecutor pool = (ThreadPoolExecutor) executor;
+            if (pool.isShutdown()) {
+                log.debug("[{}] {} executor shut down, rejecting [{}]", namespace, name, traceKey);
+            } else {
+                log.warn("[{}] {} queue full (size={}), rejecting [{}]",
+                        namespace, name, pool.getQueue().size(), traceKey);
+                metricsManager.recordDroppedMessage(queueFullMetric);
+            }
             recordMetrics();
             return CompletableFuture.completedFuture(fallback);
+        }
+    }
+
+    /**
+     * 停止接收新任务并释放线程池
+     * <p>
+     * 该方法异步执行，不会等待队列中的任务完成。
+     */
+    public void shutdown() {
+        if (executor instanceof ThreadPoolExecutor pool) {
+            pool.shutdown();
         }
     }
 

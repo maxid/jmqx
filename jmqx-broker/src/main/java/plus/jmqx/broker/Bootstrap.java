@@ -14,6 +14,7 @@ import plus.jmqx.broker.mqtt.transport.Transport;
 import plus.jmqx.broker.mqtt.transport.impl.MqttTransport;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
+import reactor.core.scheduler.Scheduler;
 import reactor.core.scheduler.Schedulers;
 
 import java.util.ArrayList;
@@ -162,7 +163,13 @@ public class Bootstrap {
      * 传输先于会话调度关闭，关闭过程为 best-effort。
      */
     public void shutdown() {
-        transports.forEach(Transport::dispose);
+        for (Transport<?> transport : transports) {
+            try {
+                transport.dispose();
+            } catch (Exception e) {
+                log.warn("transport dispose failed: {}", transport, e);
+            }
+        }
         ContextHolder holder = this.holder;
         if (holder == null) {
             return;
@@ -170,6 +177,16 @@ public class Bootstrap {
         ReceiveContext<?> context = holder.getContext();
         if (context != null) {
             context.shutdown();
+        }
+        disposeScheduler(holder.getDispatchScheduler());
+        disposeScheduler(holder.getClusterScheduler());
+        disposeScheduler(holder.getPublishScheduler());
+        disposeScheduler(holder.getControlScheduler());
+    }
+
+    private static void disposeScheduler(Scheduler scheduler) {
+        if (scheduler != null) {
+            scheduler.dispose();
         }
     }
 

@@ -111,7 +111,10 @@ public interface ClusterRegistry {
     }
 
     /**
-     * 停止
+     * 停止集群
+     * <p>
+     * 实现必须同步完成关闭，或在返回的 Mono 完成前自行保证资源生命周期；
+     * 调用方可能在订阅后立即释放 cluster scheduler。
      *
      * @return 处理结果
      */

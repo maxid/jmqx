@@ -1,6 +1,8 @@
 package plus.jmqx.broker.mqtt.channel.traffic.impl;
 
 import io.netty.handler.traffic.AbstractTrafficShapingHandler;
+import io.netty.handler.traffic.GlobalChannelTrafficShapingHandler;
+import io.netty.handler.traffic.GlobalTrafficShapingHandler;
 import lombok.AllArgsConstructor;
 import plus.jmqx.broker.mqtt.channel.traffic.TrafficHandlerLoader;
 
@@ -23,6 +25,18 @@ public class CacheTrafficHandlerLoader implements TrafficHandlerLoader {
     @Override
     public AbstractTrafficShapingHandler get() {
         return this.trafficShapingHandler;
+    }
+
+    /**
+     * 释放缓存的流控处理器
+     */
+    @Override
+    public void release() {
+        if (trafficShapingHandler instanceof GlobalTrafficShapingHandler global) {
+            global.release();
+        } else if (trafficShapingHandler instanceof GlobalChannelTrafficShapingHandler globalChannel) {
+            globalChannel.release();
+        }
     }
 
 }

@@ -61,6 +61,13 @@ public class AclExecutor {
     }
 
     /**
+     * 释放 ACL 线程池
+     */
+    public void shutdown() {
+        offloadExecutor.shutdown();
+    }
+
+    /**
      * 当前 ACL 实现是否需要 Offload（自定义阻塞实现为 true）
      *
      * @return 是否需要卸载
