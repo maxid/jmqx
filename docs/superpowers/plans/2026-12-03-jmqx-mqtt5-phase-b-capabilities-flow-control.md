@@ -2850,7 +2850,9 @@ import plus.jmqx.broker.mqtt.util.MqttPropertiesUtils;
             return null;
         }
         if (resolved.message() != publish) {
-            MessageUtils.safeRelease(publish);
+            // retainedDuplicate 与原消息共享 refCnt；safeRelease 会按 refCnt 全部释放，
+            // 这里只释放原始报文持有的那一份
+            publish.payload().release();
             return resolved.message();
         }
         return message;

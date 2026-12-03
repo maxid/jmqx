@@ -12,6 +12,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import plus.jmqx.broker.mqtt.session.ServerCapabilities;
 import plus.jmqx.broker.mqtt.util.MessageUtils;
+import plus.jmqx.broker.mqtt.util.MqttPropertiesUtils;
 
 import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.TOPIC_ALIAS;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -86,6 +87,50 @@ class TopicAliasTest {
             assertEquals((byte) 0x82, connection.resolveInboundPublish(emptyWithoutAlias).errorCode());
         } finally {
             MessageUtils.safeRelease(emptyWithoutAlias);
+        }
+    }
+
+    @Test
+    void zeroAliasIsInvalid() {
+        MqttPublishMessage zero = publish("alias/zero", alias(0));
+        try {
+            assertEquals((byte) 0x94, connection.resolveInboundPublish(zero).errorCode());
+        } finally {
+            MessageUtils.safeRelease(zero);
+        }
+    }
+
+    @Test
+    void rewritePreservesNonAliasPropertiesAndPayload() {
+        MqttProperties properties = alias(1);
+        properties.add(new MqttProperties.UserProperty("k", "v"));
+        MqttPublishMessage original = publish("alias/keep", properties);
+        MqttConnection.InboundPublish result = connection.resolveInboundPublish(original);
+        try {
+            assertTrue(result.ok());
+            MqttProperties rewritten = result.message().variableHeader().properties();
+            assertNull(rewritten.getProperty(TOPIC_ALIAS.value()));
+            assertEquals("v", MqttPropertiesUtils.getUserProperties(rewritten).get("k"));
+            assertEquals(1, result.message().payload().readableBytes());
+            assertEquals((byte) 1, result.message().payload().getByte(0));
+        } finally {
+            MessageUtils.safeRelease(result.message());
+            MessageUtils.safeRelease(original);
+        }
+    }
+
+    @Test
+    void rewrittenPayloadRemainsReadableAfterReleasingOriginalReference() {
+        MqttPublishMessage original = publish("alias/five", alias(1));
+        MqttConnection.InboundPublish result = connection.resolveInboundPublish(original);
+        try {
+            assertEquals(2, original.payload().refCnt());
+            original.payload().release();
+            assertEquals(1, result.message().payload().refCnt());
+            assertEquals(1, result.message().payload().readableBytes());
+            assertEquals((byte) 1, result.message().payload().getByte(0));
+        } finally {
+            MessageUtils.safeRelease(result.message());
         }
     }
 

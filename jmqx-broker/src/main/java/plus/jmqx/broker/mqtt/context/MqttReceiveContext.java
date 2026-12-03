@@ -3,6 +3,7 @@ package plus.jmqx.broker.mqtt.context;
 import io.netty.handler.codec.mqtt.MqttMessage;
 import io.netty.handler.codec.mqtt.MqttMessageType;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
+import io.netty.handler.codec.mqtt.MqttReasonCodes;
 import io.netty.handler.codec.mqtt.MqttVersion;
 import lombok.Getter;
 import lombok.Setter;
@@ -166,8 +167,13 @@ public class MqttReceiveContext extends AbstractReceiveContext<MqttConfiguration
         }
         MqttConnection.InboundPublish resolved = connection.resolveInboundPublish(publish);
         if (!resolved.ok()) {
+            boolean aliasInvalid = resolved.errorCode()
+                    == MqttReasonCodes.Disconnect.TOPIC_ALIAS_INVALID.byteValue();
+            log.debug("Inbound Topic Alias rejected: clientId={}, topic={}, packetId={}, reasonCode={}",
+                    session.getClientId(), publish.variableHeader().topicName(),
+                    publish.variableHeader().packetId(), resolved.errorCode() & 0xFF);
             MetricsManagerHolder.get().recordDroppedMessage(
-                    (resolved.errorCode() & 0xFF) == 0x94 ? "topic_alias_invalid" : "protocol_error");
+                    aliasInvalid ? "topic_alias_invalid" : "protocol_error");
             MessageUtils.safeRelease(publish);
             connection.closeWithDisconnect(resolved.errorCode());
             return null;

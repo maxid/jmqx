@@ -7,6 +7,7 @@ import io.netty.handler.codec.mqtt.MqttMessageType;
 import io.netty.handler.codec.mqtt.MqttProperties;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import io.netty.handler.codec.mqtt.MqttPublishVariableHeader;
+import io.netty.handler.codec.mqtt.MqttReasonCodes;
 import io.netty.handler.codec.mqtt.MqttVersion;
 import lombok.AccessLevel;
 import lombok.Getter;
@@ -240,6 +241,15 @@ public class MqttConnection {
 
     /**
      * 解析入站 Topic Alias 并移除该属性
+     * <p>
+     * 所有权约定：
+     * <ul>
+     *     <li>发生重写时，返回消息与原消息共享同一 payload 引用计数（{@code retainedDuplicate}），
+     *     调用方必须只释放原消息持有的那一份引用（{@code payload().release()}），
+     *     不得对原消息使用 {@link MessageUtils#safeRelease(MqttMessage)}，否则会把共享
+     *     引用一次性释放导致生效消息失效。</li>
+     *     <li>无别名（原样返回）或解析失败时，调用方仍按原约定持有并释放原消息。</li>
+     * </ul>
      *
      * @param message 原始 PUBLISH
      * @return 解析结果；失败时 message 为原消息
@@ -256,15 +266,16 @@ public class MqttConnection {
                 MqttProperties.MqttPropertyType.TOPIC_ALIAS);
         if (alias == null) {
             return topicEmpty
-                    ? new InboundPublish(message, (byte) 0x82) : new InboundPublish(message, (byte) 0);
+                    ? new InboundPublish(message, MqttReasonCodes.Disconnect.PROTOCOL_ERROR.byteValue())
+                    : new InboundPublish(message, (byte) 0);
         }
         if (alias < 1 || alias > inboundTopicAliasLimit) {
-            return new InboundPublish(message, (byte) 0x94);
+            return new InboundPublish(message, MqttReasonCodes.Disconnect.TOPIC_ALIAS_INVALID.byteValue());
         }
         if (topicEmpty) {
             topic = inboundTopicAliases.get(alias);
             if (topic == null) {
-                return new InboundPublish(message, (byte) 0x82);
+                return new InboundPublish(message, MqttReasonCodes.Disconnect.PROTOCOL_ERROR.byteValue());
             }
         } else {
             inboundTopicAliases.put(alias, topic);
