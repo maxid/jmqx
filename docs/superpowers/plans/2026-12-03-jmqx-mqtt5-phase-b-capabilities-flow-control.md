@@ -2844,7 +2844,7 @@ import plus.jmqx.broker.mqtt.util.MqttPropertiesUtils;
         MqttConnection.InboundPublish resolved = connection.resolveInboundPublish(publish);
         if (!resolved.ok()) {
             MetricsManagerHolder.get().recordDroppedMessage(
-                    resolved.errorCode() == 0x94 ? "topic_alias_invalid" : "protocol_error");
+                    (resolved.errorCode() & 0xFF) == 0x94 ? "topic_alias_invalid" : "protocol_error");
             MessageUtils.safeRelease(publish);
             connection.closeWithDisconnect(resolved.errorCode());
             return null;
