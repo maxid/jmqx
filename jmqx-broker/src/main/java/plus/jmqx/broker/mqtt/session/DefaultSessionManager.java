@@ -367,7 +367,7 @@ public class DefaultSessionManager implements SessionManager {
         }
 
         notifyClosed(session);
-        decrementConnectionsSafely();
+        decrementConnectionsSafely(session);
     }
 
     private void scheduleExpiry(MqttSession session, long deadline) {
@@ -516,7 +516,7 @@ public class DefaultSessionManager implements SessionManager {
             old.close();
         }
         notifyClosed(session);
-        decrementConnectionsSafely();
+        decrementConnectionsSafely(session);
     }
 
     private void destroyInternal(MqttSession session, DestroyReason reason) {
@@ -572,7 +572,7 @@ public class DefaultSessionManager implements SessionManager {
 
         if (wasOnline) {
             notifyClosed(session);
-            decrementConnectionsSafely();
+            decrementConnectionsSafely(session);
         }
         log.info("mqtt session destroyed clientId={} reason={}", clientId, reason);
     }
@@ -612,7 +612,11 @@ public class DefaultSessionManager implements SessionManager {
         }
     }
 
-    private void decrementConnectionsSafely() {
+    private void decrementConnectionsSafely(MqttSession session) {
+        if (session == null || !session.isConnectionCounted()) {
+            return;
+        }
+        session.setConnectionCounted(false);
         try {
             MetricsManagerHolder.get().decrementConnections();
         } catch (Exception e) {

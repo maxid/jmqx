@@ -266,6 +266,55 @@ class DefaultSessionManagerTest {
     }
 
     @Test
+    void detachClearsConnectionCountedFlag() {
+        DefaultSessionManager manager = manager(config());
+        try {
+            MqttConnection connection = MqttConnection.init(null, null);
+            MqttSession session = manager.connect(connection, request("c-counted", false, 30)).session();
+            session.setConnectionCounted(true);
+
+            manager.detach(connection);
+
+            assertFalse(session.isConnectionCounted());
+        } finally {
+            manager.shutdown();
+        }
+    }
+
+    @Test
+    void takeoverClearsConnectionCountedFlag() {
+        DefaultSessionManager manager = manager(config());
+        try {
+            MqttConnection first = MqttConnection.init(null, null);
+            MqttSession session = manager.connect(first, request("c-counted-takeover", false, 30)).session();
+            session.setConnectionCounted(true);
+
+            MqttConnection second = MqttConnection.init(null, null);
+            manager.connect(second, request("c-counted-takeover", false, 30));
+
+            assertFalse(session.isConnectionCounted());
+        } finally {
+            manager.shutdown();
+        }
+    }
+
+    @Test
+    void destroyClearsConnectionCountedFlag() {
+        DefaultSessionManager manager = manager(config());
+        try {
+            MqttConnection connection = MqttConnection.init(null, null);
+            MqttSession session = manager.connect(connection, request("c-counted-destroy", false, 30)).session();
+            session.setConnectionCounted(true);
+
+            manager.destroy(session, SessionManager.DestroyReason.CLUSTER_CLOSE);
+
+            assertFalse(session.isConnectionCounted());
+        } finally {
+            manager.shutdown();
+        }
+    }
+
+    @Test
     void uniqueModeRejectsOnlineDuplicate() {
         MqttConfiguration config = config();
         config.setConnectMode(ConnectMode.UNIQUE);

@@ -79,6 +79,15 @@ public class MqttSession {
      */
     private volatile int            connectionId;
 
+    /**
+     * 当前绑定连接是否已计入连接数指标（成功递增后置位，递减后清零）
+     * <p>
+     * 语义为“尚欠一次 metric 递减”。{@code detach}、{@code takeover}、{@code destroy} 三处递减
+     * 都在 {@link #clearConnectionState()} 之后读取该字段，因此禁止在本方法、
+     * {@code destroyInternal} 或其它解绑逻辑中清零，否则会漏掉一次递减。
+     */
+    private volatile boolean        connectionCounted;
+
     @JsonIgnore
     private volatile Set<SubscribeTopic> topics;
 

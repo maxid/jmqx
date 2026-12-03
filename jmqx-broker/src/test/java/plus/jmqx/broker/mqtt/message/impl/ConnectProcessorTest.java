@@ -8,6 +8,7 @@ import plus.jmqx.broker.mqtt.channel.MqttConnection;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
 import plus.jmqx.broker.mqtt.channel.SessionStatus;
 import plus.jmqx.broker.mqtt.message.SessionMessage;
+import plus.jmqx.broker.mqtt.message.dispatch.ConnectionLostMessage;
 import plus.jmqx.broker.mqtt.registry.impl.DefaultMessageRegistry;
 import plus.jmqx.broker.mqtt.registry.impl.DefaultSessionRegistry;
 import plus.jmqx.broker.mqtt.registry.impl.DefaultTopicRegistry;
@@ -84,6 +85,16 @@ class ConnectProcessorTest {
         } finally {
             manager.shutdown();
         }
+    }
+
+    @Test
+    void connectionLostMessageUsesCapturedMetadata() {
+        ConnectionLostMessage message = ConnectProcessor.connectionLostMessage(
+                "captured-client", "captured-user", SessionStatus.AUTH_FAILED);
+
+        assertEquals("captured-client", message.getClientId());
+        assertEquals("captured-user", message.getUsername());
+        assertEquals(SessionStatus.AUTH_FAILED, message.getStatus());
     }
 
     @Test

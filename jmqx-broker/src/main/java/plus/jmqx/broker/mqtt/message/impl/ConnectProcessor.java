@@ -78,12 +78,15 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
         MqttReceiveContext context = (MqttReceiveContext) view.get(ReceiveContext.class);
         MqttConnectVariableHeader header = message.variableHeader();
         MqttConnectPayload payload = message.payload();
+        // 拒绝事件元数据在入口固定，异步续作不再读取可能已被接管改写的共享会话
+        String eventClientId = session.getClientId();
+        String eventUsername = payload.userName() != null ? payload.userName() : session.getUsername();
         byte mqttVersion = (byte) header.version();
         // 来源连接贯穿全部续作：拒绝/关闭只作用于本次报文所在连接，绝不读共享会话的当前绑定
         MqttConnection source = sourceConnection(wrapper.getConnection(), session);
 
         if (!supportedVersion(mqttVersion)) {
-            dispatchConnectionLost(session, context, SessionStatus.INIT);
+            dispatchConnectionLost(eventClientId, eventUsername, context, SessionStatus.INIT);
             rejected(source, session, mqttVersion,
                     MqttConnectReturnCode.CONNECTION_REFUSED_UNACCEPTABLE_PROTOCOL_VERSION);
             return;
@@ -94,7 +97,7 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
                 header.isCleanSession(), context.getConfiguration().getAssignedClientIdPrefix(),
                 context.getSessionRegistry());
         if (idResult.rejectCode() != null) {
-            dispatchConnectionLost(session, context, SessionStatus.INIT);
+            dispatchConnectionLost(eventClientId, eventUsername, context, SessionStatus.INIT);
             rejected(source, session, mqttVersion, idResult.rejectCode());
             return;
         }
@@ -111,7 +114,7 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
                     && notKickSeconds > 0
                     && System.currentTimeMillis() - existing.getConnectTime() <= notKickSeconds * 1000L;
             if (mode == ConnectMode.UNIQUE || withinProtection) {
-                dispatchConnectionLost(session, context, SessionStatus.INIT);
+                dispatchConnectionLost(eventClientId, eventUsername, context, SessionStatus.INIT);
                 rejected(source, session, mqttVersion,
                         MqttConnectReturnCode.CONNECTION_REFUSED_IDENTIFIER_REJECTED);
                 return;
@@ -141,26 +144,26 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
         if (!context.getAuthExecutor().requiresOffload()) {
             if (!context.getAuthExecutor().authInline(clientId, username, password)) {
                 markAuthFailed(session);
-                dispatchConnectionLost(session, context, SessionStatus.AUTH_FAILED);
+                dispatchConnectionLost(eventClientId, eventUsername, context, SessionStatus.AUTH_FAILED);
                 rejected(source, session, mqttVersion,
                         MqttConnectReturnCode.CONNECTION_REFUSED_BAD_USER_NAME_OR_PASSWORD);
                 return;
             }
             afterAuthenticated(message, session, source, context, header, payload, clientId, assignedClientId,
-                    username, mqttVersion);
+                    username, eventClientId, eventUsername, mqttVersion);
             return;
         }
         context.getAuthExecutor().execute(clientId, username, password)
                 .thenAccept(passed -> scheduleOnControl(() -> {
                     if (!passed) {
                         markAuthFailed(session);
-                        dispatchConnectionLost(session, context, SessionStatus.AUTH_FAILED);
+                        dispatchConnectionLost(eventClientId, eventUsername, context, SessionStatus.AUTH_FAILED);
                         rejected(source, session, mqttVersion,
                                 MqttConnectReturnCode.CONNECTION_REFUSED_BAD_USER_NAME_OR_PASSWORD);
                         return;
                     }
                     afterAuthenticated(message, session, source, context, header, payload, clientId,
-                            assignedClientId, username, mqttVersion);
+                            assignedClientId, username, eventClientId, eventUsername, mqttVersion);
                 }));
     }
 
@@ -195,10 +198,11 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
     private void afterAuthenticated(MqttConnectMessage message, MqttSession placeholder, MqttConnection source,
                                     MqttReceiveContext context, MqttConnectVariableHeader header,
                                     MqttConnectPayload payload, String clientId, String assignedClientId,
-                                    String username, byte mqttVersion) {
+                                    String username, String eventClientId, String eventUsername,
+                                    byte mqttVersion) {
         try {
             doAfterAuthenticated(message, placeholder, source, context, header, payload, clientId,
-                    assignedClientId, username, mqttVersion);
+                    assignedClientId, username, eventClientId, eventUsername, mqttVersion);
         } catch (RuntimeException e) {
             log.warn("CONNECT post-auth failed for [{}]: {}", clientId, e.toString());
             log.debug("CONNECT post-auth failure detail for [{}]", clientId, e);
@@ -209,7 +213,8 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
     private void doAfterAuthenticated(MqttConnectMessage message, MqttSession placeholder, MqttConnection source,
                                       MqttReceiveContext context, MqttConnectVariableHeader header,
                                       MqttConnectPayload payload, String clientId, String assignedClientId,
-                                      String username, byte mqttVersion) {
+                                      String username, String eventClientId, String eventUsername,
+                                      byte mqttVersion) {
         placeholder.disposableClose();
 
         // 连接准入：新 clientId 才占用连接容量；恢复已有会话（含离线）不重复占位
@@ -247,13 +252,16 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
             result = context.getSessionManager().connect(source, request);
         } catch (SessionManager.ConnectRejectedException e) {
             MetricsManagerHolder.get().recordDroppedMessage("connect_rejected");
-            dispatchConnectionLost(placeholder, context, SessionStatus.INIT);
+            dispatchConnectionLost(eventClientId, eventUsername, context, SessionStatus.INIT);
             rejected(source, placeholder, mqttVersion, rejectionCode(mqttVersion, e.reasonCode()));
             return;
         }
         MqttSession session = result.session();
         // connect 成功即计一次连接；若随后发现 TCP 已关闭，detach 会配对递减（净额 0）
-        incrementConnectionsSafely();
+        boolean counted = tryIncrementConnections();
+        if (counted) {
+            session.setConnectionCounted(true);
+        }
         if (source.getConnection() != null && !source.active()) {
             // 鉴权/并发 CONNECT 期间 TCP 已关闭：回滚绑定，避免留下 ONLINE 幽灵会话
             context.getSessionManager().detach(source);
@@ -441,11 +449,22 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
         }
     }
 
-    private void incrementConnectionsSafely() {
+    /**
+     * 尝试递增连接数指标
+     * <p>
+     * 已知残余：increment 与 {@link MqttSession#setConnectionCounted(boolean)} 不在 clientId 锁内，
+     * 与同 clientId 的 takeover/destroy 之间存在极窄窗口，可能导致连接数指标永久 +1。
+     * 仅影响 metric，不影响连接准入；后续可将 increment 与置位收口到会话锁内。
+     *
+     * @return true 表示递增成功，调用方应将会话标记为已计数
+     */
+    private boolean tryIncrementConnections() {
         try {
             MetricsManagerHolder.get().incrementConnections();
+            return true;
         } catch (Exception e) {
             log.warn("increment connections metric failed", e);
+            return false;
         }
     }
 
@@ -464,14 +483,20 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
         }
     }
 
-    private void dispatchConnectionLost(MqttSession session, MqttReceiveContext context, SessionStatus status) {
-        context.dispatch(d -> d.onConnectionLost(ConnectionLostMessage.builder()
-                        .clientId(session.getClientId())
-                        .username(session.getUsername())
-                        .status(status)
-                        .build())
+    private void dispatchConnectionLost(String clientId, String username,
+                                        MqttReceiveContext context, SessionStatus status) {
+        ConnectionLostMessage message = connectionLostMessage(clientId, username, status);
+        context.dispatch(d -> d.onConnectionLost(message)
                 .subscribeOn(contextHolder().getDispatchScheduler())
                 .subscribe());
+    }
+
+    static ConnectionLostMessage connectionLostMessage(String clientId, String username, SessionStatus status) {
+        return ConnectionLostMessage.builder()
+                .clientId(clientId)
+                .username(username)
+                .status(status)
+                .build();
     }
 
     static ConnectMessage toConnectMessage(MqttSession session, MqttConnectVariableHeader header) {
