@@ -262,34 +262,42 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
      */
     private void send(Set<SubscribeTopic> subscribeTopics, MqttPublishMessage message, MessageRegistry messageRegistry) {
         subscribeTopics.stream()
-                .filter(t1 -> filterOfflineSession(t1.getSession(), messageRegistry, message))
+                .filter(t1 -> filterOfflineSession(t1, messageRegistry, message))
                 .forEach(t2 -> {
                     int packetId = t2.getSession().generateMessageId();
                     if (packetId < 0) {
                         log.warn("skip publish to [{}]: no available packet ID", t2.getSession().getClientId());
                         return;
                     }
+                    MqttQoS deliveryQos = MqttQoS.valueOf(Math.min(
+                            message.fixedHeader().qosLevel().value(), t2.getQoS().value()));
                     MqttPublishMessage pmsg = MessageUtils.wrapPublishMessage(
-                            message, t2.getQoS(), packetId, t2.getSession().getProtocolVersion());
-                    t2.getSession().write(pmsg, t2.getQoS().value() > 0);
+                            message, deliveryQos, packetId, t2.getSession().getProtocolVersion());
+                    t2.getSession().write(pmsg, deliveryQos.value() > 0);
                 });
     }
 
     /**
-     * 离线会话缓存消息并跳过发送
+     * 离线会话按实际下发 QoS 缓存消息并跳过发送
      *
-     * @param session         会话
+     * @param topic           订阅
      * @param messageRegistry 消息注册中心
      * @param message         发布消息
      * @return 是否可发送
      */
-    private boolean filterOfflineSession(MqttSession session, MessageRegistry messageRegistry, MqttPublishMessage message) {
+    private boolean filterOfflineSession(SubscribeTopic topic, MessageRegistry messageRegistry,
+                                         MqttPublishMessage message) {
+        MqttSession session = topic.getSession();
         if (session.getStatus() == SessionStatus.ONLINE) {
             return true;
-        } else {
-            messageRegistry.saveSessionMessage(SessionMessage.of(session.getClientId(), message));
-            return false;
         }
+        MqttQoS deliveryQos = MqttQoS.valueOf(Math.min(
+                message.fixedHeader().qosLevel().value(), topic.getQoS().value()));
+        MqttPublishMessage delivery = MessageUtils.wrapPublishMessage(
+                message, deliveryQos, 0, session.getProtocolVersion());
+        messageRegistry.saveSessionMessage(SessionMessage.of(session.getClientId(), delivery));
+        MessageUtils.safeRelease(delivery);
+        return false;
     }
 
 }

@@ -2,6 +2,7 @@ package plus.jmqx.broker.mqtt.message.impl;
 
 import cn.hutool.core.collection.CollUtil;
 import io.netty.handler.codec.mqtt.MqttMessageType;
+import io.netty.handler.codec.mqtt.MqttQoS;
 import io.netty.handler.codec.mqtt.MqttSubscribeMessage;
 import io.netty.handler.codec.mqtt.MqttTopicSubscription;
 import io.netty.handler.codec.mqtt.MqttVersion;
@@ -20,6 +21,7 @@ import plus.jmqx.broker.mqtt.message.NamespceMessageProcessor;
 import plus.jmqx.broker.mqtt.message.SubscribeTopicMessage;
 import plus.jmqx.broker.mqtt.registry.MessageRegistry;
 import plus.jmqx.broker.mqtt.registry.TopicRegistry;
+import plus.jmqx.broker.mqtt.session.ServerCapabilities;
 import plus.jmqx.broker.mqtt.topic.SubscribeTopic;
 import plus.jmqx.broker.concurrent.SchedulerTasks;
 import reactor.util.context.ContextView;
@@ -96,9 +98,13 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
         int messageId = message.variableHeader().messageId();
         int existingTopicCount = session.getTopics().size();
 
+        MqttConfiguration mqttConfiguration = context.getConfiguration() instanceof MqttConfiguration cfg
+                ? cfg : new MqttConfiguration();
+        int maximumQos = ServerCapabilities.from(mqttConfiguration).maximumQos();
+
         context.getAclExecutor().supply(
                 () -> evaluateSubscriptions(aclManager, session, subscriptions, subscriptionLimit,
-                        existingTopicCount, denyReasonCode),
+                        existingTopicCount, denyReasonCode, maximumQos),
                 emptyResult(subscriptions.size(), denyReasonCode),
                 session.getClientId()
         ).whenComplete((result, ex) -> {
@@ -121,7 +127,8 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
                                                      List<MqttTopicSubscription> subscriptions,
                                                      int subscriptionLimit,
                                                      int existingTopicCount,
-                                                     int denyReasonCode) {
+                                                     int denyReasonCode,
+                                                     int maximumQos) {
         Set<SubscribeTopic> topics = new LinkedHashSet<>();
         List<Integer> reasonCodes = new ArrayList<>(subscriptions.size());
         int addedCount = 0;
@@ -131,11 +138,12 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
                 reasonCodes.add(denyReasonCode);
                 continue;
             }
-            SubscribeTopic topic = new SubscribeTopic(subscription.topicFilter(), subscription.qualityOfService(), session);
+            int granted = grantedQos(subscription.qualityOfService().value(), maximumQos);
+            SubscribeTopic topic = new SubscribeTopic(subscription.topicFilter(), MqttQoS.valueOf(granted), session);
             if (aclManager.check(session, topic.getTopicFilter(), AclAction.SUBSCRIBE)) {
                 topics.add(topic);
                 addedCount++;
-                reasonCodes.add(subscription.qualityOfService().value());
+                reasonCodes.add(granted);
             } else {
                 reasonCodes.add(denyReasonCode);
             }
@@ -155,9 +163,9 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
             topicRegistry.registrySubscribesTopic(topics);
             clusterSubscribe(context, topics);
             for (int i = 0; i < subscriptions.size(); i++) {
-                if (i < result.reasonCodes().size()
-                        && result.reasonCodes().get(i) == subscriptions.get(i).qualityOfService().value()) {
-                    loadRetainMessage(messageRegistry, session, subscriptions.get(i));
+                if (i < result.reasonCodes().size() && result.reasonCodes().get(i) <= 2) {
+                    loadRetainMessage(messageRegistry, session, subscriptions.get(i),
+                            MqttQoS.valueOf(result.reasonCodes().get(i)));
                 }
             }
         }
@@ -196,15 +204,29 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
      * @param messageRegistry 消息注册中心
      * @param session         会话
      * @param subscription    订阅信息
+     * @param grantedQos      授予 QoS
      */
-    private void loadRetainMessage(MessageRegistry messageRegistry, MqttSession session, MqttTopicSubscription subscription) {
-        int topicQos = subscription.qualityOfService().value();
+    private void loadRetainMessage(MessageRegistry messageRegistry, MqttSession session,
+                                   MqttTopicSubscription subscription, MqttQoS grantedQos) {
         String topic = subscription.topicFilter();
-        messageRegistry.getRetainMessage(topic).forEach(msg ->
-                session.write(msg.toPublishMessage(session, topicQos), Math.min(topicQos, msg.getQos()) > 0));
+        messageRegistry.getRetainMessage(topic).forEach(msg -> {
+            int deliveryQos = Math.min(grantedQos.value(), msg.getQos());
+            session.write(msg.toPublishMessage(session, deliveryQos), deliveryQos > 0);
+        });
     }
 
     private record SubscribeAclResult(Set<SubscribeTopic> topics, List<Integer> reasonCodes) {
+    }
+
+    /**
+     * 计算 SUBACK 授予 QoS
+     *
+     * @param requested  请求 QoS
+     * @param maximumQos 服务端上限
+     * @return 授予 QoS
+     */
+    static int grantedQos(int requested, int maximumQos) {
+        return Math.min(requested, maximumQos);
     }
 
 }
