@@ -331,6 +331,10 @@ public class DefaultSessionManager implements SessionManager {
         session.setStatus(SessionStatus.OFFLINE);
         session.setGeneration(session.getGeneration() + 1);
         session.clearConnectionState();
+        List<SessionMessage> pending = session.drainPendingForDetach();
+        if (session.isSessionPersistent()) {
+            requeue(session, pending);
+        }
 
         long now = System.currentTimeMillis();
         long expirySeconds = session.getSessionExpiryInterval();
@@ -507,6 +511,7 @@ public class DefaultSessionManager implements SessionManager {
         session.setStatus(SessionStatus.OFFLINE);
         // Phase A：跨连接不恢复 QoS2 飞行态与重试表，接管时统一清理
         session.clearConnectionState();
+        session.clearOutboundInflight();
         session.setWill(null);
         session.setWillAt(0);
         if (session.getProtocolVersion() == MqttVersion.MQTT_5.protocolLevel()) {
@@ -568,6 +573,7 @@ public class DefaultSessionManager implements SessionManager {
         session.setWill(null);
         session.setWillAt(0);
         session.setStatus(SessionStatus.DESTROYED);
+        session.clearOutbound();
         session.clearConnectionState();
 
         if (wasOnline) {

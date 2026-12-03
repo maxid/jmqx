@@ -598,6 +598,51 @@ class DefaultSessionManagerTest {
     }
 
     @Test
+    void detachMovesPendingMessagesToOfflineQueue() {
+        DefaultMessageRegistry messages = new DefaultMessageRegistry();
+        DefaultSessionManager manager = new DefaultSessionManager(config(), new DefaultSessionRegistry(),
+                new DefaultTopicRegistry(), messages, null, session -> {
+        });
+        try {
+            MqttConnection connection = MqttConnection.init(null, null);
+            MqttSession session = manager.connect(connection, request("queue-detach", false, 30)).session();
+            session.configureOutbound(1, 10);
+            MqttPublishMessage message = plus.jmqx.broker.mqtt.message.MqttMessageBuilder.publishMessage(
+                    false, MqttQoS.AT_LEAST_ONCE, 1, "q/t",
+                    io.netty.buffer.Unpooled.wrappedBuffer(new byte[]{1}));
+            session.sendPublish(message);
+
+            manager.detach(connection);
+
+            assertEquals(1, messages.getSessionMessage("queue-detach").size());
+            assertEquals(0, session.pendingCount());
+        } finally {
+            manager.shutdown();
+        }
+    }
+
+    @Test
+    void takeoverKeepsPendingMessages() {
+        DefaultSessionManager manager = manager(config());
+        try {
+            MqttConnection first = MqttConnection.init(null, null);
+            MqttSession session = manager.connect(first, request("queue-takeover", false, 30)).session();
+            session.configureOutbound(1, 10);
+            session.sendPublish(plus.jmqx.broker.mqtt.message.MqttMessageBuilder.publishMessage(
+                    false, MqttQoS.AT_LEAST_ONCE, 1, "q/t",
+                    io.netty.buffer.Unpooled.wrappedBuffer(new byte[]{1})));
+
+            MqttConnection second = MqttConnection.init(null, null);
+            manager.connect(second, request("queue-takeover", false, 30));
+
+            assertEquals(1, session.pendingCount());
+            assertEquals(0, session.inflightCount());
+        } finally {
+            manager.shutdown();
+        }
+    }
+
+    @Test
     void capExpiryProtocolAware() {
         MqttConfiguration config = config();
         config.setMaxSessionExpiryInterval(10L);
