@@ -3332,13 +3332,16 @@ Expected: 编译失败，提示 `OutboundAlias` 不存在，或包大小测试�
 
     private static void releaseOriginalIfRewritten(MqttPublishMessage original, MqttPublishMessage outbound) {
         if (outbound != original) {
-            MessageUtils.safeRelease(original);
+            // retainedDuplicate 与原消息共享 refCnt；MessageUtils.safeRelease 会按 refCnt 一次性全部释放，
+            // 这里只释放原始报文持有的那一份，保留 outbound 的引用
+            original.payload().release();
         }
     }
 
     private static void releaseCandidate(MqttPublishMessage original, MqttPublishMessage outbound) {
         if (outbound != original) {
-            MessageUtils.safeRelease(outbound);
+            // 只释放改写副本持有的那一份引用，原消息仍保持可发送/可入队
+            outbound.payload().release();
         }
     }
 ```
