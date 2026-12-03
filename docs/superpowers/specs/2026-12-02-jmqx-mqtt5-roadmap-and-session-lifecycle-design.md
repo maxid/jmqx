@@ -1,13 +1,16 @@
 # jmqx MQTT v5 特性路线图与首期会话生命周期设计
 
 - **日期**: 2026-12-02
-- **状态**: 已定稿（待实现）
+- **状态**: 已定稿；Phase A 已实现并通过验收（2026-12-03）；B–F 待启动
+- **实现**: `jmqx-broker`，提交范围 `0a37c90..26455f6`（dev，未推送）；验收证据见 §11
 - **范围**: `jmqx-broker`（首期）；`jmqx-client` 仅在后续阶段跟进
 - **关联**: OASIS MQTT v5.0 §3.1 / §3.14、`jmqx-broker/README.md` MQTT v5 特性表、ADR-0002 线程模型
 
 ## 1. 背景与现状
 
 ### 1.1 现状
+
+> 本节描述 Phase A 实现前的基线；当前实现状态见 §2 与 §11。
 
 `jmqx-broker` 已能通过 Netty `MqttDecoder` / `MqttEncoder` 收发 MQTT 5 报文，但业务层仍以 v3 语义为主：
 
@@ -53,7 +56,7 @@
 
 | 阶段 | 覆盖的 README 缺口 | 核心交付 | 依赖 |
 |------|-------------------|----------|------|
-| **A 会话生命周期**（首期） | Clean Start ⚠️、Session Expiry ❌、CONNACK `sessionPresent` ❌、Will Delay/Properties ❌、Assigned Client ID ❌ | 会话/连接分离、分桶过期调度、Will 延迟、v3 `sessionPresent` 修正 | — |
+| **A 会话生命周期**（首期）✅ | Clean Start ⚠️、Session Expiry ❌、CONNACK `sessionPresent` ❌、Will Delay/Properties ❌、Assigned Client ID ❌ | 会话/连接分离、分桶过期调度、Will 延迟、v3 `sessionPresent` 修正 | — |
 | **B 能力协商与流控** | CONNACK 其它 Properties ❌、Topic Alias ❌、Receive Maximum ❌、Maximum Packet Size、Maximum QoS、Server Keep Alive | CONNACK 能力集、双向 Receive Maximum、入站/出站 Topic Alias、报文大小与 QoS 上限 | A |
 | **C 订阅选项** | 订阅选项 ❌、Subscription Identifier ❌、Wildcard Available | No Local / RAP / Retain Handling、订阅标识符、重叠订阅合并语义 | A、B |
 | **D 诊断与属性持久化** | UNSUBACK/PUB* Reason Code ❌、Reason String ❌、User Property ⚠️、Request/Response ❌ | 全量 PUBLISH 属性持久化、Message Expiry、控制包 Reason String/User Property、UNSUBACK 原因码 | A、B |
@@ -61,6 +64,8 @@
 | **F 增强认证** | Enhanced Authentication ❌ | AUTH 包与多轮认证；需重构 `AuthManager` SPI | 不在计划内 |
 
 阶段边界：
+
+> 阶段状态：A 已实现并通过验收（2026-12-03）；B–F 待启动。非阻塞遗留见实现计划 Task 13 清单。
 
 - A 是 B/C/E 的会话状态地基；B 的协商参数挂在会话状态上
 - D 依赖 A 的离线队列生命周期（过期时清理队列）与 B 的报文大小约束
@@ -597,16 +602,16 @@ default void recordAssignedClientId() {}
 
 ## 11. 验收标准
 
-- [ ] `Clean Start` 语义正确：v5 cleanStart=1 丢弃旧订阅/离线消息；cleanStart=0 恢复
-- [ ] `sessionPresent` 在 v5/v3.1.1 恢复场景为 true，clean/新会话为 false，拒绝连接为 false
-- [ ] Session Expiry：过期内恢复、过期后销毁、离线队列清理、定时器取消
-- [ ] Will Delay：延迟内重连取消、到期发布、正常断开不发布、0x04 发布
-- [ ] Assigned Client Identifier：空 clientId 规则与 CONNACK 属性正确
-- [ ] 旧连接 `onDispose` 不误关新连接；同 clientId 并发 CONNECT 无状态错乱
-- [ ] 过期会话在 Session/Topic/Message/Cluster 四处无残留
-- [ ] 现有单元/网络/客户端集成测试通过
-- [ ] 现有 PUBLISH 热路径吞吐不回退（QoS1 8 客户端 ~116k msg/s 基线）
-- [ ] README v5 对照表与配置表更新；changelog 记录行为变化
+- [x] `Clean Start` 语义正确：v5 cleanStart=1 丢弃旧订阅/离线消息；cleanStart=0 恢复
+- [x] `sessionPresent` 在 v5/v3.1.1 恢复场景为 true，clean/新会话为 false，拒绝连接为 false
+- [x] Session Expiry：过期内恢复、过期后销毁、离线队列清理、定时器取消（含 sweep 未执行时重连的锁内结算）
+- [x] Will Delay：延迟内重连取消、到期发布、正常断开不发布、0x04 发布
+- [x] Assigned Client Identifier：空 clientId 规则与 CONNACK 属性正确
+- [x] 旧连接 `onDispose` 不误关新连接；同 clientId 并发 CONNECT 无状态错乱
+- [x] 过期会话在 Session/Topic/Message 三处无残留（网络用例覆盖）；Cluster 路由清理由 `unregisterSession` 逻辑覆盖，暂无跨节点 IT
+- [x] 现有单元/网络/客户端集成测试通过（broker 112/0、网络 25/0、client IT 35/0、Bootstrap IT 4/0）
+- [ ] 现有 PUBLISH 热路径吞吐不回退（QoS1 8 客户端 ~116k msg/s 基线）；本阶段未复测，需基准环境验证
+- [x] README v5 对照表与配置表更新；changelog 记录行为变化
 
 ## 12. 风险与缓解
 

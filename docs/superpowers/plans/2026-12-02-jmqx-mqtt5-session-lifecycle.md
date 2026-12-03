@@ -1,6 +1,7 @@
 # jmqx MQTT v5 首期会话生命周期 Implementation Plan
 
 > **状态（2026-12-03）**：Phase A 已实现并通过全量回归与最终审查（broker 112/0、网络 25/0、client IT 35/0、Bootstrap IT 4/0；jmqx-cluster 无集成 IT）。
+> 实现提交范围 `0a37c90..26455f6`（dev，未推送）；全部 14 个 Task 步骤已勾选完成。
 > 非阻塞遗留见 Task 13 开头清单。
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
@@ -64,7 +65,7 @@
 - Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/metrics/MetricsManager.java`
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/MqttSessionConfigTest.java`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```java
 package plus.jmqx.broker.mqtt;
@@ -94,12 +95,12 @@ class MqttSessionConfigTest {
 }
 ```
 
-- [ ] **Step 2: 运行测试，确认失败**
+- [x] **Step 2: 运行测试，确认失败**
 
 Run: `mvn -pl jmqx-broker -Dtest=MqttSessionConfigTest test`
 Expected: 编译失败，提示 `getSessionExpirySweepIntervalMillis` / `DESTROYED` 不存在。
 
-- [ ] **Step 3: 实现配置与状态**
+- [x] **Step 3: 实现配置与状态**
 
 在 `MqttConfiguration` 的“海量设备支撑配置”区块末尾追加：
 
@@ -173,12 +174,12 @@ Expected: 编译失败，提示 `getSessionExpirySweepIntervalMillis` / `DESTROY
     }
 ```
 
-- [ ] **Step 4: 运行测试，确认通过**
+- [x] **Step 4: 运行测试，确认通过**
 
 Run: `mvn -pl jmqx-broker -Dtest=MqttSessionConfigTest test`
 Expected: `BUILD SUCCESS`，2 个测试通过。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/MqttConfiguration.java \
@@ -197,7 +198,7 @@ git commit -m "feat(v5): 增加会话生命周期配置、DESTROYED 状态与指
 - Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/channel/MqttSession.java`
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/util/MqttPropertiesUtilsTest.java`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```java
 package plus.jmqx.broker.mqtt.util;
@@ -250,12 +251,12 @@ class MqttPropertiesUtilsTest {
 }
 ```
 
-- [ ] **Step 2: 运行测试，确认失败**
+- [x] **Step 2: 运行测试，确认失败**
 
 Run: `mvn -pl jmqx-broker -Dtest=MqttPropertiesUtilsTest test`
 Expected: 编译失败，`MqttPropertiesUtils` 不存在。
 
-- [ ] **Step 3: 实现 MqttPropertiesUtils**
+- [x] **Step 3: 实现 MqttPropertiesUtils**
 
 ```java
 package plus.jmqx.broker.mqtt.util;
@@ -395,7 +396,7 @@ public final class MqttPropertiesUtils {
 }
 ```
 
-- [ ] **Step 4: 扩展 `MqttSession.Will`**
+- [x] **Step 4: 扩展 `MqttSession.Will`**
 
 把 `MqttSession` 内现有的 `Will` 替换为：
 
@@ -471,12 +472,12 @@ public final class MqttPropertiesUtils {
 import java.util.Map;
 ```
 
-- [ ] **Step 5: 运行测试，确认通过**
+- [x] **Step 5: 运行测试，确认通过**
 
 Run: `mvn -pl jmqx-broker -Dtest=MqttPropertiesUtilsTest test`
 Expected: `BUILD SUCCESS`。
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/util/MqttPropertiesUtils.java \
@@ -493,7 +494,7 @@ git commit -m "feat(v5): 增加 MQTT 5 属性读取工具与 Will Properties 模
 - Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/MqttMessageBuilder.java`
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/MqttMessageBuilderTest.java`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```java
 package plus.jmqx.broker.mqtt;
@@ -555,12 +556,12 @@ class MqttMessageBuilderTest {
 
 > 说明：拒绝连接必须由调用方传 `sessionPresent=false`；该约束由 `ConnectProcessor.rejected` 保证。
 
-- [ ] **Step 2: 运行测试，确认失败**
+- [x] **Step 2: 运行测试，确认失败**
 
 Run: `mvn -pl jmqx-broker -Dtest=MqttMessageBuilderTest test`
 Expected: 编译失败，`connectAckMessage(..., boolean, MqttProperties)` 不存在。
 
-- [ ] **Step 3: 实现重载**
+- [x] **Step 3: 实现重载**
 
 把 `MqttMessageBuilder.connectAckMessage(MqttConnectReturnCode, byte)` 替换为：
 
@@ -631,12 +632,12 @@ Expected: 编译失败，`connectAckMessage(..., boolean, MqttProperties)` 不�
     }
 ```
 
-- [ ] **Step 4: 运行测试，确认通过**
+- [x] **Step 4: 运行测试，确认通过**
 
 Run: `mvn -pl jmqx-broker -Dtest=MqttMessageBuilderTest,MqttProtocolCompatibilityTest test`
 Expected: 全部通过。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/MqttMessageBuilder.java \
@@ -652,7 +653,7 @@ git commit -m "feat(v5): CONNACK 支持 sessionPresent 与 Assigned Client Ident
 - Create: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/session/ExpiryQueue.java`
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/session/ExpiryQueueTest.java`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```java
 package plus.jmqx.broker.mqtt.session;
@@ -712,12 +713,12 @@ class ExpiryQueueTest {
 }
 ```
 
-- [ ] **Step 2: 运行测试，确认失败**
+- [x] **Step 2: 运行测试，确认失败**
 
 Run: `mvn -pl jmqx-broker -Dtest=ExpiryQueueTest test`
 Expected: 编译失败，`ExpiryQueue` 不存在。
 
-- [ ] **Step 3: 实现 ExpiryQueue**
+- [x] **Step 3: 实现 ExpiryQueue**
 
 ```java
 package plus.jmqx.broker.mqtt.session;
@@ -924,12 +925,12 @@ public final class ExpiryQueue implements Disposable {
 }
 ```
 
-- [ ] **Step 4: 运行测试，确认通过**
+- [x] **Step 4: 运行测试，确认通过**
 
 Run: `mvn -pl jmqx-broker -Dtest=ExpiryQueueTest test`
 Expected: `BUILD SUCCESS`，3 个测试通过。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/session/ExpiryQueue.java \
@@ -946,7 +947,7 @@ git commit -m "feat(v5): 增加会话过期与 Will Delay 分桶调度队列"
 - Rewrite: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/channel/MqttSession.java`
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/channel/MqttConnectionStateTest.java`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```java
 package plus.jmqx.broker.mqtt.channel;
@@ -987,12 +988,12 @@ class MqttConnectionStateTest {
 }
 ```
 
-- [ ] **Step 2: 运行测试，确认失败**
+- [x] **Step 2: 运行测试，确认失败**
 
 Run: `mvn -pl jmqx-broker -Dtest=MqttConnectionStateTest test`
 Expected: 编译失败，`MqttConnection` / `MqttSession.placeholder` 不存在。
 
-- [ ] **Step 3: 新增 MqttConnection**
+- [x] **Step 3: 新增 MqttConnection**
 
 ```java
 package plus.jmqx.broker.mqtt.channel;
@@ -1257,7 +1258,7 @@ public class MqttConnection {
 }
 ```
 
-- [ ] **Step 4: 重写 MqttSession**
+- [x] **Step 4: 重写 MqttSession**
 
 用下面的内容整体替换 `MqttSession.java`（保留原有包名与 import；如编译提示缺少 import，按提示补齐）：
 
@@ -1698,12 +1699,12 @@ public class MqttSession {
 
 > 注意：`generateId` 使用 `connection.channel()`；若 `connection` 为 null（纯状态单测），不要调用该方法。真实连接路径一定有值。
 
-- [ ] **Step 5: 运行测试，确认通过**
+- [x] **Step 5: 运行测试，确认通过**
 
 Run: `mvn -pl jmqx-broker -Dtest=MqttConnectionStateTest test`
 Expected: `BUILD SUCCESS`。
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/channel/MqttConnection.java \
@@ -1724,7 +1725,7 @@ git commit -m "refactor(v5): 拆分 MqttConnection 与持久 MqttSession"
 - Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/impl/CommonProcessor.java`
 - Test: add to `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/MqttProtocolCompatibilityTest.java`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 在 `MqttProtocolCompatibilityTest` 追加：
 
@@ -1766,12 +1767,12 @@ git commit -m "refactor(v5): 拆分 MqttConnection 与持久 MqttSession"
 
 > 说明：Netty 的 `MqttEncoder` 本身会按 channel 协议版本丢弃 v3 的 Properties，因此本任务不是修线上报文损坏，而是让业务层显式按目标版本构造消息：避免 v5 元数据在内部流转/离线队列/未来自定义编码器中被错误传播，也让「v3 目标无 Properties」成为可测试的契约。
 
-- [ ] **Step 2: 运行测试，确认失败**
+- [x] **Step 2: 运行测试，确认失败**
 
 Run: `mvn -pl jmqx-broker -Dtest=MqttProtocolCompatibilityTest test`
 Expected: 编译失败，3 参数 `wrapPublishMessage` 不存在。
 
-- [ ] **Step 3: 增加按版本包装**
+- [x] **Step 3: 增加按版本包装**
 
 在 `MessageUtils` 增加：
 
@@ -1806,7 +1807,7 @@ import io.netty.handler.codec.mqtt.MqttProperties;
 import io.netty.handler.codec.mqtt.MqttVersion;
 ```
 
-- [ ] **Step 4: 更新 fan-out 调用点**
+- [x] **Step 4: 更新 fan-out 调用点**
 
 `PublishProcessor.send(Set<SubscribeTopic>, ...)` 内：
 
@@ -1875,12 +1876,12 @@ t2.getSession().write(MessageUtils.wrapPublishMessage(
 import io.netty.handler.codec.mqtt.MqttVersion;
 ```
 
-- [ ] **Step 5: 运行测试，确认通过**
+- [x] **Step 5: 运行测试，确认通过**
 
 Run: `mvn -pl jmqx-broker -Dtest=MqttProtocolCompatibilityTest test`
 Expected: `BUILD SUCCESS`。
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/util/MessageUtils.java \
@@ -1904,7 +1905,7 @@ git commit -m "refactor(v5): 按目标协议版本构造 PUBLISH，避免依赖�
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/session/ClientIdResolverTest.java`
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/session/DefaultSessionManagerTest.java`
 
-- [ ] **Step 1: 写 ClientIdResolver 失败测试**
+- [x] **Step 1: 写 ClientIdResolver 失败测试**
 
 ```java
 package plus.jmqx.broker.mqtt.session;
@@ -1962,12 +1963,12 @@ class ClientIdResolverTest {
 }
 ```
 
-- [ ] **Step 2: 运行测试，确认失败**
+- [x] **Step 2: 运行测试，确认失败**
 
 Run: `mvn -pl jmqx-broker -Dtest=ClientIdResolverTest test`
 Expected: 编译失败，`ClientIdResolver` 不存在。
 
-- [ ] **Step 3: 实现 ClientIdResolver**
+- [x] **Step 3: 实现 ClientIdResolver**
 
 ```java
 package plus.jmqx.broker.mqtt.session;
@@ -2043,7 +2044,7 @@ public final class ClientIdResolver {
 }
 ```
 
-- [ ] **Step 4: 写 SessionManager 失败测试**
+- [x] **Step 4: 写 SessionManager 失败测试**
 
 ```java
 package plus.jmqx.broker.mqtt.session;
@@ -2140,12 +2141,12 @@ class DefaultSessionManagerTest {
 }
 ```
 
-- [ ] **Step 5: 运行测试，确认失败**
+- [x] **Step 5: 运行测试，确认失败**
 
 Run: `mvn -pl jmqx-broker -Dtest=DefaultSessionManagerTest test`
 Expected: 编译失败，`DefaultSessionManager` 不存在。
 
-- [ ] **Step 6: 实现 SessionManager / DefaultSessionManager / SessionEventSink**
+- [x] **Step 6: 实现 SessionManager / DefaultSessionManager / SessionEventSink**
 
 `SessionManager.java`:
 
@@ -2775,12 +2776,12 @@ public class DefaultSessionManager implements SessionManager {
 
 > 实现提示：`destroyInternal` 对 `CLEAN_START` 的在线旧会话会先走 `takeover` 发 `DISCONNECT 0x8E`，事件与连接数指标只在 `takeover` 内计一次；`destroyInternal` 用 `wasOnline=false` 避免重复。
 
-- [ ] **Step 7: 运行测试，确认通过**
+- [x] **Step 7: 运行测试，确认通过**
 
 Run: `mvn -pl jmqx-broker -Dtest=ClientIdResolverTest,DefaultSessionManagerTest test`
 Expected: `BUILD SUCCESS`。
 
-- [ ] **Step 8: 提交**
+- [x] **Step 8: 提交**
 
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/session/ \
@@ -2802,7 +2803,7 @@ git commit -m "feat(v5): 增加 SessionManager、ClientIdResolver 与会话生�
 - Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/transport/receiver/impl/MqttWssReceiver.java`
 - Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/cluster/ClusterReceiver.java`
 
-- [ ] **Step 1: 接入 ReceiveContext**
+- [x] **Step 1: 接入 ReceiveContext**
 
 在 `ReceiveContext` 末尾追加：
 
@@ -2829,7 +2830,7 @@ git commit -m "feat(v5): 增加 SessionManager、ClientIdResolver 与会话生�
 import plus.jmqx.broker.mqtt.session.SessionManager;
 ```
 
-- [ ] **Step 2: AbstractReceiveContext 创建 SessionManager**
+- [x] **Step 2: AbstractReceiveContext 创建 SessionManager**
 
 在字段区追加：
 
@@ -2902,7 +2903,7 @@ import plus.jmqx.broker.mqtt.session.DefaultSessionManager;
 import plus.jmqx.broker.mqtt.session.SessionManager;
 ```
 
-- [ ] **Step 3: MqttReceiveContext 按当前会话分发**
+- [x] **Step 3: MqttReceiveContext 按当前会话分发**
 
 把 `apply(MqttSession)` 替换为：
 
@@ -2990,7 +2991,7 @@ import plus.jmqx.broker.mqtt.channel.SessionStatus;
     }
 ```
 
-- [ ] **Step 4: 四个 receiver 改用 MqttConnection.init**
+- [x] **Step 4: 四个 receiver 改用 MqttConnection.init**
 
 在每个 receiver 的 `doOnConnection` 中：
 
@@ -3001,7 +3002,7 @@ context.apply(plus.jmqx.broker.mqtt.channel.MqttConnection.init(
 
 （如已有 import，可直接 `MqttConnection.init(...)`。）
 
-- [ ] **Step 5: ClusterReceiver 关闭会话改走 SessionManager**
+- [x] **Step 5: ClusterReceiver 关闭会话改走 SessionManager**
 
 把 `ClusterReceiver` 中：
 
@@ -3032,12 +3033,12 @@ import plus.jmqx.broker.mqtt.session.SessionManager;
 
 > 原因：`MqttSession.close()` 只清连接状态，不再负责注册中心/指标/事件；集群取代必须走 `SessionManager.destroy`。
 
-- [ ] **Step 6: 编译验证**
+- [x] **Step 6: 编译验证**
 
 Run: `mvn -pl jmqx-broker -DskipTests compile`
 Expected: `BUILD SUCCESS`。
 
-- [ ] **Step 7: 提交**
+- [x] **Step 7: 提交**
 
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/context/ \
@@ -3054,7 +3055,7 @@ git commit -m "feat(v5): 上下文与传输层接入 MqttConnection/SessionManag
 - Create: `jmqx-broker/src/test/java/plus/jmqx/broker/support/RawMqttClient.java`
 - Create: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/Mqtt5SessionLifecycleTest.java`
 
-- [ ] **Step 1: 创建 RawMqttClient**
+- [x] **Step 1: 创建 RawMqttClient**
 
 ```java
 package plus.jmqx.broker.support;
@@ -3303,7 +3304,7 @@ public final class RawMqttClient implements AutoCloseable {
 }
 ```
 
-- [ ] **Step 2: 创建网络测试（预期失败）**
+- [x] **Step 2: 创建网络测试（预期失败）**
 
 ```java
 package plus.jmqx.broker.mqtt;
@@ -3720,12 +3721,12 @@ class Mqtt5SessionLifecycleTest {
 }
 ```
 
-- [ ] **Step 3: 运行网络测试，确认失败**
+- [x] **Step 3: 运行网络测试，确认失败**
 
 Run: `mvn -pl jmqx-broker -Dtest=Mqtt5SessionLifecycleTest -Djmqx.network.tests=true test`
 Expected: 多数用例失败（会话生命周期尚未接入 ConnectProcessor）。保留失败输出作为后续任务的验收基线。
 
-- [ ] **Step 4: 提交测试脚手架**
+- [x] **Step 4: 提交测试脚手架**
 
 ```bash
 git add jmqx-broker/src/test/java/plus/jmqx/broker/support/RawMqttClient.java \
@@ -3784,7 +3785,7 @@ git commit -m "test(v5): 增加 raw Netty 会话生命周期网络测试"
 - Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/session/SessionManager.java`（ConnectRejectedException + 锁内复核契约）
 - Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/session/DefaultSessionManager.java`（锁内 ConnectMode 复核）
 
-- [ ] **Step 1: 重写 ConnectProcessor**
+- [x] **Step 1: 重写 ConnectProcessor**
 
 用下面内容整体替换 `ConnectProcessor.java`：
 
@@ -4123,12 +4124,12 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
 }
 ```
 
-- [ ] **Step 2: 编译并运行网络测试**
+- [x] **Step 2: 编译并运行网络测试**
 
 Run: `mvn -pl jmqx-broker -Dtest=Mqtt5SessionLifecycleTest -Djmqx.network.tests=true test`
 Expected: 大部分用例通过；若失败，按失败用例修正 `ConnectProcessor`/`SessionManager`，不要放宽断言。
 
-- [ ] **Step 3: 提交**
+- [x] **Step 3: 提交**
 
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/impl/ConnectProcessor.java \
@@ -4149,7 +4150,7 @@ git commit -m "feat(v5): CONNECT 接入会话生命周期、Clean Start 与 Assi
 **Files:**
 - Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/impl/CommonProcessor.java`
 
-- [ ] **Step 1: 替换 DISCONNECT 分支**
+- [x] **Step 1: 替换 DISCONNECT 分支**
 
 把 `case DISCONNECT:` 到 `break;` 替换为：
 
@@ -4192,12 +4193,12 @@ import io.netty.handler.codec.mqtt.MqttReasonCodeAndPropertiesVariableHeader;
 import plus.jmqx.broker.mqtt.util.MqttPropertiesUtils;
 ```
 
-- [ ] **Step 2: 运行网络测试**
+- [x] **Step 2: 运行网络测试**
 
 Run: `mvn -pl jmqx-broker -Dtest=Mqtt5SessionLifecycleTest -Djmqx.network.tests=true test`
 Expected: `normalDisconnectDoesNotPublishWill` / `disconnectWithWillReasonPublishesWill` 通过。
 
-- [ ] **Step 3: 提交**
+- [x] **Step 3: 提交**
 
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/impl/CommonProcessor.java
@@ -4212,7 +4213,7 @@ git commit -m "feat(v5): DISCONNECT 解析原因码与 Session Expiry，按正�
 - Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/Bootstrap.java`
 - Modify: `jmqx-example/jmqx-spring-boot/src/main/java/plus/jmqx/example/broker/config/MqttBrokerConfigurationFactory.java`
 
-- [ ] **Step 1: Bootstrap.shutdown 关闭上下文**
+- [x] **Step 1: Bootstrap.shutdown 关闭上下文**
 
 把 `shutdown()` 替换为：
 
@@ -4237,7 +4238,7 @@ import plus.jmqx.broker.mqtt.context.NamespaceContextHolder;
 import plus.jmqx.broker.mqtt.context.ReceiveContext;
 ```
 
-- [ ] **Step 2: 示例配置工厂增加映射**
+- [x] **Step 2: 示例配置工厂增加映射**
 
 在 `MqttBrokerConfigurationFactory` 字段区追加：
 
@@ -4268,12 +4269,12 @@ import plus.jmqx.broker.mqtt.context.ReceiveContext;
         config.setAssignedClientIdPrefix(assignedClientIdPrefix);
 ```
 
-- [ ] **Step 3: 编译验证**
+- [x] **Step 3: 编译验证**
 
 Run: `mvn -pl jmqx-broker,jmqx-example/jmqx-spring-boot -DskipTests compile`
 Expected: `BUILD SUCCESS`。
 
-- [ ] **Step 4: 提交**
+- [x] **Step 4: 提交**
 
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/Bootstrap.java \
@@ -4315,27 +4316,27 @@ git commit -m "feat(v5): Bootstrap 关闭会话调度器并补充示例配置映
 **Files:**
 - Modify as needed: `ConnectProcessor` / `SessionManager` / `MqttSession` / `MqttConnection`
 
-- [ ] **Step 1: 运行 broker 全量单元测试**
+- [x] **Step 1: 运行 broker 全量单元测试**
 
 Run: `mvn -pl jmqx-broker test`
 Expected: `BUILD SUCCESS`。若失败，先修代码，不改测试断言。
 
-- [ ] **Step 2: 运行网络协议测试**
+- [x] **Step 2: 运行网络协议测试**
 
 Run: `mvn -pl jmqx-broker -Dtest=MqttNetworkProtocolTest,Mqtt5SessionLifecycleTest -Djmqx.network.tests=true test`
 Expected: 全部通过。
 
-- [ ] **Step 3: 运行客户端集成测试**
+- [x] **Step 3: 运行客户端集成测试**
 
 Run: `mvn -pl jmqx-client -Dtest='Mqtt3ClientIT,Mqtt5ClientIT,Mqtt3TransportIT,Mqtt5TransportIT' test`
 Expected: 全部通过。
 
-- [ ] **Step 4: 运行集群集成测试（可选，环境允许时）**
+- [x] **Step 4: 运行集群集成测试（可选，环境允许时）**
 
 Run: `mvn -pl jmqx-cluster -Djmqx.integration.tests=true test`
 Expected: 全部通过。若本机无法绑定多端口/回环网络，记录后跳过。
 
-- [ ] **Step 5: 提交修正（如有）**
+- [x] **Step 5: 提交修正（如有）**
 
 ```bash
 git add jmqx-broker/src jmqx-client/src jmqx-example
@@ -4352,7 +4353,7 @@ git commit -m "fix(v5): 修正会话生命周期网络测试暴露的问题"
 - Modify: `jmqx-broker/README.md`
 - Modify: `README.md`
 
-- [ ] **Step 1: 更新 broker README v5 表**
+- [x] **Step 1: 更新 broker README v5 表**
 
 把表格中以下行状态改为 ✅，并更新说明：
 
@@ -4368,7 +4369,7 @@ git commit -m "fix(v5): 修正会话生命周期网络测试暴露的问题"
 > 会话状态仅存内存；QoS1/QoS2 飞行态跨重连不恢复（断连即清理）；集群节点间不共享会话。
 ```
 
-- [ ] **Step 2: 更新 broker README 配置表**
+- [x] **Step 2: 更新 broker README 配置表**
 
 在“连接行为与容量”表追加：
 
@@ -4380,7 +4381,7 @@ git commit -m "fix(v5): 修正会话生命周期网络测试暴露的问题"
 | `assignedClientIdPrefix` | 服务端分配 clientId 前缀 | `jmqx-` |
 ```
 
-- [ ] **Step 3: 更新根 README changelog**
+- [x] **Step 3: 更新根 README changelog**
 
 在“改进点”列表末尾追加：
 
@@ -4388,7 +4389,7 @@ git commit -m "fix(v5): 修正会话生命周期网络测试暴露的问题"
 30. 增强：MQTT 5 会话生命周期首期——Clean Start 语义修正、Session Expiry、CONNACK sessionPresent、Will Delay/Properties、Assigned Client Identifier；会话与网络连接解耦（2026-12-2）（1.4.23-SNAPSHOT）
 ```
 
-- [ ] **Step 4: 提交**
+- [x] **Step 4: 提交**
 
 ```bash
 git add jmqx-broker/README.md README.md
