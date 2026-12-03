@@ -71,6 +71,18 @@ public final class RawMqttClient implements AutoCloseable {
         return ack;
     }
 
+    public MqttConnAckMessage connect(MqttVersion version, String clientId, boolean cleanStart,
+                                      long sessionExpirySeconds, WillSpec will,
+                                      MqttProperties clientProperties) {
+        open();
+        sendConnect(version, clientId, null, cleanStart, sessionExpirySeconds, will, clientProperties);
+        MqttConnAckMessage ack = awaitConnAck(Duration.ofSeconds(5));
+        if (ack == null) {
+            throw new IllegalStateException("CONNACK timeout");
+        }
+        return ack;
+    }
+
     /**
      * 建立 TCP 连接并挂载 MQTT 编解码管线，不发送 CONNECT
      */
@@ -92,7 +104,17 @@ public final class RawMqttClient implements AutoCloseable {
      */
     public void sendConnect(MqttVersion version, String clientId, String username, boolean cleanStart,
                             long sessionExpirySeconds, WillSpec will) {
+        sendConnect(version, clientId, username, cleanStart, sessionExpirySeconds, will, null);
+    }
+
+    public void sendConnect(MqttVersion version, String clientId, String username, boolean cleanStart,
+                            long sessionExpirySeconds, WillSpec will, MqttProperties clientProperties) {
         MqttProperties properties = new MqttProperties();
+        if (clientProperties != null) {
+            for (MqttProperties.MqttProperty<?> property : clientProperties.listAll()) {
+                properties.add(property);
+            }
+        }
         if (sessionExpirySeconds > 0) {
             properties.add(new MqttProperties.IntegerProperty(
                     MqttProperties.MqttPropertyType.SESSION_EXPIRY_INTERVAL.value(),
@@ -146,6 +168,10 @@ public final class RawMqttClient implements AutoCloseable {
     }
 
     public void subscribe(String topic, MqttQoS qos) {
+        subscribeAndAwait(topic, qos);
+    }
+
+    public MqttSubAckMessage subscribeAndAwait(String topic, MqttQoS qos) {
         int messageId = nextPacketId();
         MqttSubscribeMessage subscribe = MqttMessageBuilders.subscribe()
                 .messageId(messageId)
@@ -167,14 +193,18 @@ public final class RawMqttClient implements AutoCloseable {
                 throw new IllegalStateException("SUBACK failed for " + topic + ": " + granted);
             }
         }
+        return ack;
     }
 
     public int publish(String topic, String payload, MqttQoS qos) {
+        return publish(topic, payload.getBytes(StandardCharsets.UTF_8), qos, MqttProperties.NO_PROPERTIES);
+    }
+
+    public int publish(String topic, byte[] payload, MqttQoS qos, MqttProperties properties) {
         int messageId = qos == MqttQoS.AT_MOST_ONCE ? 0 : nextPacketId();
         MqttFixedHeader fixed = new MqttFixedHeader(MqttMessageType.PUBLISH, false, qos, false, 0);
-        MqttPublishVariableHeader header = new MqttPublishVariableHeader(topic, messageId);
-        writeAndFlush(new MqttPublishMessage(fixed, header,
-                Unpooled.wrappedBuffer(payload.getBytes(StandardCharsets.UTF_8))));
+        MqttPublishVariableHeader header = new MqttPublishVariableHeader(topic, messageId, properties);
+        writeAndFlush(new MqttPublishMessage(fixed, header, Unpooled.wrappedBuffer(payload)));
         return messageId;
     }
 
@@ -217,6 +247,23 @@ public final class RawMqttClient implements AutoCloseable {
                         && topic.equals(((MqttPublishMessage) msg).variableHeader().topicName()),
                 timeout);
         return (MqttPublishMessage) message;
+    }
+
+    public MqttPublishMessage awaitPublishPayload(String payload, Duration timeout) {
+        return (MqttPublishMessage) awaitMessage(
+                msg -> msg instanceof MqttPublishMessage publish
+                        && payload.equals(new String(readBytes(publish), StandardCharsets.UTF_8)),
+                timeout);
+    }
+
+    private static byte[] readBytes(MqttPublishMessage message) {
+        byte[] bytes = new byte[message.payload().readableBytes()];
+        message.payload().getBytes(message.payload().readerIndex(), bytes);
+        return bytes;
+    }
+
+    public void write(MqttMessage message) {
+        writeAndFlush(message);
     }
 
     public void disconnect(byte reasonCode) {
@@ -288,7 +335,7 @@ public final class RawMqttClient implements AutoCloseable {
         }
     }
 
-    private MqttMessage awaitMessage(Predicate<MqttMessage> predicate, Duration timeout) {
+    public MqttMessage awaitMessage(Predicate<MqttMessage> predicate, Duration timeout) {
         long deadline = System.nanoTime() + timeout.toNanos();
         while (System.nanoTime() < deadline) {
             for (Iterator<MqttMessage> it = inbox.iterator(); it.hasNext(); ) {
