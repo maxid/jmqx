@@ -79,4 +79,62 @@ class ServerCapabilitiesTest {
 
         assertNull(properties.getProperty(SERVER_KEEP_ALIVE.value()));
     }
+
+    @Test
+    void maximumQosTwoIsOmittedFromConnack() {
+        ServerCapabilities capabilities = ServerCapabilities.defaults();
+
+        assertEquals(2, capabilities.maximumQos());
+        assertNull(capabilities.toConnackProperties().getProperty(MAXIMUM_QOS.value()));
+    }
+
+    @Test
+    void topicAliasMaximumZeroIsAdvertisedAsZero() {
+        MqttConfiguration config = new MqttConfiguration();
+        config.setTopicAliasMaximum(0);
+
+        MqttProperties properties = ServerCapabilities.from(config).toConnackProperties();
+
+        assertEquals(0, intProperty(properties, TOPIC_ALIAS_MAXIMUM));
+    }
+
+    @Test
+    void upperBoundsAreCapped() {
+        MqttConfiguration config = new MqttConfiguration();
+        config.setReceiveMaximum(65536);
+        config.setTopicAliasMaximum(70000);
+        config.setServerKeepAliveSeconds(70000L);
+
+        ServerCapabilities capabilities = ServerCapabilities.from(config);
+
+        assertEquals(65535, capabilities.receiveMaximum());
+        assertEquals(65535, capabilities.topicAliasMaximum());
+        assertEquals(65535L, capabilities.serverKeepAliveSeconds());
+    }
+
+    @Test
+    void keepAliveZeroIsAdvertised() {
+        MqttConfiguration config = new MqttConfiguration();
+        config.setServerKeepAliveSeconds(0L);
+
+        MqttProperties properties = ServerCapabilities.from(config).toConnackProperties();
+
+        assertEquals(0, intProperty(properties, SERVER_KEEP_ALIVE));
+    }
+
+    @Test
+    void nullConfigurationUsesDefaults() {
+        assertEquals(ServerCapabilities.defaults(), ServerCapabilities.from(null));
+    }
+
+    @Test
+    void nullFieldsUseDefaults() {
+        MqttConfiguration config = new MqttConfiguration();
+        config.setReceiveMaximum(null);
+        config.setMaximumQos(null);
+        config.setTopicAliasMaximum(null);
+        config.setMessageMaxSize(null);
+
+        assertEquals(ServerCapabilities.defaults(), ServerCapabilities.from(config));
+    }
 }

@@ -31,6 +31,10 @@ public class MqttConfiguration implements Configuration {
      * 默认 MQTT-WS 监听端点
      */
     public static final String WEBSOCKET_ENDPOINT = "/mqtt";
+    /**
+     * 默认消息最大字节数（4MB）
+     */
+    public static final int    DEFAULT_MESSAGE_MAX_SIZE = 4194304;
 
     /**
      * Netty Boss 线程数
@@ -91,7 +95,7 @@ public class MqttConfiguration implements Configuration {
     /**
      * 消息最大限制值
      */
-    private Integer             messageMaxSize       = 4194304;
+    private Integer             messageMaxSize        = DEFAULT_MESSAGE_MAX_SIZE;
     /**
      * 服务端入站 Receive Maximum（1..65535；0 归一化为 65535）
      */
