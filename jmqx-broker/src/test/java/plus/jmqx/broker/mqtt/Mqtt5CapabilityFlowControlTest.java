@@ -33,6 +33,7 @@ import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.TOPIC_
 import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.TOPIC_ALIAS_MAXIMUM;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @EnabledIfSystemProperty(named = "jmqx.network.tests", matches = "true")
@@ -302,6 +303,14 @@ class Mqtt5CapabilityFlowControlTest {
                     ReferenceCountUtil.release(received);
                 }
             }
+
+            MqttMessage oversized = subscriber.awaitMessage(
+                    m -> m instanceof MqttPublishMessage p && p.payload().readableBytes() >= 200,
+                    Duration.ofMillis(300));
+            if (oversized != null) {
+                ReferenceCountUtil.release(oversized);
+            }
+            assertNull(oversized, "oversized PUBLISH must be dropped");
         } finally {
             broker.shutdown();
         }
