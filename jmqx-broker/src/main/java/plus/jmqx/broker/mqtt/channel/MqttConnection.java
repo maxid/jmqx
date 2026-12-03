@@ -278,7 +278,19 @@ public class MqttConnection {
      * @return true 首包已提交到连接；false 未提交（原消息已释放，重试可能仍保留）
      */
     public boolean write(MqttMessage mqttMessage, boolean retry) {
-        return write(mqttMessage, retry, false);
+        return write(mqttMessage, retry, false, null);
+    }
+
+    /**
+     * 写入消息，并注册重试耗尽回调
+     *
+     * @param mqttMessage       消息
+     * @param retry             是否注册重试
+     * @param onRetryExhausted  重试耗尽时回调（可空）
+     * @return true 首包已提交到连接；false 未提交
+     */
+    public boolean write(MqttMessage mqttMessage, boolean retry, Runnable onRetryExhausted) {
+        return write(mqttMessage, retry, false, onRetryExhausted);
     }
 
     /**
@@ -292,7 +304,7 @@ public class MqttConnection {
      * @return true 首包已提交到连接；false 未提交（原消息已释放）
      */
     public boolean tryWrite(MqttMessage mqttMessage, boolean retry) {
-        return write(mqttMessage, retry, true);
+        return write(mqttMessage, retry, true, null);
     }
 
     /**
@@ -305,9 +317,11 @@ public class MqttConnection {
      * @param mqttMessage         消息
      * @param retry               是否注册重试
      * @param cancelRetryOnFailure 首包未提交时是否撤销重试
+     * @param onRetryExhausted    重试耗尽时回调（可空）
      * @return true 首包已提交到连接；false 未提交
      */
-    private boolean write(MqttMessage mqttMessage, boolean retry, boolean cancelRetryOnFailure) {
+    private boolean write(MqttMessage mqttMessage, boolean retry,
+                          boolean cancelRetryOnFailure, Runnable onRetryExhausted) {
         MqttSession current = this.session;
         if (current == null || superseded || current.getMqttConnection() != this) {
             MessageUtils.safeRelease(mqttMessage);
@@ -322,7 +336,12 @@ public class MqttConnection {
         }
         MqttMessage reply = getReplyMqttMessage(mqttMessage);
         Ack ack = new RetryAck(current.generateId(reply.fixedHeader().messageType(), getMessageId(reply)),
-                5, 5, () -> submit(reply), timeAckManager, () -> MessageUtils.safeRelease(reply));
+                5, 5, () -> submit(reply), timeAckManager, () -> {
+                    if (onRetryExhausted != null) {
+                        onRetryExhausted.run();
+                    }
+                    MessageUtils.safeRelease(reply);
+                });
         ack.start();
         boolean submitted = submit(mqttMessage);
         if (!submitted) {

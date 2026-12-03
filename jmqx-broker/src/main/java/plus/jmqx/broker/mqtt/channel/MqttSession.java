@@ -12,6 +12,7 @@ import lombok.Getter;
 import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
 import plus.jmqx.broker.metrics.MetricsManagerHolder;
+import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
 import plus.jmqx.broker.mqtt.message.SessionMessage;
 import plus.jmqx.broker.mqtt.retry.TimeAckManager;
 import plus.jmqx.broker.mqtt.session.ConnectRequest;
@@ -695,6 +696,22 @@ public class MqttSession {
             return false;
         }
         return current.write(mqttMessage, retry);
+    }
+
+    /**
+     * 发送 QoS2 PUBREL 并注册重试；重试耗尽时释放出站配额
+     *
+     * @param packetId      报文标识（对应服务端出站 PUBLISH）
+     * @param expectedOwner 预期连接，可空
+     * @return 首包是否提交
+     */
+    public boolean writePublishRel(int packetId, MqttConnection expectedOwner) {
+        MqttConnection current = this.mqttConnection;
+        if (current == null || (expectedOwner != null && current != expectedOwner)) {
+            return false;
+        }
+        return current.write(MqttMessageBuilder.publishRelMessage(packetId), true,
+                () -> onOutboundAck(packetId, expectedOwner != null ? expectedOwner : current));
     }
 
     /**

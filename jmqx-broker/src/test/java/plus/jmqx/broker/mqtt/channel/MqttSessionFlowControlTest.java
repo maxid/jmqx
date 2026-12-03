@@ -168,6 +168,47 @@ class MqttSessionFlowControlTest {
     }
 
     @Test
+    void publishRelExhaustionReleasesOutboundQuota() {
+        class ExhaustingConnection extends MqttConnection {
+
+            private Runnable exhausted;
+
+            private ExhaustingConnection() {
+                super(null, ackManager);
+            }
+
+            @Override
+            public PublishResult sendPublish(MqttPublishMessage message) {
+                MessageUtils.safeRelease(message);
+                return PublishResult.SUBMITTED;
+            }
+
+            @Override
+            public boolean write(io.netty.handler.codec.mqtt.MqttMessage message,
+                                 boolean retry, Runnable onRetryExhausted) {
+                this.exhausted = onRetryExhausted;
+                return true;
+            }
+
+            private void exhaust() {
+                exhausted.run();
+            }
+        }
+        ExhaustingConnection owner = new ExhaustingConnection();
+        MqttSession s = MqttSession.placeholder(owner, ackManager);
+        owner.attach(s);
+        s.configureOutbound(1, 10);
+
+        assertEquals(PublishResult.SUBMITTED, s.sendPublish(publish("t/1", MqttQoS.AT_LEAST_ONCE, 1)));
+        assertEquals(1, s.inflightCount());
+        assertTrue(s.writePublishRel(1, owner));
+
+        owner.exhaust();
+
+        assertEquals(0, s.inflightCount());
+    }
+
+    @Test
     void sessionMessageDegradesToQos0WhenPacketIdExhausted() {
         SessionMessage message = SessionMessage.builder()
                 .clientId("c").topic("t").qos(1).body(new byte[]{1}).build();

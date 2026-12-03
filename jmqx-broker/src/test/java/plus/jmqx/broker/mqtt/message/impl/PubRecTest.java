@@ -17,6 +17,8 @@ class PubRecTest {
     void failedPubRecReleasesOutboundWithoutPubRel() {
         assertTrue(CommonProcessor.isFailedPubRec(pubRec(3, (byte) 0x97)));
         assertFalse(CommonProcessor.isFailedPubRec(pubRec(3, (byte) 0x00)));
+        assertTrue(CommonProcessor.isFailedPubRec(pubRec(3, (byte) 0x80)));
+        assertFalse(CommonProcessor.isFailedPubRec(pubRec(3, (byte) 0x7F)));
     }
 
     private static MqttPubAckMessage pubRec(int messageId, byte reasonCode) {

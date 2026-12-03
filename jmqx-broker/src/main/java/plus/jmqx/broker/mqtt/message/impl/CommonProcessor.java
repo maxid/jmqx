@@ -122,7 +122,7 @@ public class CommonProcessor extends NamespceMessageProcessor<MqttMessage> {
                     session.onOutboundAck(header1.messageId(), wrapper.getConnection());
                     break;
                 }
-                session.write(MqttMessageBuilder.publishRelMessage(header1.messageId()), true);
+                session.writePublishRel(header1.messageId(), wrapper.getConnection());
                 break;
             case PUBREL:
                 // QoS 2 step 2
