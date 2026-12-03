@@ -323,4 +323,5 @@ public final class RawMqttClient implements AutoCloseable {
                            long delaySeconds, String contentType,
                            String userPropertyKey, String userPropertyValue) {
     }
+
 }

@@ -45,4 +45,5 @@ class MqttPropertiesUtilsTest {
         assertEquals(4294967295L, MqttPropertiesUtils.getUnsignedInt(
                 props, MqttProperties.MqttPropertyType.SESSION_EXPIRY_INTERVAL));
     }
+
 }

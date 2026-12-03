@@ -92,4 +92,5 @@ class ConnectProcessorTest {
             manager.shutdown();
         }
     }
+
 }

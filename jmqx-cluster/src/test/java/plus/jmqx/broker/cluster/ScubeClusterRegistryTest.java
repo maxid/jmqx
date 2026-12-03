@@ -21,4 +21,5 @@ class ScubeClusterRegistryTest {
 
         assertNull(registry.resolveTargetNode(new ClusterMessage(close)));
     }
+
 }

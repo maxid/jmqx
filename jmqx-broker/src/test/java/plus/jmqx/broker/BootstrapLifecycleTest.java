@@ -27,4 +27,5 @@ class BootstrapLifecycleTest {
 
         assertNull(NamespaceContextHolder.find(namespace, config.getClusterConfig().getNode()));
     }
+
 }

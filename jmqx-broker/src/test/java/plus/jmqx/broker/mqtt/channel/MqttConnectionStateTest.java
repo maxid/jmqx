@@ -87,4 +87,5 @@ class MqttConnectionStateTest {
             channel.finishAndReleaseAll();
         }
     }
+
 }

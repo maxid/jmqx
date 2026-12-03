@@ -293,4 +293,5 @@ class ExpiryQueueTest {
         queue.dispose();
         assertTrue(queue.isDisposed());
     }
+
 }

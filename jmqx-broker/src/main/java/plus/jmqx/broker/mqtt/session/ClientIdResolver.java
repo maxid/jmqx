@@ -68,4 +68,5 @@ public final class ClientIdResolver {
      */
     public record Result(String clientId, String assignedClientId, MqttConnectReturnCode rejectCode) {
     }
+
 }

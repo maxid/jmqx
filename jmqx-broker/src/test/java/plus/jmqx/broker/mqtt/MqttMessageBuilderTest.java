@@ -52,4 +52,5 @@ class MqttMessageBuilderTest {
         assertEquals(MqttConnectReturnCode.CONNECTION_REFUSED_NOT_AUTHORIZED_5,
                 ack.variableHeader().connectReturnCode());
     }
+
 }

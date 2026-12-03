@@ -600,4 +600,5 @@ public class DefaultSessionManager implements SessionManager {
         int hash = clientId == null ? 0 : clientId.hashCode();
         return locks[Math.floorMod(hash, locks.length)];
     }
+
 }

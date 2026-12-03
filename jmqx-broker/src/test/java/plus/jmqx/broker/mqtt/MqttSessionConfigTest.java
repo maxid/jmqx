@@ -22,4 +22,5 @@ class MqttSessionConfigTest {
         assertEquals(SessionStatus.DESTROYED, SessionStatus.valueOf("DESTROYED"));
         assertEquals(SessionStatus.OFFLINE.ordinal() + 1, SessionStatus.DESTROYED.ordinal());
     }
+
 }

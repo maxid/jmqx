@@ -20,4 +20,5 @@ public interface SessionEventSink {
      * @param session 会话
      */
     void onClosed(MqttSession session);
+
 }

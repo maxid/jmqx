@@ -50,4 +50,5 @@ class ClientIdResolverTest {
                 "jmqx-", new DefaultSessionRegistry());
         assertEquals(MqttConnectReturnCode.CONNECTION_REFUSED_IDENTIFIER_REJECTED, result.rejectCode());
     }
+
 }

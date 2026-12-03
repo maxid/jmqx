@@ -131,4 +131,5 @@ public interface SessionManager {
         DISCONNECT_WITH_WILL,
         NETWORK_CLOSED
     }
+
 }
