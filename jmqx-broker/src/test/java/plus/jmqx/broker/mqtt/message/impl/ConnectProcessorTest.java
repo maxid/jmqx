@@ -291,6 +291,34 @@ class ConnectProcessorTest {
         assertEquals(3, connection.getOutboundTopicAliasLimit());
     }
 
+    @Test
+    void offlineReplayUsesSessionOutboundQueue() {
+        MqttConfiguration config = new MqttConfiguration();
+        config.setSessionExpirySweepIntervalMillis(10L);
+        DefaultMessageRegistry messages = new DefaultMessageRegistry();
+        DefaultSessionManager manager = new DefaultSessionManager(config, new DefaultSessionRegistry(),
+                new DefaultTopicRegistry(), messages, null, session -> {
+        });
+        try {
+            MqttConnection bound = MqttConnection.init(null, null);
+            MqttSession session = manager.connect(bound, new ConnectRequest("offline-queue", null, null,
+                    MqttVersion.MQTT_5.protocolLevel(), 60, false, 30, null)).session();
+            session.configureOutbound(10, 10);
+            messages.saveSessionMessage(SessionMessage.builder()
+                    .clientId("offline-queue").topic("t/1").qos(1).body(new byte[]{1}).build());
+            messages.saveSessionMessage(SessionMessage.builder()
+                    .clientId("offline-queue").topic("t/2").qos(1).body(new byte[]{2}).build());
+
+            ConnectProcessor.sendOfflineMessage(manager, messages, session, bound);
+
+            // 连接不可写时由会话待发队列接管，不再把消息直接丢回离线队列
+            assertEquals(2, session.pendingCount());
+            assertTrue(messages.getSessionMessage("offline-queue").isEmpty());
+        } finally {
+            manager.shutdown();
+        }
+    }
+
     private static MqttConnectVariableHeader connectHeader(int keepAlive, MqttProperties properties) {
         return new MqttConnectVariableHeader("MQTT", MqttVersion.MQTT_5.protocolLevel(),
                 false, false, false, 0, false, true, keepAlive, properties);

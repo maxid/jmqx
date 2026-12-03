@@ -35,6 +35,7 @@ import plus.jmqx.broker.mqtt.registry.impl.Event;
 import plus.jmqx.broker.mqtt.session.ClientIdResolver;
 import plus.jmqx.broker.mqtt.session.ConnectRequest;
 import plus.jmqx.broker.mqtt.session.ConnectResult;
+import plus.jmqx.broker.mqtt.session.PublishResult;
 import plus.jmqx.broker.mqtt.session.ServerCapabilities;
 import plus.jmqx.broker.mqtt.session.SessionManager;
 import plus.jmqx.broker.mqtt.util.MqttPropertiesUtils;
@@ -431,6 +432,7 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
                     .subscribe();
         }
         sendOfflineMessage(context.getSessionManager(), context.getMessageRegistry(), session, connection);
+        session.drainOutbound();
     }
 
     /**
@@ -462,9 +464,11 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
                 break;
             }
             SessionMessage message = messages.get(index);
-            if (!connection.tryWrite(message.toPublishMessage(session), message.getQos() > 0)) {
-                break;
+            PublishResult result = session.sendPublish(message.toPublishMessage(session));
+            if (result == PublishResult.SUBMITTED || result == PublishResult.TOO_LARGE) {
+                continue;
             }
+            break;
         }
         if (index < messages.size()) {
             sessionManager.requeue(session, messages.subList(index, messages.size()));
