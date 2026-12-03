@@ -28,6 +28,9 @@ import reactor.netty.Connection;
 
 import java.lang.reflect.Constructor;
 import java.time.Duration;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -82,16 +85,16 @@ public class MqttConnection {
     private final Object outboundAliasLock = new Object();
     /** 出站 alias -> topic 映射（access-order，用于 LRU 淘汰） */
     @Getter(AccessLevel.NONE)
-    private final java.util.LinkedHashMap<Integer, TopicAliasEntry> outboundAliasEntries =
-            new java.util.LinkedHashMap<>(16, 0.75f, true);
+    private final LinkedHashMap<Integer, TopicAliasEntry> outboundAliasEntries =
+            new LinkedHashMap<>(16, 0.75f, true);
     /** 出站 topic -> alias 反查 */
     @Getter(AccessLevel.NONE)
-    private final java.util.Map<String, Integer> outboundAliasByTopic = new java.util.HashMap<>();
+    private final Map<String, Integer> outboundAliasByTopic = new HashMap<>();
     /** QoS1/2 在途报文 -> 固定中的 alias */
     @Getter(AccessLevel.NONE)
-    private final java.util.Map<Integer, Integer> outboundAliasByPacketId =
-            new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<Integer, Integer> outboundAliasByPacketId = new HashMap<>();
     /** 下一个待分配 alias 游标 */
+    @Getter(AccessLevel.NONE)
     private int nextOutboundAlias = 1;
 
     /**
@@ -458,6 +461,10 @@ public class MqttConnection {
      * 出站 PUBLISH 统一入口
      * <p>
      * 先应用 Topic Alias，再按客户端 Maximum Packet Size 检查；QoS&gt;0 注册重试并固定别名。
+     * <p>
+     * 别名分配、报文改写与首包提交必须在同一把锁内完成：QoS0 发送会在发布线程池中
+     * 并发执行，若在首帧（完整 topic + alias）写入前释放锁，其他线程可能复用客户端
+     * 尚未学到的别名，或在分配与写入之间驱逐/重绑该别名，造成两端别名表不一致。
      *
      * @param message 发布消息
      * @return 发送结果
@@ -473,15 +480,41 @@ public class MqttConnection {
             return PublishResult.NOT_OWNER;
         }
 
-        OutboundAlias alias = applyOutboundAlias(message);
+        synchronized (outboundAliasLock) {
+            // 持锁后重新校验，避免等待锁期间连接被接管或会话重新绑定
+            current = this.session;
+            if (current == null || superseded || current.getMqttConnection() != this) {
+                MessageUtils.safeRelease(message);
+                return PublishResult.NOT_OWNER;
+            }
+            if (Boolean.TRUE.equals(current.getIsCluster()) && !current.active()) {
+                MessageUtils.safeRelease(message);
+                return PublishResult.NOT_OWNER;
+            }
+            return sendPublishLocked(current, message);
+        }
+    }
+
+    /**
+     * 出站 PUBLISH 实现（调用方必须持有 {@link #outboundAliasLock}）
+     *
+     * @param current 已校验的会话
+     * @param message 发布消息
+     * @return 发送结果
+     */
+    private PublishResult sendPublishLocked(MqttSession current, MqttPublishMessage message) {
+        String originalTopic = message.variableHeader().topicName();
+        int packetId = message.variableHeader().packetId();
+
+        OutboundAlias alias = applyOutboundAlias(current, message);
         MqttPublishMessage outbound = alias.message();
         if (clientMaximumPacketSize > 0) {
             int size;
             try {
                 size = MqttPacketSize.publishSize(outbound, current.getProtocolVersion());
             } catch (IllegalArgumentException e) {
-                log.warn("cannot compute PUBLISH size for [{}], drop topic={}", current.getClientId(),
-                        outbound.variableHeader().topicName(), e);
+                log.warn("cannot compute PUBLISH size for [{}], drop packetId={}, topic={}: {}",
+                        current.getClientId(), packetId, originalTopic, e.getMessage());
                 MetricsManagerHolder.get().recordDroppedMessage("outbound_packet_too_large");
                 rollbackAlias(alias);
                 releaseCandidate(message, outbound);
@@ -489,9 +522,8 @@ public class MqttConnection {
                 return PublishResult.TOO_LARGE;
             }
             if (size > clientMaximumPacketSize) {
-                log.warn("outbound PUBLISH too large for [{}]: size={}, limit={}, topic={}",
-                        current.getClientId(), size, clientMaximumPacketSize,
-                        outbound.variableHeader().topicName());
+                log.warn("outbound PUBLISH too large for [{}]: size={}, limit={}, packetId={}, topic={}",
+                        current.getClientId(), size, clientMaximumPacketSize, packetId, originalTopic);
                 MetricsManagerHolder.get().recordDroppedMessage("outbound_packet_too_large");
                 rollbackAlias(alias);
                 releaseCandidate(message, outbound);
@@ -511,7 +543,6 @@ public class MqttConnection {
             return PublishResult.NOT_OWNER;
         }
 
-        int packetId = message.variableHeader().packetId();
         pinOutboundAlias(alias, packetId);
         MqttMessage reply = null;
         Ack ack = null;
@@ -520,6 +551,8 @@ public class MqttConnection {
             long generation = current.getGeneration();
             MqttSession owner = current;
             MqttMessage retryCopy = reply;
+            // 重试副本由 TimeAckManager 定时线程直接 submit，不经过 outboundAliasLock；
+            // QoS>0 别名在 ACK 前一直 pin，重试期间不会被驱逐或重绑，因此无需加锁。
             ack = new RetryAck(current.generateId(MqttMessageType.PUBLISH, packetId),
                     5, 5, () -> submit(retryCopy), timeAckManager,
                     () -> MessageUtils.safeRelease(retryCopy),
@@ -569,8 +602,7 @@ public class MqttConnection {
         }
     }
 
-    private OutboundAlias applyOutboundAlias(MqttPublishMessage message) {
-        MqttSession current = this.session;
+    private OutboundAlias applyOutboundAlias(MqttSession current, MqttPublishMessage message) {
         if (outboundTopicAliasLimit <= 0 || current == null
                 || current.getProtocolVersion() != MqttVersion.MQTT_5.protocolLevel()) {
             return new OutboundAlias(message, 0, false);
@@ -582,6 +614,8 @@ public class MqttConnection {
         synchronized (outboundAliasLock) {
             Integer existing = outboundAliasByTopic.get(topic);
             if (existing != null) {
+                // access-order 访问，复用即刷新 LRU，避免热点 topic 被优先淘汰
+                outboundAliasEntries.get(existing);
                 return new OutboundAlias(rewriteWithAlias(message, "", existing), existing, false);
             }
             int allocated = allocateAlias(topic);
@@ -602,10 +636,10 @@ public class MqttConnection {
             outboundAliasByTopic.put(topic, alias);
             return alias;
         }
-        java.util.Iterator<java.util.Map.Entry<Integer, TopicAliasEntry>> iterator =
+        Iterator<Map.Entry<Integer, TopicAliasEntry>> iterator =
                 outboundAliasEntries.entrySet().iterator();
         while (iterator.hasNext()) {
-            java.util.Map.Entry<Integer, TopicAliasEntry> candidate = iterator.next();
+            Map.Entry<Integer, TopicAliasEntry> candidate = iterator.next();
             if (candidate.getValue().pinCount == 0) {
                 iterator.remove();
                 outboundAliasByTopic.remove(candidate.getValue().topic);
