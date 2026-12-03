@@ -46,13 +46,20 @@ class MqttSessionFlowControlTest {
 
         assertEquals(PublishResult.SUBMITTED, session.sendPublish(publish("t/1", MqttQoS.AT_LEAST_ONCE, 1)));
         assertEquals(PublishResult.SUBMITTED, session.sendPublish(publish("t/2", MqttQoS.AT_LEAST_ONCE, 2)));
+        assertEquals(PublishResult.SUBMITTED, session.sendPublish(publish("t/3", MqttQoS.AT_LEAST_ONCE, 3)));
         assertEquals(1, connection.sent.size());
-        assertEquals(1, session.pendingCount());
+        assertEquals(2, session.pendingCount());
 
         session.onOutboundAck(1, connection);
-
         assertEquals(2, connection.sent.size());
         assertEquals("t/2", connection.sent.get(1).variableHeader().topicName());
+        assertEquals(1, session.pendingCount());
+
+        int secondPacketId = connection.sent.get(1).variableHeader().packetId();
+        session.onOutboundAck(secondPacketId, connection);
+        assertEquals(3, connection.sent.size());
+        assertEquals("t/3", connection.sent.get(2).variableHeader().topicName());
+        assertEquals(0, session.pendingCount());
     }
 
     @Test

@@ -152,6 +152,7 @@ public class MqttSession {
      */
     @JsonIgnore
     @Getter(AccessLevel.NONE)
+    @Setter(AccessLevel.NONE)
     @lombok.EqualsAndHashCode.Exclude
     @lombok.ToString.Exclude
     private volatile int clientReceiveMaximum = ServerCapabilities.DEFAULT_RECEIVE_MAXIMUM;
@@ -161,6 +162,7 @@ public class MqttSession {
      */
     @JsonIgnore
     @Getter(AccessLevel.NONE)
+    @Setter(AccessLevel.NONE)
     @lombok.EqualsAndHashCode.Exclude
     @lombok.ToString.Exclude
     private volatile int maxPendingMessages = 10000;
@@ -170,6 +172,7 @@ public class MqttSession {
      */
     @JsonIgnore
     @Getter(AccessLevel.NONE)
+    @Setter(AccessLevel.NONE)
     @lombok.EqualsAndHashCode.Exclude
     @lombok.ToString.Exclude
     private transient boolean drainScheduled;
