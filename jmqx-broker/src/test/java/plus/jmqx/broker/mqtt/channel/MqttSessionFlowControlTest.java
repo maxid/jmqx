@@ -162,6 +162,30 @@ class MqttSessionFlowControlTest {
         }
     }
 
+    @Test
+    void drainDegradesToQos0WithoutConsumingQuota() throws Exception {
+        session.configureOutbound(1, 10);
+        // 让 generateMessageId 在扫描 65535 个 id 后返回 -1
+        java.lang.reflect.Field cacheField = MqttSession.class.getDeclaredField("qos2MsgCache");
+        cacheField.setAccessible(true);
+        // ConcurrentHashMap 不允许 null 值，改用 HashMap 占位以模拟 ID 全占满
+        java.util.Map<Integer, MqttPublishMessage> cache = new java.util.HashMap<>();
+        for (int id = 1; id <= 65535; id++) {
+            cache.put(id, null);
+        }
+        cacheField.set(session, cache);
+
+        session.sendPublish(publish("t/1", MqttQoS.AT_LEAST_ONCE, 1));
+        session.sendPublish(publish("t/2", MqttQoS.AT_LEAST_ONCE, 2));
+        session.onOutboundAck(1, connection);
+
+        assertEquals(2, connection.sent.size());
+        assertEquals(MqttQoS.AT_MOST_ONCE, connection.sent.get(1).fixedHeader().qosLevel());
+        assertEquals(0, connection.sent.get(1).variableHeader().packetId());
+        assertEquals(0, session.pendingCount());
+        assertEquals(0, session.inflightCount());
+    }
+
     private static MqttPublishMessage publish(String topic, MqttQoS qos, int packetId) {
         return MqttMessageBuilder.publishMessage(false, qos, packetId, topic,
                 Unpooled.wrappedBuffer(new byte[]{1}));

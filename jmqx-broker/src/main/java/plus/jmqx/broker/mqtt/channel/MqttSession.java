@@ -484,7 +484,9 @@ public class MqttSession {
             PublishResult result = current.sendPublish(message);
             if (result == PublishResult.SUBMITTED) {
                 outboundPending.pollFirst();
-                outboundInflight.add(packetId);
+                if (message.fixedHeader().qosLevel().value() > 0 && packetId > 0) {
+                    outboundInflight.add(packetId);
+                }
                 continue;
             }
             if (result == PublishResult.TOO_LARGE) {
