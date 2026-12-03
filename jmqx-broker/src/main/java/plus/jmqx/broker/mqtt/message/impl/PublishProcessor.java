@@ -264,13 +264,13 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
         subscribeTopics.stream()
                 .filter(t1 -> filterOfflineSession(t1, messageRegistry, message))
                 .forEach(t2 -> {
-                    int packetId = t2.getSession().generateMessageId();
+                    MqttQoS deliveryQos = MqttQoS.valueOf(Math.min(
+                            message.fixedHeader().qosLevel().value(), t2.getQoS().value()));
+                    int packetId = deliveryQos.value() > 0 ? t2.getSession().generateMessageId() : 0;
                     if (packetId < 0) {
                         log.warn("skip publish to [{}]: no available packet ID", t2.getSession().getClientId());
                         return;
                     }
-                    MqttQoS deliveryQos = MqttQoS.valueOf(Math.min(
-                            message.fixedHeader().qosLevel().value(), t2.getQoS().value()));
                     MqttPublishMessage pmsg = MessageUtils.wrapPublishMessage(
                             message, deliveryQos, packetId, t2.getSession().getProtocolVersion());
                     t2.getSession().write(pmsg, deliveryQos.value() > 0);

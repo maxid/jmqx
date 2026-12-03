@@ -13,6 +13,7 @@ import plus.jmqx.broker.cluster.ClusterMessage;
 import plus.jmqx.broker.cluster.ClusterRegistry;
 import plus.jmqx.broker.metrics.MetricsManagerHolder;
 import plus.jmqx.broker.mqtt.MqttConfiguration;
+import plus.jmqx.broker.mqtt.channel.MqttConnection;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
 import plus.jmqx.broker.mqtt.context.ReceiveContext;
 import plus.jmqx.broker.mqtt.message.MessageWrapper;
@@ -98,9 +99,9 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
         int messageId = message.variableHeader().messageId();
         int existingTopicCount = session.getTopics().size();
 
-        MqttConfiguration mqttConfiguration = context.getConfiguration() instanceof MqttConfiguration cfg
-                ? cfg : new MqttConfiguration();
-        int maximumQos = ServerCapabilities.from(mqttConfiguration).maximumQos();
+        MqttConnection connection = session.getMqttConnection();
+        int maximumQos = connection != null
+                ? connection.getMaximumQos() : ServerCapabilities.defaults().maximumQos();
 
         context.getAclExecutor().supply(
                 () -> evaluateSubscriptions(aclManager, session, subscriptions, subscriptionLimit,
@@ -122,13 +123,13 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
         });
     }
 
-    private SubscribeAclResult evaluateSubscriptions(AclManager aclManager,
-                                                     MqttSession session,
-                                                     List<MqttTopicSubscription> subscriptions,
-                                                     int subscriptionLimit,
-                                                     int existingTopicCount,
-                                                     int denyReasonCode,
-                                                     int maximumQos) {
+    SubscribeAclResult evaluateSubscriptions(AclManager aclManager,
+                                             MqttSession session,
+                                             List<MqttTopicSubscription> subscriptions,
+                                             int subscriptionLimit,
+                                             int existingTopicCount,
+                                             int denyReasonCode,
+                                             int maximumQos) {
         Set<SubscribeTopic> topics = new LinkedHashSet<>();
         List<Integer> reasonCodes = new ArrayList<>(subscriptions.size());
         int addedCount = 0;
@@ -218,7 +219,7 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
         });
     }
 
-    private record SubscribeAclResult(Set<SubscribeTopic> topics, List<Integer> reasonCodes) {
+    record SubscribeAclResult(Set<SubscribeTopic> topics, List<Integer> reasonCodes) {
     }
 
     /**

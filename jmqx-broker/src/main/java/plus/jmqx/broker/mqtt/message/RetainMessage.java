@@ -65,12 +65,13 @@ public class RetainMessage {
     }
 
     public MqttPublishMessage toPublishMessage(MqttSession session, int topicQos) {
-        int packetId = qos > 0 ? session.generateMessageId() : 0;
+        MqttQoS deliveryQos = MqttQoS.valueOf(Math.min(topicQos, this.qos));
+        int packetId = deliveryQos.value() > 0 ? session.generateMessageId() : 0;
         if (packetId < 0) {
             log.warn("no available packet ID for [{}], degrade retain msg to QoS0", session.getClientId());
             packetId = 0;
+            deliveryQos = MqttQoS.AT_MOST_ONCE;
         }
-        MqttQoS deliveryQos = MqttQoS.valueOf(Math.min(topicQos, this.qos));
         if (session.getProtocolVersion() == MqttVersion.MQTT_5.protocolLevel()) {
             return MqttMessageBuilder.publishMessage(false, deliveryQos, retain, packetId, topic,
                     PooledByteBufAllocator.DEFAULT.directBuffer().writeBytes(body),
