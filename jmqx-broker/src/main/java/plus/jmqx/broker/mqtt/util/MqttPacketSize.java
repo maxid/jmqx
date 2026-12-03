@@ -17,6 +17,11 @@ import java.util.List;
  */
 public final class MqttPacketSize {
 
+    /**
+     * MQTT Variable Byte Integer 可表示的最大值（4 字节编码上限）
+     */
+    private static final int MAX_VARIABLE_LENGTH = 268435455;
+
     private MqttPacketSize() {
     }
 
@@ -26,6 +31,8 @@ public final class MqttPacketSize {
      * @param message         发布消息
      * @param protocolVersion 目标协议版本
      * @return 字节数
+     * @throws IllegalArgumentException 属性 id 未知、长度为负，或 Variable Byte Integer
+     *                                  超过 MQTT 上限 {@value #MAX_VARIABLE_LENGTH}
      */
     public static int publishSize(MqttPublishMessage message, byte protocolVersion) {
         MqttPublishVariableHeader header = message.variableHeader();
@@ -41,6 +48,8 @@ public final class MqttPacketSize {
      * @param message         CONNACK
      * @param protocolVersion 目标协议版本
      * @return 字节数
+     * @throws IllegalArgumentException 属性 id 未知、长度为负，或 Variable Byte Integer
+     *                                  超过 MQTT 上限 {@value #MAX_VARIABLE_LENGTH}
      */
     public static int connAckSize(MqttConnAckMessage message, byte protocolVersion) {
         int properties = propertiesSize(message.variableHeader().properties(), protocolVersion);
@@ -95,15 +104,15 @@ public final class MqttPacketSize {
                     case RESPONSE_INFORMATION:
                     case SERVER_REFERENCE:
                     case REASON_STRING:
-                        encoded += idSize + 2 + ByteBufUtil.utf8Bytes(
+                        encoded += idSize + 2 + utf8BytesOrZero(
                                 ((MqttProperties.StringProperty) property).value());
                         break;
                     case USER_PROPERTY:
                         List<MqttProperties.StringPair> pairs =
                                 ((MqttProperties.UserProperties) property).value();
                         for (MqttProperties.StringPair pair : pairs) {
-                            encoded += idSize + 2 + ByteBufUtil.utf8Bytes(pair.key)
-                                    + 2 + ByteBufUtil.utf8Bytes(pair.value);
+                            encoded += idSize + 2 + utf8BytesOrZero(pair.key)
+                                    + 2 + utf8BytesOrZero(pair.value);
                         }
                         break;
                     case CORRELATION_DATA:
@@ -124,10 +133,14 @@ public final class MqttPacketSize {
      *
      * @param value 值
      * @return 1..4
+     * @throws IllegalArgumentException 值为负或超过 MQTT 上限 {@value #MAX_VARIABLE_LENGTH}
      */
     static int variableLengthSize(int value) {
         if (value < 0) {
             throw new IllegalArgumentException("negative length: " + value);
+        }
+        if (value > MAX_VARIABLE_LENGTH) {
+            throw new IllegalArgumentException("variable byte integer out of range: " + value);
         }
         if (value < 128) {
             return 1;
@@ -139,5 +152,15 @@ public final class MqttPacketSize {
             return 3;
         }
         return 4;
+    }
+
+    /**
+     * 计算 UTF-8 字节数，null 按零长度处理（与 Netty 编码器对齐）
+     *
+     * @param value 字符串
+     * @return 字节数
+     */
+    private static int utf8BytesOrZero(String value) {
+        return value == null ? 0 : ByteBufUtil.utf8Bytes(value);
     }
 }
