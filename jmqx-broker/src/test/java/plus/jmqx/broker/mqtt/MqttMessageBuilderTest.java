@@ -6,6 +6,7 @@ import io.netty.handler.codec.mqtt.MqttProperties;
 import io.netty.handler.codec.mqtt.MqttVersion;
 import org.junit.jupiter.api.Test;
 import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
+import plus.jmqx.broker.mqtt.session.ServerCapabilities;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -51,6 +52,44 @@ class MqttMessageBuilderTest {
         assertFalse(ack.variableHeader().isSessionPresent());
         assertEquals(MqttConnectReturnCode.CONNECTION_REFUSED_NOT_AUTHORIZED_5,
                 ack.variableHeader().connectReturnCode());
+    }
+
+    @Test
+    void v5ConnAckAdvertisesConfiguredCapabilities() {
+        MqttConfiguration config = new MqttConfiguration();
+        config.setMaximumQos(1);
+        config.setReceiveMaximum(10);
+        config.setTopicAliasMaximum(4);
+        config.setServerKeepAliveSeconds(30L);
+
+        MqttProperties extra = new MqttProperties();
+        extra.add(new MqttProperties.StringProperty(
+                MqttProperties.MqttPropertyType.ASSIGNED_CLIENT_IDENTIFIER.value(), "jmqx-caps"));
+
+        MqttConnAckMessage ack = MqttMessageBuilder.connectAckMessage(
+                MqttConnectReturnCode.CONNECTION_ACCEPTED, MqttVersion.MQTT_5.protocolLevel(),
+                false, extra, ServerCapabilities.from(config));
+
+        MqttProperties properties = ack.variableHeader().properties();
+        assertEquals(1, intProperty(properties, MqttProperties.MqttPropertyType.MAXIMUM_QOS));
+        assertEquals(10, intProperty(properties, MqttProperties.MqttPropertyType.RECEIVE_MAXIMUM));
+        assertEquals(4, intProperty(properties, MqttProperties.MqttPropertyType.TOPIC_ALIAS_MAXIMUM));
+        assertEquals(30, intProperty(properties, MqttProperties.MqttPropertyType.SERVER_KEEP_ALIVE));
+        assertEquals("jmqx-caps", ((MqttProperties.StringProperty) properties.getProperty(
+                MqttProperties.MqttPropertyType.ASSIGNED_CLIENT_IDENTIFIER.value())).value());
+    }
+
+    @Test
+    void rejectedV5ConnAckDoesNotAdvertiseCapabilities() {
+        MqttConnAckMessage ack = MqttMessageBuilder.connectAckMessage(
+                MqttConnectReturnCode.CONNECTION_REFUSED_PROTOCOL_ERROR,
+                MqttVersion.MQTT_5.protocolLevel(), false, null, null);
+
+        assertTrue(ack.variableHeader().properties().listAll().isEmpty());
+    }
+
+    private static int intProperty(MqttProperties properties, MqttProperties.MqttPropertyType type) {
+        return ((MqttProperties.IntegerProperty) properties.getProperty(type.value())).value();
     }
 
 }

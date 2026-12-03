@@ -27,6 +27,7 @@ import io.netty.handler.codec.mqtt.MqttUnsubAckMessage;
 import io.netty.handler.codec.mqtt.MqttUnsubscribeMessage;
 import io.netty.handler.codec.mqtt.MqttUnsubscribePayload;
 import io.netty.handler.codec.mqtt.MqttVersion;
+import plus.jmqx.broker.mqtt.session.ServerCapabilities;
 
 import java.util.List;
 import java.util.Map;
@@ -264,7 +265,7 @@ public class MqttMessageBuilder {
     }
 
     /**
-     * 创建 CONNACK 消息（带 sessionPresent 与附加属性）
+     * 创建 CONNACK 消息（带 sessionPresent 与附加属性，使用默认能力）
      *
      * @param connectReturnCode 连接返回码
      * @param version           MQTT 协议版本
@@ -275,15 +276,29 @@ public class MqttMessageBuilder {
     public static MqttConnAckMessage connectAckMessage(MqttConnectReturnCode connectReturnCode, byte version,
                                                        boolean sessionPresent,
                                                        MqttProperties extraProperties) {
+        return connectAckMessage(connectReturnCode, version, sessionPresent, extraProperties,
+                ServerCapabilities.defaults());
+    }
+
+    /**
+     * 创建 CONNACK 消息（带能力集）
+     * <p>
+     * {@code capabilities == null} 表示拒绝路径：v5 只写附加属性，不宣告服务端能力。
+     *
+     * @param connectReturnCode 连接返回码
+     * @param version           MQTT 协议版本
+     * @param sessionPresent    是否复用了已有会话
+     * @param extraProperties   附加属性（v5）；v3 忽略
+     * @param capabilities      服务端能力（可空）
+     * @return CONNACK 消息
+     */
+    public static MqttConnAckMessage connectAckMessage(MqttConnectReturnCode connectReturnCode, byte version,
+                                                       boolean sessionPresent,
+                                                       MqttProperties extraProperties,
+                                                       ServerCapabilities capabilities) {
         MqttProperties properties = MqttProperties.NO_PROPERTIES;
         if (MqttVersion.MQTT_5.protocolLevel() == version) {
-            properties = new MqttProperties();
-            // support retain msg
-            properties.add(new MqttProperties.IntegerProperty(
-                    MqttProperties.MqttPropertyType.RETAIN_AVAILABLE.value(), 1));
-            // don't support shared subscription
-            properties.add(new MqttProperties.IntegerProperty(
-                    MqttProperties.MqttPropertyType.SHARED_SUBSCRIPTION_AVAILABLE.value(), 0));
+            properties = capabilities == null ? new MqttProperties() : capabilities.toConnackProperties();
             if (extraProperties != null) {
                 for (MqttProperties.MqttProperty<?> property : extraProperties.listAll()) {
                     properties.add(property);
