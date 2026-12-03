@@ -31,6 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * MQTT 5 会话生命周期网络测试
@@ -406,6 +407,40 @@ class Mqtt5SessionLifecycleTest {
             willClient.close();
             publisher.close();
             broker.shutdown();
+        }
+    }
+
+    @Test
+    void disconnectThenImmediateCloseSuppressesWill() throws Exception {
+        MqttConfiguration config = config(randomPort());
+        Bootstrap bootstrap = start(config);
+        String clientId = "will-disconnect-" + UUID.randomUUID();
+        try (RawMqttClient subscriber = new RawMqttClient(config.getPort());
+             RawMqttClient publisher = new RawMqttClient(config.getPort())) {
+            assertAccepted(subscriber.connect(MqttVersion.MQTT_5, "sub-" + clientId, true, 0, null));
+            subscriber.subscribe("will/close", MqttQoS.AT_MOST_ONCE);
+            subscriber.subscribe("will/control", MqttQoS.AT_MOST_ONCE);
+
+            assertAccepted(publisher.connect(MqttVersion.MQTT_5, clientId, true, 30,
+                    new RawMqttClient.WillSpec("will/close", "bye", MqttQoS.AT_MOST_ONCE,
+                            false, 0, null, null, null)));
+            publisher.disconnect((byte) 0x00);
+
+            MqttPublishMessage unexpected = subscriber.awaitPublish("will/close", Duration.ofSeconds(2));
+            if (unexpected != null) {
+                ReferenceCountUtil.release(unexpected.payload());
+                fail("will published on clean disconnect");
+            }
+
+            try (RawMqttClient controlPublisher = new RawMqttClient(config.getPort())) {
+                assertAccepted(controlPublisher.connect(MqttVersion.MQTT_5, "control-" + clientId, true, 0, null));
+                controlPublisher.publish("will/control", "alive", MqttQoS.AT_MOST_ONCE);
+                MqttPublishMessage control = subscriber.awaitPublish("will/control", TIMEOUT);
+                assertNotNull(control, "positive control message not delivered");
+                assertPayload(control, "alive");
+            }
+        } finally {
+            bootstrap.shutdown();
         }
     }
 

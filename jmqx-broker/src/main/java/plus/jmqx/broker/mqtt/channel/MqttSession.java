@@ -190,10 +190,7 @@ public class MqttSession {
     public void disposableClose() {
         MqttConnection current = this.mqttConnection;
         if (current != null) {
-            Disposable close = current.getCloseDisposable();
-            if (close != null && !close.isDisposed()) {
-                close.dispose();
-            }
+            current.cancelDelayClose();
         }
     }
 
@@ -399,10 +396,7 @@ public class MqttSession {
         }
         MqttConnection current = this.mqttConnection;
         if (current != null) {
-            Disposable close = current.getCloseDisposable();
-            if (close != null && !close.isDisposed()) {
-                close.dispose();
-            }
+            current.cancelDelayClose();
         }
     }
 

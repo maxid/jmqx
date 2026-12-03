@@ -37,6 +37,7 @@ public class MqttConnection {
     private volatile MqttSession   session;
     private volatile boolean       superseded;
     private volatile Disposable    closeDisposable;
+    private volatile MqttDisconnectInfo disconnectInfo;
     private final AtomicBoolean    connectReserved = new AtomicBoolean(false);
 
     /**
@@ -111,6 +112,15 @@ public class MqttConnection {
      */
     public boolean tryReserveConnect() {
         return connectReserved.compareAndSet(false, true);
+    }
+
+    /**
+     * 记录 DISCONNECT 报文意图（入站事件循环同步调用）
+     *
+     * @param info DISCONNECT 意图
+     */
+    public void recordDisconnect(MqttDisconnectInfo info) {
+        this.disconnectInfo = info;
     }
 
     /**
@@ -218,12 +228,20 @@ public class MqttConnection {
     }
 
     /**
+     * 取消延迟关闭任务
+     */
+    public void cancelDelayClose() {
+        Disposable close = closeDisposable;
+        if (close != null && !close.isDisposed()) {
+            close.dispose();
+        }
+    }
+
+    /**
      * 关闭连接
      */
     public void close() {
-        if (closeDisposable != null && !closeDisposable.isDisposed()) {
-            closeDisposable.dispose();
-        }
+        cancelDelayClose();
         if (connection != null && !connection.isDisposed()) {
             connection.dispose();
         }

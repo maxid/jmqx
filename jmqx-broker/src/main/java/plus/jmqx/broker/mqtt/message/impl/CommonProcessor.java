@@ -3,12 +3,11 @@ package plus.jmqx.broker.mqtt.message.impl;
 import io.netty.handler.codec.mqtt.MqttMessage;
 import io.netty.handler.codec.mqtt.MqttMessageIdVariableHeader;
 import io.netty.handler.codec.mqtt.MqttMessageType;
-import io.netty.handler.codec.mqtt.MqttProperties;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import io.netty.handler.codec.mqtt.MqttQoS;
-import io.netty.handler.codec.mqtt.MqttReasonCodeAndPropertiesVariableHeader;
 import lombok.extern.slf4j.Slf4j;
 import plus.jmqx.broker.mqtt.channel.MqttConnection;
+import plus.jmqx.broker.mqtt.channel.MqttDisconnectInfo;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
 import plus.jmqx.broker.mqtt.channel.SessionStatus;
 import plus.jmqx.broker.mqtt.context.ReceiveContext;
@@ -22,7 +21,6 @@ import plus.jmqx.broker.mqtt.registry.TopicRegistry;
 import plus.jmqx.broker.mqtt.retry.Ack;
 import plus.jmqx.broker.mqtt.topic.SubscribeTopic;
 import plus.jmqx.broker.mqtt.util.MessageUtils;
-import plus.jmqx.broker.mqtt.util.MqttPropertiesUtils;
 import reactor.netty.Connection;
 import reactor.util.context.ContextView;
 
@@ -87,15 +85,9 @@ public class CommonProcessor extends NamespceMessageProcessor<MqttMessage> {
                 session.write(MqttMessageBuilder.pongMessage(), false);
                 break;
             case DISCONNECT:
-                byte reasonCode = 0x00;
-                MqttProperties disconnectProperties = MqttProperties.NO_PROPERTIES;
-                Object disconnectHeader = message.variableHeader();
-                if (disconnectHeader instanceof MqttReasonCodeAndPropertiesVariableHeader header) {
-                    reasonCode = header.reasonCode();
-                    disconnectProperties = header.properties();
-                }
-                Long expiryOverride = MqttPropertiesUtils.getUnsignedInt(
-                        disconnectProperties, MqttProperties.MqttPropertyType.SESSION_EXPIRY_INTERVAL);
+                MqttDisconnectInfo info = MqttDisconnectInfo.from(message);
+                byte reasonCode = info.reasonCode();
+                Long expiryOverride = info.sessionExpiryOverride();
                 // 使用来源连接：迟到的 DISCONNECT 不能关闭 takeover 后的新连接
                 MqttConnection source = wrapper.getConnection();
                 Connection tcpConnection = source != null ? source.getConnection() : session.getConnection();

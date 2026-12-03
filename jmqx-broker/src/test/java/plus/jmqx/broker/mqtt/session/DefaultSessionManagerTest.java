@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import plus.jmqx.broker.config.ConnectMode;
 import plus.jmqx.broker.mqtt.MqttConfiguration;
 import plus.jmqx.broker.mqtt.channel.MqttConnection;
+import plus.jmqx.broker.mqtt.channel.MqttDisconnectInfo;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
 import plus.jmqx.broker.mqtt.channel.SessionStatus;
 import plus.jmqx.broker.mqtt.message.SessionMessage;
@@ -149,6 +150,66 @@ class DefaultSessionManagerTest {
             assertEquals(60L, session.getSessionExpiryInterval());
             assertTrue(session.isSessionPersistent());
             assertTrue(session.getExpireAt() > System.currentTimeMillis());
+        } finally {
+            manager.shutdown();
+        }
+    }
+
+    @Test
+    void recordedCleanDisconnectSuppressesWillOnNetworkClose() {
+        DefaultSessionManager manager = manager(config());
+        try {
+            MqttConnection connection = MqttConnection.init(null, null);
+            MqttSession session = manager.connect(connection, request("c-intent-clean", false, 30)).session();
+            session.setWill(MqttSession.Will.builder()
+                    .willTopic("w/intent").willMessage(new byte[]{1})
+                    .mqttQoS(MqttQoS.AT_MOST_ONCE).delaySeconds(5).build());
+
+            connection.recordDisconnect(new MqttDisconnectInfo((byte) 0x00, null));
+            manager.detach(connection);
+
+            assertEquals(SessionStatus.OFFLINE, session.getStatus());
+            assertNull(session.getWill());
+            assertEquals(0, session.getWillAt());
+        } finally {
+            manager.shutdown();
+        }
+    }
+
+    @Test
+    void recordedWillDisconnectKeepsDelayedWillOnNetworkClose() {
+        DefaultSessionManager manager = manager(config());
+        try {
+            MqttConnection connection = MqttConnection.init(null, null);
+            MqttSession session = manager.connect(connection, request("c-intent-will", false, 30)).session();
+            MqttSession.Will will = MqttSession.Will.builder()
+                    .willTopic("w/intent-will").willMessage(new byte[]{1})
+                    .mqttQoS(MqttQoS.AT_MOST_ONCE).delaySeconds(5).build();
+            session.setWill(will);
+
+            connection.recordDisconnect(new MqttDisconnectInfo((byte) 0x04, null));
+            manager.detach(connection);
+
+            assertEquals(SessionStatus.OFFLINE, session.getStatus());
+            assertSame(will, session.getWill());
+            assertTrue(session.getWillAt() > System.currentTimeMillis());
+        } finally {
+            manager.shutdown();
+        }
+    }
+
+    @Test
+    void recordedDisconnectAppliesExpiryOverrideOnNetworkClose() {
+        DefaultSessionManager manager = manager(config());
+        try {
+            MqttConnection connection = MqttConnection.init(null, null);
+            MqttSession session = manager.connect(connection, request("c-intent-expiry", false, 30)).session();
+
+            connection.recordDisconnect(new MqttDisconnectInfo((byte) 0x00, 60L));
+            manager.detach(connection);
+
+            assertEquals(60L, session.getSessionExpiryInterval());
+            assertTrue(session.isSessionPersistent());
         } finally {
             manager.shutdown();
         }

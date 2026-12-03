@@ -8,6 +8,7 @@ import lombok.extern.slf4j.Slf4j;
 import plus.jmqx.broker.cluster.ClusterReceiver;
 import plus.jmqx.broker.mqtt.MqttConfiguration;
 import plus.jmqx.broker.mqtt.channel.MqttConnection;
+import plus.jmqx.broker.mqtt.channel.MqttDisconnectInfo;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
 import plus.jmqx.broker.mqtt.channel.SessionStatus;
 import plus.jmqx.broker.mqtt.message.MessageWrapper;
@@ -64,6 +65,10 @@ public class MqttReceiveContext extends AbstractReceiveContext<MqttConfiguration
                             if (current == null || !connection.isCurrent(current)) {
                                 return;
                             }
+                            // 在入站事件循环同步记录 DISCONNECT 意图，避免 TCP 关闭先于 control 线程处理
+                            if (shouldRecordDisconnect(current, mqttMessage)) {
+                                connection.recordDisconnect(MqttDisconnectInfo.from(mqttMessage));
+                            }
                             this.accept(connection,
                                     new MessageWrapper<>(mqttMessage, System.currentTimeMillis(), Boolean.FALSE));
                         },
@@ -118,6 +123,22 @@ public class MqttReceiveContext extends AbstractReceiveContext<MqttConfiguration
             return;
         }
         this.getMessageDispatcher().dispatch(session, message, this);
+    }
+
+    /**
+     * 判断是否应同步记录 DISCONNECT 意图
+     * <p>
+     * 与 {@link #accept(MqttConnection, MessageWrapper)} 的 ONLINE 门禁保持一致：
+     * INIT 阶段被丢弃的 DISCONNECT 不能在会话转为 ONLINE 后错误抑制 Will。
+     *
+     * @param session 会话
+     * @param message 入站消息
+     * @return 是否记录
+     */
+    static boolean shouldRecordDisconnect(MqttSession session, MqttMessage message) {
+        return session != null
+                && message.fixedHeader().messageType() == MqttMessageType.DISCONNECT
+                && session.getStatus() == SessionStatus.ONLINE;
     }
 
     private void onInboundTerminalError(MqttSession session, Throwable err) {

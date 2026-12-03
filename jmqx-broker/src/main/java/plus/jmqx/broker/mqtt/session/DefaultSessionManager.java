@@ -15,6 +15,7 @@ import plus.jmqx.broker.config.ConnectMode;
 import plus.jmqx.broker.metrics.MetricsManagerHolder;
 import plus.jmqx.broker.mqtt.MqttConfiguration;
 import plus.jmqx.broker.mqtt.channel.MqttConnection;
+import plus.jmqx.broker.mqtt.channel.MqttDisconnectInfo;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
 import plus.jmqx.broker.mqtt.channel.SessionStatus;
 import plus.jmqx.broker.mqtt.context.ContextHolder;
@@ -192,18 +193,7 @@ public class DefaultSessionManager implements SessionManager {
             if (session.getStatus() != SessionStatus.ONLINE) {
                 return;
             }
-            if (reasonCode == 0x00) {
-                session.setWill(null);
-                session.setWillAt(0);
-            }
-            if (sessionExpiryOverride != null) {
-                if (session.getConnectSessionExpiry() == 0 && sessionExpiryOverride > 0) {
-                    log.warn("invalid DISCONNECT session expiry for [{}]: CONNECT had 0", session.getClientId());
-                } else {
-                    session.setSessionExpiryInterval(capExpiry(session.getProtocolVersion(), sessionExpiryOverride));
-                    session.setSessionPersistent(session.getSessionExpiryInterval() > 0);
-                }
-            }
+            applyDisconnectIntent(session, new MqttDisconnectInfo(reasonCode, sessionExpiryOverride));
             DetachReason reason = reasonCode == 0x00
                     ? DetachReason.NORMAL_DISCONNECT : DetachReason.DISCONNECT_WITH_WILL;
             detachInternal(session, reason);
@@ -228,7 +218,14 @@ public class DefaultSessionManager implements SessionManager {
             if (session.getMqttConnection() != connection) {
                 return;
             }
-            detachInternal(session, DetachReason.NETWORK_CLOSED);
+            MqttDisconnectInfo info = connection.getDisconnectInfo();
+            if (info != null) {
+                applyDisconnectIntent(session, info);
+                detachInternal(session, info.reasonCode() == 0x00
+                        ? DetachReason.NORMAL_DISCONNECT : DetachReason.DISCONNECT_WITH_WILL);
+            } else {
+                detachInternal(session, DetachReason.NETWORK_CLOSED);
+            }
         } finally {
             lock.unlock();
         }
@@ -261,6 +258,38 @@ public class DefaultSessionManager implements SessionManager {
     @Override
     public void shutdown() {
         expiryQueue.dispose();
+    }
+
+    /**
+     * 按 DISCONNECT 意图结算会话：0x00 清除 Will，并应用会话过期覆盖
+     *
+     * @param session 会话
+     * @param info    DISCONNECT 意图
+     */
+    private void applyDisconnectIntent(MqttSession session, MqttDisconnectInfo info) {
+        if (info.reasonCode() == 0x00) {
+            session.setWill(null);
+            session.setWillAt(0);
+        }
+        applyExpiryOverride(session, info.sessionExpiryOverride());
+    }
+
+    /**
+     * 应用 DISCONNECT 中的会话过期覆盖
+     *
+     * @param session               会话
+     * @param sessionExpiryOverride 会话过期秒数（可空）
+     */
+    private void applyExpiryOverride(MqttSession session, Long sessionExpiryOverride) {
+        if (sessionExpiryOverride == null) {
+            return;
+        }
+        if (session.getConnectSessionExpiry() == 0 && sessionExpiryOverride > 0) {
+            log.warn("invalid DISCONNECT session expiry for [{}]: CONNECT had 0", session.getClientId());
+            return;
+        }
+        session.setSessionExpiryInterval(capExpiry(session.getProtocolVersion(), sessionExpiryOverride));
+        session.setSessionPersistent(session.getSessionExpiryInterval() > 0);
     }
 
     private void detachInternal(MqttSession session, DetachReason reason) {
