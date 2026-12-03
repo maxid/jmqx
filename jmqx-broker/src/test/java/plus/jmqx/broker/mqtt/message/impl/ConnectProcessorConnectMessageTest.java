@@ -9,18 +9,20 @@ import plus.jmqx.broker.mqtt.message.dispatch.ConnectMessage;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * {@link ConnectProcessor#toConnectMessage} 须从 CONNECT 可变头拷贝 Keep Alive（秒）。
+ * {@link ConnectProcessor#toConnectMessage} 须使用会话上的有效 Keep Alive（秒），
+ * 即已应用 Server Keep Alive 覆盖后的值。
  */
 class ConnectProcessorConnectMessageTest {
 
     /**
-     * Keep Alive、clientId、username、协议名与级别均来自会话与 CONNECT 头。
+     * Keep Alive 取自会话有效值；clientId、username、协议名与级别来自会话与 CONNECT 头。
      */
     @Test
-    void copiesKeepAliveSecondsFromConnectHeader() {
+    void usesEffectiveSessionKeepAlive() {
         MqttSession session = new MqttSession();
         session.setClientId("dev-1");
         session.setUsername("user-1");
+        session.setKeepalive(45L);
         MqttConnectVariableHeader header = new MqttConnectVariableHeader(
                 MqttVersion.MQTT_3_1_1.protocolName(),
                 MqttVersion.MQTT_3_1_1.protocolLevel(),
@@ -36,6 +38,7 @@ class ConnectProcessorConnectMessageTest {
         assertEquals("user-1", message.getUsername());
         assertEquals("MQTT", message.getProtocolName());
         assertEquals(4, message.getVersion());
-        assertEquals(90, message.getKeepAlive());
+        // 会话上的有效值优先于 CONNECT 头中的客户端声明
+        assertEquals(45, message.getKeepAlive());
     }
 }

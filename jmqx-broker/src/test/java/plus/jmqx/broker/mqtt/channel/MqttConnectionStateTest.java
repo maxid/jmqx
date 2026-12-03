@@ -13,7 +13,6 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -123,22 +122,6 @@ class MqttConnectionStateTest {
             assertFalse(connection.write(MqttMessageBuilder.pongMessage(), true));
             // 普通写：首包提交失败仍保留重试，避免背压丢消息
             assertNotNull(ackManager.getAck(id));
-        } finally {
-            ackManager.stop();
-        }
-    }
-
-    @Test
-    void tryWriteCancelsRetryWhenFirstSubmitFails() {
-        TimeAckManager ackManager = new TimeAckManager(5, TimeUnit.SECONDS, 512);
-        try {
-            MqttConnection connection = MqttConnection.init(null, ackManager);
-            MqttSession session = connection.currentSession();
-            long id = session.generateId(MqttMessageType.PINGRESP, -1);
-
-            assertFalse(connection.tryWrite(MqttMessageBuilder.pongMessage(), true));
-            // 补发写：首包提交失败撤销重试，所有权交回调用方回填
-            assertNull(ackManager.getAck(id));
         } finally {
             ackManager.stop();
         }

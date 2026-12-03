@@ -401,20 +401,6 @@ public class MqttConnection {
     }
 
     /**
-     * 离线补发专用写
-     * <p>
-     * 首包未提交时撤销刚注册的重试并释放重试副本，消息所有权交回调用方回填，
-     * 避免补发失败后既有离线队列又有在途重试造成重复投递。
-     *
-     * @param mqttMessage 消息
-     * @param retry       是否注册重试
-     * @return true 首包已提交到连接；false 未提交（原消息已释放）
-     */
-    public boolean tryWrite(MqttMessage mqttMessage, boolean retry) {
-        return write(mqttMessage, retry, true, null);
-    }
-
-    /**
      * 写入实现
      * <p>
      * 入口守卫同时校验会话引用、接管标记与双向绑定：{@code superseded} 表示连接已被
@@ -512,7 +498,7 @@ public class MqttConnection {
             int size;
             try {
                 size = MqttPacketSize.publishSize(outbound, current.getProtocolVersion());
-            } catch (IllegalArgumentException e) {
+            } catch (RuntimeException e) {
                 log.warn("cannot compute PUBLISH size for [{}], drop packetId={}, topic={}: {}",
                         current.getClientId(), packetId, originalTopic, e.getMessage());
                 MetricsManagerHolder.get().recordDroppedMessage("outbound_packet_too_large");

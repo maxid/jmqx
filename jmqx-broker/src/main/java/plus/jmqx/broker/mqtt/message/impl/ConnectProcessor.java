@@ -267,6 +267,14 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
             }
             return;
         }
+        if (mqttVersion == MqttVersion.MQTT_5.protocolLevel()
+                && header.isWillFlag() && header.willQos() > capabilities.maximumQos()) {
+            // v5 Will QoS 不得高于服务端 Maximum QoS；v3 保持原行为（无该拒绝码）
+            MetricsManagerHolder.get().recordDroppedMessage("qos_not_supported");
+            rejected(source, placeholder, mqttVersion,
+                    MqttConnectReturnCode.CONNECTION_REFUSED_QOS_NOT_SUPPORTED);
+            return;
+        }
         MqttSession.Will will = parseWill(header, payload);
         long requestedExpiry = resolveSessionExpiry(header, mqttVersion, context.getConfiguration());
         long effectiveKeepAlive = effectiveKeepAlive(capabilities, header, mqttVersion);
@@ -421,7 +429,7 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
             Integer size = null;
             try {
                 size = MqttPacketSize.connAckSize(ack, mqttVersion);
-            } catch (IllegalArgumentException ignored) {
+            } catch (RuntimeException ignored) {
                 // 尺寸不可计算，predicate 已记录告警，此处仅保留 unknown
             }
             log.warn("CONNACK exceeds client Maximum Packet Size for [{}]: size={}, limit={}",
@@ -467,7 +475,7 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
         }
         try {
             return MqttPacketSize.connAckSize(ack, mqttVersion) > clientMaximumPacketSize;
-        } catch (IllegalArgumentException e) {
+        } catch (RuntimeException e) {
             log.warn("CONNACK size cannot be computed, failing closed: {}", e.toString());
             return true;
         }
@@ -683,7 +691,7 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
                 .username(session.getUsername())
                 .protocolName(header.name())
                 .version(header.version())
-                .keepAlive(header.keepAliveTimeSeconds())
+                .keepAlive((int) session.getKeepalive())
                 .build();
     }
 }
