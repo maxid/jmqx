@@ -1236,12 +1236,8 @@ Expected: 编译失败，提示 `isQos2Duplicate` 不存在。
                 MqttConnection.InboundQuota quota = source.isV5() && qos > 0
                         ? source.tryAcquireInbound(packetId) : MqttConnection.InboundQuota.ACQUIRED;
                 if (quota == MqttConnection.InboundQuota.DUPLICATE) {
-                    // packetId 已在途：不重复扇出，按 QoS 回 ACK
-                    if (qos == 1) {
-                        session.write(MqttMessageBuilder.publishAckMessage(packetId), false);
-                    } else {
-                        session.write(MqttMessageBuilder.publishRecMessage(packetId), false);
-                    }
+                    // 原在途报文会完成 ACK；此处抢先回成功会在 ACL 慢路径下导致 QoS2 丢消息
+                    MetricsManagerHolder.get().recordDroppedMessage("inbound_duplicate_inflight");
                     return;
                 }
                 if (quota == MqttConnection.InboundQuota.EXCEEDED) {
@@ -1401,7 +1397,7 @@ import plus.jmqx.broker.mqtt.channel.MqttConnection;
 
 ```java
                 MqttConnection pubrelSource = wrapper.getConnection();
-                if (pubrelSource != null) {
+                if (pmsg != null && pubrelSource != null) {
                     pubrelSource.releaseInbound(header2.messageId());
                 }
 ```
