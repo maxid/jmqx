@@ -93,6 +93,26 @@ public class MqttConfiguration implements Configuration {
      */
     private Integer             messageMaxSize       = 4194304;
     /**
+     * 服务端入站 Receive Maximum（1..65535；0 归一化为 65535）
+     */
+    private Integer             receiveMaximum        = 65535;
+    /**
+     * 服务端支持的最大 QoS（0/1/2；越界归一化为 2）
+     */
+    private Integer             maximumQos            = 2;
+    /**
+     * 服务端 Topic Alias 上限（入站与出站分配上限，0..65535）
+     */
+    private Integer             topicAliasMaximum     = 16;
+    /**
+     * 服务端覆盖 Keep Alive（秒）：null=不覆盖，0=禁用，>0=覆盖值
+     */
+    private Long                serverKeepAliveSeconds;
+    /**
+     * 每会话出站待发队列上限，0=不限制
+     */
+    private Integer             maxPendingMessages    = 10000;
+    /**
      * 全局读写大小限制
      */
     private String              globalReadWriteSize  = "10000000,100000000";
