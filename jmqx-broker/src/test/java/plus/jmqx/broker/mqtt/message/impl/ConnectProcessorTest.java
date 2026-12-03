@@ -16,6 +16,7 @@ import plus.jmqx.broker.mqtt.session.ConnectRequest;
 import plus.jmqx.broker.mqtt.session.DefaultSessionManager;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -32,6 +33,21 @@ class ConnectProcessorTest {
         // wrapper 记录的是本次报文来源连接，优先级高于会话当前绑定（可能已被 takeover）
         assertSame(wrapper, ConnectProcessor.sourceConnection(wrapper, session));
         assertSame(successor, ConnectProcessor.sourceConnection(null, session));
+    }
+
+    @Test
+    void closeBroadcastRequiresEnabledClusterAndCurrentConnection() {
+        MqttConfiguration config = new MqttConfiguration();
+        MqttConnection connection = MqttConnection.init(null, null);
+        MqttSession session = connection.currentSession();
+
+        assertFalse(ConnectProcessor.shouldBroadcastClose(config, connection, session));
+
+        config.getClusterConfig().setEnabled(true);
+        assertTrue(ConnectProcessor.shouldBroadcastClose(config, connection, session));
+
+        connection.markSuperseded();
+        assertFalse(ConnectProcessor.shouldBroadcastClose(config, connection, session));
     }
 
     @Test

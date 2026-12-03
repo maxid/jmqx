@@ -11,6 +11,7 @@ import io.netty.handler.codec.mqtt.MqttQoS;
 import io.netty.handler.codec.mqtt.MqttVersion;
 import lombok.extern.slf4j.Slf4j;
 import plus.jmqx.broker.cluster.ClusterMessage;
+import plus.jmqx.broker.cluster.ClusterRegistry;
 import plus.jmqx.broker.concurrent.SchedulerTasks;
 import plus.jmqx.broker.config.ConnectMode;
 import plus.jmqx.broker.metrics.MetricsManagerHolder;
@@ -215,7 +216,10 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
                                       MqttConnectPayload payload, String clientId, String assignedClientId,
                                       String username, String eventClientId, String eventUsername,
                                       byte mqttVersion) {
-        placeholder.disposableClose();
+        // 只取消本次报文来源连接的 pre-auth 定时器：共享会话可能已被接管，其当前绑定属于后继连接
+        if (source != null) {
+            source.cancelDelayClose();
+        }
 
         // 连接准入：新 clientId 才占用连接容量；恢复已有会话（含离线）不重复占位
         SessionRegistry registry = context.getSessionRegistry();
@@ -298,12 +302,6 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
                 }
             });
         }
-
-        CloseMqttMessage closeMqttMessage = new CloseMqttMessage();
-        closeMqttMessage.setClientId(clientId);
-        SchedulerTasks.subscribeOnCluster(contextHolder(),
-                        context.getClusterRegistry().spreadPublishMessage(new ClusterMessage(closeMqttMessage)))
-                .subscribe();
 
         if (assignedClientId != null) {
             MetricsManagerHolder.get().recordAssignedClientId();
@@ -391,11 +389,40 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
                 && mqttVersion != MqttVersion.MQTT_3_1.protocolLevel();
         MqttConnAckMessage ack = MqttMessageBuilder.connectAckMessage(
                 MqttConnectReturnCode.CONNECTION_ACCEPTED, mqttVersion, sessionPresent, extra);
-        connection.write(ack, false);
+        if (!connection.write(ack, false)) {
+            return;
+        }
         if (!connection.isCurrent(session)) {
             return;
         }
+        // CONNACK 仅入队、无 flush 屏障；集群 Close 仍异步发送，远端时序不保证。
+        // 此顺序只保证：不会对已失去会话绑定的连接广播 Close。
+        ClusterRegistry registry = context.getClusterRegistry();
+        if (registry != null && shouldBroadcastClose(context.getConfiguration(), connection, session)) {
+            CloseMqttMessage closeMqttMessage = new CloseMqttMessage();
+            closeMqttMessage.setClientId(session.getClientId());
+            SchedulerTasks.subscribeOnCluster(contextHolder(),
+                            registry.spreadPublishMessage(new ClusterMessage(closeMqttMessage)))
+                    .subscribe();
+        }
         sendOfflineMessage(context.getSessionManager(), context.getMessageRegistry(), session, connection);
+    }
+
+    /**
+     * 是否需要向集群广播 Close
+     * <p>
+     * 仅在集群启用且来源连接仍是该会话的当前绑定时广播；否则可能销毁远端旧会话，
+     * 或在 takeover 后误伤后继连接。
+     *
+     * @param config  MQTT 配置
+     * @param source  来源连接
+     * @param session 会话
+     * @return true 表示应广播
+     */
+    static boolean shouldBroadcastClose(MqttConfiguration config, MqttConnection source, MqttSession session) {
+        return config != null && config.getClusterConfig() != null
+                && config.getClusterConfig().isEnabled()
+                && source != null && source.isCurrent(session);
     }
 
     static void sendOfflineMessage(SessionManager sessionManager, MessageRegistry messageRegistry,

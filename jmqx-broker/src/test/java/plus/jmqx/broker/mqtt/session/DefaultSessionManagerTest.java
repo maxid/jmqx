@@ -1,6 +1,8 @@
 package plus.jmqx.broker.mqtt.session;
 
 import io.netty.handler.codec.mqtt.MqttConnectReturnCode;
+import io.netty.handler.codec.mqtt.MqttMessage;
+import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import io.netty.handler.codec.mqtt.MqttQoS;
 import io.netty.handler.codec.mqtt.MqttVersion;
 import org.junit.jupiter.api.Test;
@@ -15,6 +17,7 @@ import plus.jmqx.broker.mqtt.registry.impl.DefaultMessageRegistry;
 import plus.jmqx.broker.mqtt.registry.impl.DefaultSessionRegistry;
 import plus.jmqx.broker.mqtt.registry.impl.DefaultTopicRegistry;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -658,10 +661,26 @@ class DefaultSessionManagerTest {
     }
 
     @Test
-    void reconnectAfterExpiryPublishesDueWillAndDestroys() {
+    void reconnectAfterExpiredSessionPublishesDueWill() {
         MqttConfiguration config = config();
         config.setSessionExpirySweepIntervalMillis(60_000L);
-        DefaultSessionManager manager = manager(config);
+        DefaultTopicRegistry topics = new DefaultTopicRegistry();
+        DefaultSessionManager manager = new DefaultSessionManager(config, new DefaultSessionRegistry(),
+                topics, new DefaultMessageRegistry(), null, session -> {
+        });
+        List<MqttMessage> captured = new ArrayList<>();
+        MqttSession subscriber = new MqttSession() {
+            @Override
+            public boolean write(MqttMessage message, boolean retry) {
+                captured.add(message);
+                return true;
+            }
+        };
+        subscriber.setClientId("sub-exp-will");
+        subscriber.setTopics(ConcurrentHashMap.newKeySet());
+        subscriber.setStatus(SessionStatus.ONLINE);
+        subscriber.setProtocolVersion(MqttVersion.MQTT_5.protocolLevel());
+        topics.registrySubscribeTopic("w/expired", subscriber, MqttQoS.AT_MOST_ONCE);
         try {
             MqttConnection first = MqttConnection.init(null, null);
             MqttSession old = manager.connect(first, request("c-exp-will", false, 1)).session();
@@ -674,15 +693,17 @@ class DefaultSessionManagerTest {
             old.setStatus(SessionStatus.ONLINE);
             manager.detach(first);
             old.setExpireAt(System.currentTimeMillis() - 1);
-            old.setWillAt(System.currentTimeMillis() - 1);
 
             MqttConnection second = MqttConnection.init(null, null);
             ConnectResult result = manager.connect(second, request("c-exp-will", false, 30));
 
             assertFalse(result.sessionPresent());
             assertEquals(SessionStatus.DESTROYED, old.getStatus());
-            assertNull(old.getWill());
-            assertEquals(0, old.getWillAt());
+            assertEquals(1, captured.size());
+            MqttPublishMessage publish = (MqttPublishMessage) captured.get(0);
+            assertEquals("w/expired", publish.variableHeader().topicName());
+            assertEquals(1, publish.payload().readableBytes());
+            assertEquals(1, publish.payload().getByte(0));
         } finally {
             manager.shutdown();
         }
