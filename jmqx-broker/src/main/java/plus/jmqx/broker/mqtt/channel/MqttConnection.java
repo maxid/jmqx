@@ -3,6 +3,7 @@ package plus.jmqx.broker.mqtt.channel;
 import io.netty.handler.codec.mqtt.MqttFixedHeader;
 import io.netty.handler.codec.mqtt.MqttMessage;
 import io.netty.handler.codec.mqtt.MqttMessageIdVariableHeader;
+import io.netty.handler.codec.mqtt.MqttMessageType;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import io.netty.handler.codec.mqtt.MqttPublishVariableHeader;
 import io.netty.handler.codec.mqtt.MqttVersion;
@@ -13,6 +14,7 @@ import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
 import plus.jmqx.broker.mqtt.retry.Ack;
 import plus.jmqx.broker.mqtt.retry.RetryAck;
 import plus.jmqx.broker.mqtt.retry.TimeAckManager;
+import plus.jmqx.broker.mqtt.session.PublishResult;
 import plus.jmqx.broker.mqtt.session.ServerCapabilities;
 import plus.jmqx.broker.mqtt.util.MessageUtils;
 import reactor.core.Disposable;
@@ -331,6 +333,60 @@ public class MqttConnection {
             MessageUtils.safeRelease(mqttMessage);
         }
         return submitted;
+    }
+
+    /**
+     * 出站 PUBLISH 入口（B2：绑定校验、QoS0 直发、QoS>0 注册重试）
+     *
+     * @param message 发布消息
+     * @return 发送结果
+     */
+    public PublishResult sendPublish(MqttPublishMessage message) {
+        MqttSession current = this.session;
+        if (current == null || superseded || current.getMqttConnection() != this) {
+            MessageUtils.safeRelease(message);
+            return PublishResult.NOT_OWNER;
+        }
+        if (Boolean.TRUE.equals(current.getIsCluster()) && !current.active()) {
+            MessageUtils.safeRelease(message);
+            return PublishResult.NOT_OWNER;
+        }
+        if (message.fixedHeader().qosLevel().value() == 0) {
+            if (submit(message)) {
+                return PublishResult.SUBMITTED;
+            }
+            MessageUtils.safeRelease(message);
+            return PublishResult.NOT_OWNER;
+        }
+        int packetId = message.variableHeader().packetId();
+        MqttMessage reply = null;
+        Ack ack = null;
+        if (timeAckManager != null) {
+            MqttMessage retryReply = getReplyMqttMessage(message);
+            reply = retryReply;
+            ack = new RetryAck(current.generateId(MqttMessageType.PUBLISH, packetId),
+                    5, 5, () -> submit(retryReply), timeAckManager,
+                    () -> MessageUtils.safeRelease(retryReply));
+            ack.start();
+        }
+        if (submit(message)) {
+            return PublishResult.SUBMITTED;
+        }
+        if (ack != null) {
+            ack.stop();
+        }
+        if (reply != null) {
+            MessageUtils.safeRelease(reply);
+        }
+        return PublishResult.NOT_SENT;
+    }
+
+    /**
+     * 解除出站别名固定（B2 没有别名表；B3 Task 13 替换为实际实现）
+     *
+     * @param packetId 报文标识
+     */
+    public void releaseOutboundAlias(int packetId) {
     }
 
     /**

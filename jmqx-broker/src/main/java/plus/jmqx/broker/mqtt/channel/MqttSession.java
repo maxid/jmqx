@@ -5,22 +5,30 @@ import io.netty.handler.codec.mqtt.MqttMessage;
 import io.netty.handler.codec.mqtt.MqttMessageType;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import io.netty.handler.codec.mqtt.MqttQoS;
+import lombok.AccessLevel;
 import lombok.Builder;
 import lombok.Data;
 import lombok.Getter;
 import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
+import plus.jmqx.broker.metrics.MetricsManagerHolder;
+import plus.jmqx.broker.mqtt.message.SessionMessage;
 import plus.jmqx.broker.mqtt.retry.TimeAckManager;
 import plus.jmqx.broker.mqtt.session.ConnectRequest;
+import plus.jmqx.broker.mqtt.session.PublishResult;
+import plus.jmqx.broker.mqtt.session.ServerCapabilities;
 import plus.jmqx.broker.mqtt.topic.SubscribeTopic;
 import plus.jmqx.broker.mqtt.util.MessageUtils;
 import reactor.core.Disposable;
 import reactor.netty.Connection;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
@@ -111,6 +119,60 @@ public class MqttSession {
 
     @JsonIgnore
     private volatile TimeAckManager timeAckManager;
+
+    /**
+     * 出站流控状态锁
+     */
+    @JsonIgnore
+    @Getter(AccessLevel.NONE)
+    @lombok.EqualsAndHashCode.Exclude
+    @lombok.ToString.Exclude
+    private transient final Object outboundLock = new Object();
+
+    /**
+     * 客户端 Receive Maximum 约束下已提交的 QoS&gt;0 报文标识
+     */
+    @JsonIgnore
+    @Getter(AccessLevel.NONE)
+    @lombok.EqualsAndHashCode.Exclude
+    @lombok.ToString.Exclude
+    private transient final Set<Integer> outboundInflight = ConcurrentHashMap.newKeySet();
+
+    /**
+     * 待发 PUBLISH FIFO 队列（存副本，不持有 ByteBuf）
+     */
+    @JsonIgnore
+    @Getter(AccessLevel.NONE)
+    @lombok.EqualsAndHashCode.Exclude
+    @lombok.ToString.Exclude
+    private transient final java.util.ArrayDeque<SessionMessage> outboundPending = new java.util.ArrayDeque<>();
+
+    /**
+     * 客户端声明的 Receive Maximum，服务端出站 QoS&gt;0 在途配额
+     */
+    @JsonIgnore
+    @Getter(AccessLevel.NONE)
+    @lombok.EqualsAndHashCode.Exclude
+    @lombok.ToString.Exclude
+    private volatile int clientReceiveMaximum = ServerCapabilities.DEFAULT_RECEIVE_MAXIMUM;
+
+    /**
+     * 出站待发队列上限（0=不限制）
+     */
+    @JsonIgnore
+    @Getter(AccessLevel.NONE)
+    @lombok.EqualsAndHashCode.Exclude
+    @lombok.ToString.Exclude
+    private volatile int maxPendingMessages = 10000;
+
+    /**
+     * 是否已调度 drain 重试任务，避免同一时刻重复调度
+     */
+    @JsonIgnore
+    @Getter(AccessLevel.NONE)
+    @lombok.EqualsAndHashCode.Exclude
+    @lombok.ToString.Exclude
+    private transient boolean drainScheduled;
 
     /**
      * 初始化 MQTT 连接会话（兼容旧入口）
@@ -222,6 +284,236 @@ public class MqttSession {
     }
 
     /**
+     * 配置出站流控参数
+     *
+     * @param clientReceiveMaximum 客户端 Receive Maximum，非法值回退默认
+     * @param maxPendingMessages   待发队列上限，0=不限制
+     */
+    public void configureOutbound(int clientReceiveMaximum, int maxPendingMessages) {
+        this.clientReceiveMaximum = clientReceiveMaximum < 1
+                ? ServerCapabilities.DEFAULT_RECEIVE_MAXIMUM
+                : Math.min(clientReceiveMaximum, ServerCapabilities.DEFAULT_RECEIVE_MAXIMUM);
+        this.maxPendingMessages = Math.max(0, maxPendingMessages);
+    }
+
+    /**
+     * 出站 PUBLISH 入口
+     * <p>
+     * QoS0 直接交给连接；QoS&gt;0 受客户端 Receive Maximum 与待发 FIFO 约束。
+     *
+     * @param message 发布消息
+     * @return 发送结果
+     */
+    public PublishResult sendPublish(MqttPublishMessage message) {
+        MqttConnection current = this.mqttConnection;
+        if (current == null) {
+            MessageUtils.safeRelease(message);
+            return PublishResult.NOT_OWNER;
+        }
+        if (message.fixedHeader().qosLevel().value() == 0) {
+            return current.sendPublish(message);
+        }
+        synchronized (outboundLock) {
+            if (!outboundPending.isEmpty() || outboundInflight.size() >= clientReceiveMaximum) {
+                return enqueue(message);
+            }
+            int packetId = message.variableHeader().packetId();
+            PublishResult result = current.sendPublish(message);
+            if (result == PublishResult.SUBMITTED) {
+                outboundInflight.add(packetId);
+                return PublishResult.SUBMITTED;
+            }
+            if (result == PublishResult.NOT_SENT) {
+                return enqueue(message);
+            }
+            return result == PublishResult.TOO_LARGE ? PublishResult.TOO_LARGE : PublishResult.NOT_OWNER;
+        }
+    }
+
+    /**
+     * 主动排空待发队列
+     */
+    public void drainOutbound() {
+        synchronized (outboundLock) {
+            drainOutboundLocked();
+        }
+    }
+
+    /**
+     * 处理出站 ACK，释放配额并继续排空待发队列
+     *
+     * @param packetId 报文标识
+     */
+    public void onOutboundAck(int packetId) {
+        onOutboundAck(packetId, null);
+    }
+
+    /**
+     * 处理出站 ACK，释放配额并继续排空待发队列
+     *
+     * @param packetId 报文标识
+     * @param source   收到 ACK 的连接（可空，默认会话当前连接）
+     */
+    public void onOutboundAck(int packetId, MqttConnection source) {
+        synchronized (outboundLock) {
+            if (!outboundInflight.remove(packetId)) {
+                return;
+            }
+            MqttConnection owner = source != null ? source : mqttConnection;
+            if (owner != null) {
+                owner.releaseOutboundAlias(packetId);
+            }
+            drainOutboundLocked();
+        }
+    }
+
+    /**
+     * 重试耗尽时释放出站配额
+     *
+     * @param packetId 报文标识
+     * @param owner    原持有配额的连接（可空）
+     */
+    public void onOutboundRetryExhausted(int packetId, MqttConnection owner) {
+        synchronized (outboundLock) {
+            if (outboundInflight.remove(packetId) && owner != null) {
+                owner.releaseOutboundAlias(packetId);
+            }
+            drainOutboundLocked();
+        }
+    }
+
+    /**
+     * 解绑前取出待发消息，并清空待发与在途状态
+     *
+     * @return 待发消息副本列表
+     */
+    public List<SessionMessage> drainPendingForDetach() {
+        synchronized (outboundLock) {
+            List<SessionMessage> pending = new ArrayList<>(outboundPending);
+            outboundPending.clear();
+            outboundInflight.clear();
+            return pending;
+        }
+    }
+
+    /**
+     * 清空出站在途配额（takeover 时保留待发队列）
+     */
+    public void clearOutboundInflight() {
+        synchronized (outboundLock) {
+            outboundInflight.clear();
+        }
+    }
+
+    /**
+     * 清空出站待发队列与在途配额
+     */
+    public void clearOutbound() {
+        synchronized (outboundLock) {
+            outboundPending.clear();
+            outboundInflight.clear();
+        }
+    }
+
+    /**
+     * 待发队列深度
+     *
+     * @return 待发消息数
+     */
+    public int pendingCount() {
+        synchronized (outboundLock) {
+            return outboundPending.size();
+        }
+    }
+
+    /**
+     * 出站在途配额数
+     *
+     * @return 在途消息数
+     */
+    public int inflightCount() {
+        synchronized (outboundLock) {
+            return outboundInflight.size();
+        }
+    }
+
+    /**
+     * 将消息副本转入待发队列并释放原消息
+     *
+     * @param message 发布消息
+     * @return 入队结果；队列已满时返回 NOT_OWNER
+     */
+    private PublishResult enqueue(MqttPublishMessage message) {
+        int limit = maxPendingMessages;
+        if (limit > 0 && outboundPending.size() >= limit) {
+            log.warn("outbound pending queue full for [{}], max={}, dropping topic={}",
+                    clientId, limit, message.variableHeader().topicName());
+            MetricsManagerHolder.get().recordDroppedMessage("outbound_pending_full");
+            MessageUtils.safeRelease(message);
+            return PublishResult.NOT_OWNER;
+        }
+        outboundPending.addLast(SessionMessage.of(clientId, message));
+        MessageUtils.safeRelease(message);
+        scheduleDrainRetryLocked();
+        return PublishResult.SUBMITTED;
+    }
+
+    /**
+     * 在持锁状态下按 FIFO 顺序排空待发队列
+     */
+    private void drainOutboundLocked() {
+        while (!outboundPending.isEmpty() && outboundInflight.size() < clientReceiveMaximum) {
+            MqttConnection current = this.mqttConnection;
+            if (current == null || !current.isCurrent(this)) {
+                return;
+            }
+            SessionMessage next = outboundPending.peekFirst();
+            if (next == null) {
+                return;
+            }
+            MqttPublishMessage message = next.toPublishMessage(this);
+            int packetId = message.variableHeader().packetId();
+            PublishResult result = current.sendPublish(message);
+            if (result == PublishResult.SUBMITTED) {
+                outboundPending.pollFirst();
+                outboundInflight.add(packetId);
+                continue;
+            }
+            if (result == PublishResult.TOO_LARGE) {
+                outboundPending.pollFirst();
+                continue;
+            }
+            if (result == PublishResult.NOT_SENT) {
+                MessageUtils.safeRelease(message);
+                scheduleDrainRetryLocked();
+                return;
+            }
+            return;
+        }
+    }
+
+    /**
+     * 调度一次 1 秒后的 drain 重试（必须持锁调用）
+     */
+    private void scheduleDrainRetryLocked() {
+        if (drainScheduled || timeAckManager == null) {
+            return;
+        }
+        drainScheduled = true;
+        try {
+            timeAckManager.newTimeout(timeout -> {
+                synchronized (outboundLock) {
+                    drainScheduled = false;
+                    drainOutboundLocked();
+                }
+            }, 1, TimeUnit.SECONDS);
+        } catch (RuntimeException e) {
+            drainScheduled = false;
+            log.warn("schedule outbound drain retry failed for [{}]", clientId, e);
+        }
+    }
+
+    /**
      * 缓存 QoS 2 消息
      *
      * @param messageId      消息 ID
@@ -327,7 +619,7 @@ public class MqttSession {
                 atomicInteger.compareAndSet(value, 0);
                 continue;
             }
-            if (!qos2MsgCache.containsKey(value)) {
+            if (!qos2MsgCache.containsKey(value) && !outboundInflight.contains(value)) {
                 return value;
             }
             if (qos2MsgCache.size() >= MAX_PACKET_ID) {
@@ -357,6 +649,9 @@ public class MqttSession {
      * @return true 首包已提交到连接；false 未提交（消息已释放）
      */
     public boolean write(MqttMessage mqttMessage, boolean retry) {
+        if (mqttMessage instanceof MqttPublishMessage publishMessage) {
+            return sendPublish(publishMessage) == PublishResult.SUBMITTED;
+        }
         MqttConnection current = this.mqttConnection;
         if (current == null) {
             MessageUtils.safeRelease(mqttMessage);

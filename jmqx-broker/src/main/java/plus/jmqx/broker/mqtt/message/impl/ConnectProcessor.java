@@ -310,6 +310,8 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
         if (mqttConfig.getMaxInflightQos2() != null && mqttConfig.getMaxInflightQos2() > 0) {
             session.setMaxInflightQos2(mqttConfig.getMaxInflightQos2());
         }
+        session.configureOutbound(clientProperties.receiveMaximum(),
+                maxPendingMessages(context.getConfiguration()));
 
         long idleTimeout = session.getKeepalive() * MILLI_SECOND_PERIOD << 1;
         if (idleTimeout > 0 && source.getConnection() != null) {
