@@ -1924,13 +1924,27 @@ import plus.jmqx.broker.mqtt.session.PublishResult;
     }
 ```
 
-修改 `generateMessageId` 的可用性判断：
+修改 `generateMessageId` 的可用性判断，并加有界扫描避免 ID 耗尽死循环：
 
 ```java
+    public int generateMessageId() {
+        for (int attempts = 0; attempts < MAX_PACKET_ID; attempts++) {
+            int value = atomicInteger.incrementAndGet();
+            if (value > MAX_PACKET_ID) {
+                atomicInteger.compareAndSet(value, 0);
+                continue;
+            }
             if (!qos2MsgCache.containsKey(value) && !outboundInflight.contains(value)) {
                 return value;
             }
+        }
+        log.warn("all packet IDs in use for [{}] ({}), skip publish", clientId, MAX_PACKET_ID);
+        return -1;
+    }
 ```
+
+同时修正 `SessionMessage.toPublishMessage`：packetId < 0 时必须把 deliveryQos 降为 QoS0，不能发出 QoS>0/packetId=0 的非法报文。
+
 
 修改 `write`，把 PUBLISH 路由到 `sendPublish`：
 
