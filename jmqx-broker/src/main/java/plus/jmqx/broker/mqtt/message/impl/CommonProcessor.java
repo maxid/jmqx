@@ -115,8 +115,13 @@ public class CommonProcessor extends NamespceMessageProcessor<MqttMessage> {
             case PUBREC:
                 // QoS 2 step 1
                 MqttMessageIdVariableHeader header1 = (MqttMessageIdVariableHeader) message.variableHeader();
-                Ack ack1 = context.getTimeAckManager().getAck(session.generateId(MqttMessageType.PUBLISH, header1.messageId()));
+                Ack ack1 = context.getTimeAckManager().getAck(
+                        session.generateId(MqttMessageType.PUBLISH, header1.messageId()));
                 Optional.ofNullable(ack1).ifPresent(Ack::stop);
+                if (isFailedPubRec(message)) {
+                    session.onOutboundAck(header1.messageId(), wrapper.getConnection());
+                    break;
+                }
                 session.write(MqttMessageBuilder.publishRelMessage(header1.messageId()), true);
                 break;
             case PUBREL:
@@ -155,13 +160,28 @@ public class CommonProcessor extends NamespceMessageProcessor<MqttMessage> {
             case PUBCOMP:
                 // QoS 2 step 3
                 MqttMessageIdVariableHeader header3 = (MqttMessageIdVariableHeader) message.variableHeader();
-                Ack ack3 = context.getTimeAckManager().getAck(session.generateId(MqttMessageType.PUBREL, header3.messageId()));
+                Ack ack3 = context.getTimeAckManager().getAck(
+                        session.generateId(MqttMessageType.PUBREL, header3.messageId()));
                 Optional.ofNullable(ack3).ifPresent(Ack::stop);
+                session.onOutboundAck(header3.messageId(), wrapper.getConnection());
                 break;
             case PINGRESP:
             default:
                 break;
         }
+    }
+
+    /**
+     * 判断 PUBREC 是否为失败原因码
+     *
+     * @param message PUBREC
+     * @return reason code >= 0x80
+     */
+    static boolean isFailedPubRec(io.netty.handler.codec.mqtt.MqttMessage message) {
+        if (message.variableHeader() instanceof io.netty.handler.codec.mqtt.MqttPubReplyMessageVariableHeader reply) {
+            return (reply.reasonCode() & 0xFF) >= 0x80;
+        }
+        return false;
     }
 
     /**

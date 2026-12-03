@@ -63,6 +63,7 @@ public class PublishAckProcessor extends NamespceMessageProcessor<MqttPubAckMess
         int messageId = header.messageId();
         Ack ack = context.getTimeAckManager().getAck(session.generateId(MqttMessageType.PUBLISH, messageId));
         Optional.ofNullable(ack).ifPresent(Ack::stop);
+        session.onOutboundAck(messageId, wrapper.getConnection());
     }
 
 }
