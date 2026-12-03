@@ -12,10 +12,12 @@ import plus.jmqx.broker.mqtt.channel.MqttConnection;
 import plus.jmqx.broker.mqtt.channel.MqttDisconnectInfo;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
 import plus.jmqx.broker.mqtt.channel.SessionStatus;
+import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
 import plus.jmqx.broker.mqtt.message.SessionMessage;
 import plus.jmqx.broker.mqtt.registry.impl.DefaultMessageRegistry;
 import plus.jmqx.broker.mqtt.registry.impl.DefaultSessionRegistry;
 import plus.jmqx.broker.mqtt.registry.impl.DefaultTopicRegistry;
+import plus.jmqx.broker.mqtt.util.MessageUtils;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -628,15 +630,70 @@ class DefaultSessionManagerTest {
             MqttConnection first = MqttConnection.init(null, null);
             MqttSession session = manager.connect(first, request("queue-takeover", false, 30)).session();
             session.configureOutbound(1, 10);
-            session.sendPublish(plus.jmqx.broker.mqtt.message.MqttMessageBuilder.publishMessage(
+            // 用会返回 SUBMITTED 的假连接写入首条消息，形成真实在途配额
+            SubmittingConnection owner = new SubmittingConnection();
+            owner.attach(session);
+            session.sendPublish(MqttMessageBuilder.publishMessage(
                     false, MqttQoS.AT_LEAST_ONCE, 1, "q/t",
                     io.netty.buffer.Unpooled.wrappedBuffer(new byte[]{1})));
+            // 配额已满，第二条消息进入待发队列
+            session.sendPublish(MqttMessageBuilder.publishMessage(
+                    false, MqttQoS.AT_LEAST_ONCE, 2, "q/t",
+                    io.netty.buffer.Unpooled.wrappedBuffer(new byte[]{2})));
+
+            assertEquals(1, session.inflightCount());
+            assertEquals(1, session.pendingCount());
 
             MqttConnection second = MqttConnection.init(null, null);
             manager.connect(second, request("queue-takeover", false, 30));
 
             assertEquals(1, session.pendingCount());
             assertEquals(0, session.inflightCount());
+        } finally {
+            manager.shutdown();
+        }
+    }
+
+    @Test
+    void destroyClearsOutboundQueue() {
+        DefaultSessionManager manager = manager(config());
+        try {
+            MqttConnection connection = MqttConnection.init(null, null);
+            MqttSession session = manager.connect(connection, request("queue-destroy", false, 30)).session();
+            session.configureOutbound(1, 10);
+            session.sendPublish(MqttMessageBuilder.publishMessage(
+                    false, MqttQoS.AT_LEAST_ONCE, 1, "q/t",
+                    io.netty.buffer.Unpooled.wrappedBuffer(new byte[]{1})));
+            assertEquals(1, session.pendingCount());
+
+            manager.destroy(session, SessionManager.DestroyReason.CLUSTER_CLOSE);
+
+            assertEquals(0, session.pendingCount());
+            assertEquals(0, session.inflightCount());
+        } finally {
+            manager.shutdown();
+        }
+    }
+
+    @Test
+    void nonPersistentDetachDiscardsPendingMessages() {
+        DefaultMessageRegistry messages = new DefaultMessageRegistry();
+        DefaultSessionManager manager = new DefaultSessionManager(config(), new DefaultSessionRegistry(),
+                new DefaultTopicRegistry(), messages, null, session -> {
+        });
+        try {
+            MqttConnection connection = MqttConnection.init(null, null);
+            MqttSession session = manager.connect(connection, request("queue-detach-np", false, 0)).session();
+            session.configureOutbound(1, 10);
+            session.sendPublish(MqttMessageBuilder.publishMessage(
+                    false, MqttQoS.AT_LEAST_ONCE, 1, "q/t",
+                    io.netty.buffer.Unpooled.wrappedBuffer(new byte[]{1})));
+            assertEquals(1, session.pendingCount());
+
+            manager.detach(connection);
+
+            assertTrue(messages.getSessionMessage("queue-detach-np").isEmpty());
+            assertEquals(0, session.pendingCount());
         } finally {
             manager.shutdown();
         }
@@ -751,6 +808,22 @@ class DefaultSessionManagerTest {
             assertEquals(1, publish.payload().getByte(0));
         } finally {
             manager.shutdown();
+        }
+    }
+
+    /**
+     * 始终报告 PUBLISH 已提交的假连接，用于构造真实出站在途配额
+     */
+    private static final class SubmittingConnection extends MqttConnection {
+
+        private SubmittingConnection() {
+            super(null, null);
+        }
+
+        @Override
+        public PublishResult sendPublish(MqttPublishMessage message) {
+            MessageUtils.safeRelease(message);
+            return PublishResult.SUBMITTED;
         }
     }
 

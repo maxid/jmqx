@@ -389,3 +389,4 @@ public enum PublishResult {
 - 已发出未确认的 QoS1/2 消息不跨重连重发，沿用 Phase A 限制。
 - 出站别名 LRU 固定，不提供可插拔策略。
 - `MqttPacketSize` 只覆盖本仓库出站属性类型；若自定义拦截器注入未知属性，无法确认大小时记录告警并丢弃该消息（不放行超限风险）。
+- `detach` 窗口内（状态已置 OFFLINE、待发队列尚未转入离线队列）到达的扇出消息可能先于旧 pending 入离线队列，重连回放顺序为尽力而为；该窗口不丢消息（除既有 check-then-write 竞态外）。

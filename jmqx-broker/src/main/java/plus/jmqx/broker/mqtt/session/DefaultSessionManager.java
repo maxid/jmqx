@@ -331,6 +331,7 @@ public class DefaultSessionManager implements SessionManager {
         session.setStatus(SessionStatus.OFFLINE);
         session.setGeneration(session.getGeneration() + 1);
         session.clearConnectionState();
+        // 先置 OFFLINE 再转离线队列：窗口内新消息可能排在旧 pending 之前，顺序为尽力而为
         List<SessionMessage> pending = session.drainPendingForDetach();
         if (session.isSessionPersistent()) {
             requeue(session, pending);
