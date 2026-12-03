@@ -5,8 +5,10 @@ import io.netty.handler.codec.mqtt.MqttMessage;
 import io.netty.handler.codec.mqtt.MqttMessageIdVariableHeader;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import io.netty.handler.codec.mqtt.MqttPublishVariableHeader;
+import io.netty.handler.codec.mqtt.MqttVersion;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
+import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
 import plus.jmqx.broker.mqtt.retry.Ack;
 import plus.jmqx.broker.mqtt.retry.RetryAck;
 import plus.jmqx.broker.mqtt.retry.TimeAckManager;
@@ -18,7 +20,10 @@ import reactor.netty.Connection;
 
 import java.lang.reflect.Constructor;
 import java.time.Duration;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 /**
@@ -53,6 +58,10 @@ public class MqttConnection {
     private volatile int           outboundTopicAliasLimit;
     /** 服务端最大 QoS */
     private volatile int           maximumQos = ServerCapabilities.DEFAULT_MAXIMUM_QOS;
+    /** 入站 QoS1/2 在途配额计数 */
+    private final AtomicInteger    inboundInflight = new AtomicInteger();
+    /** 持有入站配额的报文标识，保证 ACK 释放精确配对 */
+    private final Set<Integer>     inboundQuotaPacketIds = ConcurrentHashMap.newKeySet();
 
     /**
      * 创建网络连接（允许 null，便于单元测试）
@@ -147,6 +156,69 @@ public class MqttConnection {
                 ? ServerCapabilities.DEFAULT_RECEIVE_MAXIMUM
                 : Math.min(clientReceiveMaximum, ServerCapabilities.DEFAULT_RECEIVE_MAXIMUM);
         this.outboundTopicAliasLimit = Math.min(Math.max(0, clientTopicAliasMaximum), caps.topicAliasMaximum());
+    }
+
+    /**
+     * 尝试占用一个入站 QoS1/2 配额
+     * <p>
+     * 同一 packetId 重复获取直接失败，避免计数泄漏；调用方应在 QoS2 重复包
+     * 判定之后调用。释放由 {@link #releaseInbound(int)} 按 packetId 精确配对。
+     *
+     * @param maximum  服务端 Receive Maximum
+     * @param packetId 报文标识
+     * @return true 获取成功
+     */
+    public boolean tryAcquireInbound(int maximum, int packetId) {
+        int limit = maximum < 1 ? ServerCapabilities.DEFAULT_RECEIVE_MAXIMUM : maximum;
+        if (!inboundQuotaPacketIds.add(packetId)) {
+            return false;
+        }
+        for (; ; ) {
+            int current = inboundInflight.get();
+            if (current >= limit) {
+                inboundQuotaPacketIds.remove(packetId);
+                return false;
+            }
+            if (inboundInflight.compareAndSet(current, current + 1)) {
+                return true;
+            }
+        }
+    }
+
+    /**
+     * 释放指定报文持有的入站配额
+     *
+     * @param packetId 报文标识
+     */
+    public void releaseInbound(int packetId) {
+        if (!inboundQuotaPacketIds.remove(packetId)) {
+            return;
+        }
+        inboundInflight.updateAndGet(value -> value > 0 ? value - 1 : 0);
+    }
+
+    /**
+     * 协议错误关闭：v5 先发 DISCONNECT 再关闭，v3 直接关闭
+     *
+     * @param reasonCode DISCONNECT reason code
+     */
+    public void closeWithDisconnect(byte reasonCode) {
+        if (isV5()) {
+            writeAndClose(MqttMessageBuilder.disconnectMessage(reasonCode));
+        } else {
+            close();
+        }
+    }
+
+    /**
+     * 当前会话是否已完成 v5 CONNECT
+     *
+     * @return 是否为 v5
+     */
+    public boolean isV5() {
+        MqttSession current = this.session;
+        return current != null
+                && current.getProtocolVersion() == MqttVersion.MQTT_5.protocolLevel();
     }
 
     /**
