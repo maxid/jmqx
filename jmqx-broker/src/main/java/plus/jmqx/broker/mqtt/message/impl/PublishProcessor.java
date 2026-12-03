@@ -101,12 +101,8 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
                 MqttConnection.InboundQuota quota = source.isV5() && qos > 0
                         ? source.tryAcquireInbound(packetId) : MqttConnection.InboundQuota.ACQUIRED;
                 if (quota == MqttConnection.InboundQuota.DUPLICATE) {
-                    // packetId 已在途：不重复扇出，按 QoS 回 ACK
-                    if (qos == 1) {
-                        session.write(MqttMessageBuilder.publishAckMessage(packetId), false);
-                    } else {
-                        session.write(MqttMessageBuilder.publishRecMessage(packetId), false);
-                    }
+                    // 原在途报文会完成 ACK；此处抢先回成功会在 ACL 慢路径下导致 QoS2 丢消息
+                    MetricsManagerHolder.get().recordDroppedMessage("inbound_duplicate_inflight");
                     return;
                 }
                 if (quota == MqttConnection.InboundQuota.EXCEEDED) {
@@ -117,7 +113,13 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
                 }
             }
 
-            processAcl(wrapper, session, context, source, message, header);
+            try {
+                processAcl(wrapper, session, context, source, message, header);
+            } catch (Exception e) {
+                log.error("error ", e);
+                releaseInboundIfNotCached(session, source,
+                        message.fixedHeader().qosLevel(), header.packetId());
+            }
         } catch (Exception e) {
             log.error("error ", e);
         }
@@ -156,7 +158,13 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
                             session.getConnection(), header.topicName());
                     return;
                 }
-                processAuthorized(wrapper, session, context, source, message, header);
+                try {
+                    processAuthorized(wrapper, session, context, source, message, header);
+                } catch (Exception e) {
+                    log.error("error ", e);
+                    releaseInboundIfNotCached(session, source,
+                            message.fixedHeader().qosLevel(), header.packetId());
+                }
                 return;
             }
             Object payload = message.payload();
@@ -176,6 +184,8 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
                             processAuthorized(wrapper, session, context, source, message, header);
                         } catch (Exception e) {
                             log.error("error ", e);
+                            releaseInboundIfNotCached(session, source,
+                                    message.fixedHeader().qosLevel(), header.packetId());
                         } finally {
                             if (payload instanceof ByteBuf buf) {
                                 buf.release();
@@ -212,6 +222,25 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
         if (source != null && qos.value() > 0) {
             source.releaseInbound(packetId);
         }
+    }
+
+    /**
+     * 异常/拒绝路径释放入站配额；QoS2 已缓存时保留配额等待 PUBREL
+     *
+     * @param session  会话
+     * @param source   来源连接
+     * @param qos      QoS
+     * @param packetId 报文标识
+     */
+    static void releaseInboundIfNotCached(MqttSession session, MqttConnection source,
+                                          MqttQoS qos, int packetId) {
+        if (source == null || qos.value() == 0) {
+            return;
+        }
+        if (qos == MqttQoS.EXACTLY_ONCE && session.existQos2Msg(packetId)) {
+            return;
+        }
+        source.releaseInbound(packetId);
     }
 
     /**

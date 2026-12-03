@@ -8,8 +8,10 @@ import org.junit.jupiter.api.Test;
 import plus.jmqx.broker.mqtt.channel.MqttConnection;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
 import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
+import plus.jmqx.broker.mqtt.session.ServerCapabilities;
 import plus.jmqx.broker.mqtt.util.MessageUtils;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -30,6 +32,31 @@ class PublishProcessorTest {
             assertFalse(PublishProcessor.isQos2Duplicate(session, MqttQoS.AT_LEAST_ONCE, 7));
         } finally {
             MessageUtils.safeRelease(message);
+            MessageUtils.safeRelease(session.removeQos2Msg(7));
+        }
+    }
+
+    @Test
+    void releaseInboundIfNotCachedReleasesOnlyUncachedMessages() {
+        MqttConnection connection = MqttConnection.init(null, null);
+        MqttSession session = connection.currentSession();
+        session.setProtocolVersion(MqttVersion.MQTT_5.protocolLevel());
+        connection.configureFlowControl(
+                new ServerCapabilities(0, 1, 2, 16, null, true, false), 0, 0, 0);
+
+        assertEquals(MqttConnection.InboundQuota.ACQUIRED, connection.tryAcquireInbound(7));
+        PublishProcessor.releaseInboundIfNotCached(session, connection, MqttQoS.AT_LEAST_ONCE, 7);
+        assertEquals(MqttConnection.InboundQuota.ACQUIRED, connection.tryAcquireInbound(7));
+
+        MqttPublishMessage source = MqttMessageBuilder.publishMessage(false, MqttQoS.EXACTLY_ONCE,
+                7, "t/2", Unpooled.wrappedBuffer(new byte[]{2}));
+        try {
+            session.cacheQos2Msg(7, MessageUtils.wrapPublishMessage(source, MqttQoS.EXACTLY_ONCE, 0));
+            PublishProcessor.releaseInboundIfNotCached(session, connection, MqttQoS.EXACTLY_ONCE, 7);
+            // 缓存存在时配额仍被占用
+            assertEquals(MqttConnection.InboundQuota.EXCEEDED, connection.tryAcquireInbound(8));
+        } finally {
+            MessageUtils.safeRelease(source);
             MessageUtils.safeRelease(session.removeQos2Msg(7));
         }
     }

@@ -123,7 +123,8 @@ public class CommonProcessor extends NamespceMessageProcessor<MqttMessage> {
                 // QoS 2 step 2
                 MqttMessageIdVariableHeader header2 = (MqttMessageIdVariableHeader) message.variableHeader();
                 MqttPublishMessage pmsg = session.removeQos2Msg(header2.messageId());
-                if (pmsg != null) {
+                boolean cached = pmsg != null;
+                if (cached) {
                     try {
                         TopicRegistry topicRegistry = context.getTopicRegistry();
                         MessageRegistry messageRegistry = context.getMessageRegistry();
@@ -147,7 +148,7 @@ public class CommonProcessor extends NamespceMessageProcessor<MqttMessage> {
                 // 恢复 3c3c2f2 之前的顺序：先完成扇出，再回 PUBCOMP。
                 session.write(MqttMessageBuilder.publishCompMessage(header2.messageId()), false);
                 MqttConnection pubrelSource = wrapper.getConnection();
-                if (pubrelSource != null) {
+                if (cached && pubrelSource != null) {
                     pubrelSource.releaseInbound(header2.messageId());
                 }
                 break;
