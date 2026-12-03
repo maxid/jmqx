@@ -6,6 +6,7 @@ import io.netty.handler.codec.mqtt.MqttMessageIdVariableHeader;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import io.netty.handler.codec.mqtt.MqttPublishVariableHeader;
 import io.netty.handler.codec.mqtt.MqttVersion;
+import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
@@ -59,9 +60,23 @@ public class MqttConnection {
     /** 服务端最大 QoS */
     private volatile int           maximumQos = ServerCapabilities.DEFAULT_MAXIMUM_QOS;
     /** 入站 QoS1/2 在途配额计数 */
+    @Getter(AccessLevel.NONE)
     private final AtomicInteger    inboundInflight = new AtomicInteger();
     /** 持有入站配额的报文标识，保证 ACK 释放精确配对 */
+    @Getter(AccessLevel.NONE)
     private final Set<Integer>     inboundQuotaPacketIds = ConcurrentHashMap.newKeySet();
+
+    /**
+     * 入站配额获取结果
+     */
+    public enum InboundQuota {
+        /** 成功占用一个新名额 */
+        ACQUIRED,
+        /** packetId 已持有名额，属于重复报文，不重复计数 */
+        DUPLICATE,
+        /** 达到 Receive Maximum 上限 */
+        EXCEEDED
+    }
 
     /**
      * 创建网络连接（允许 null，便于单元测试）
@@ -160,27 +175,27 @@ public class MqttConnection {
 
     /**
      * 尝试占用一个入站 QoS1/2 配额
-     * <p>
-     * 同一 packetId 重复获取直接失败，避免计数泄漏；调用方应在 QoS2 重复包
-     * 判定之后调用。释放由 {@link #releaseInbound(int)} 按 packetId 精确配对。
      *
-     * @param maximum  服务端 Receive Maximum
      * @param packetId 报文标识
-     * @return true 获取成功
+     * @return 获取结果；DUPLICATE 表示该 packetId 已在途，调用方不应断开连接
      */
-    public boolean tryAcquireInbound(int maximum, int packetId) {
+    public InboundQuota tryAcquireInbound(int packetId) {
+        return tryAcquireInbound(inboundReceiveMaximum, packetId);
+    }
+
+    InboundQuota tryAcquireInbound(int maximum, int packetId) {
         int limit = maximum < 1 ? ServerCapabilities.DEFAULT_RECEIVE_MAXIMUM : maximum;
         if (!inboundQuotaPacketIds.add(packetId)) {
-            return false;
+            return InboundQuota.DUPLICATE;
         }
         for (; ; ) {
             int current = inboundInflight.get();
             if (current >= limit) {
                 inboundQuotaPacketIds.remove(packetId);
-                return false;
+                return InboundQuota.EXCEEDED;
             }
             if (inboundInflight.compareAndSet(current, current + 1)) {
-                return true;
+                return InboundQuota.ACQUIRED;
             }
         }
     }
@@ -387,6 +402,8 @@ public class MqttConnection {
      */
     public void close() {
         cancelDelayClose();
+        inboundInflight.set(0);
+        inboundQuotaPacketIds.clear();
         if (connection != null && !connection.isDisposed()) {
             connection.dispose();
         }
