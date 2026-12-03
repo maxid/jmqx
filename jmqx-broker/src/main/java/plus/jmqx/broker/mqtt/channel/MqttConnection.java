@@ -266,11 +266,12 @@ public class MqttConnection {
      * <p>
      * 所有权约定：
      * <ul>
-     *     <li>发生重写时，返回消息与原消息共享同一 payload 引用计数（{@code retainedDuplicate}），
-     *     调用方必须只释放原消息持有的那一份引用（{@code payload().release()}），
-     *     不得对原消息使用 {@link MessageUtils#safeRelease(MqttMessage)}，否则会把共享
-     *     引用一次性释放导致生效消息失效。</li>
-     *     <li>无别名（原样返回）或解析失败时，调用方仍按原约定持有并释放原消息。</li>
+     *     <li>发生重写时，返回消息通过 {@code retainedDuplicate} 持有原 payload 的一份共享引用
+     *     （refCnt 1 -> 2）。原始报文由入站框架在 {@code onNext} 返回后释放，调用方
+     *     <b>不得</b>再释放原消息（{@code payload().release()} 或
+     *     {@link MessageUtils#safeRelease(MqttMessage)}），否则会重复释放导致共享 buffer 提前失效。</li>
+     *     <li>下游 dispatcher 在处理完生效消息后释放该共享引用（refCnt 2 -> 1 -> 0）。</li>
+     *     <li>无别名（原样返回）或解析失败时，调用方同样不得释放原消息，由入站框架统一回收。</li>
      * </ul>
      *
      * @param message 原始 PUBLISH

@@ -19,7 +19,6 @@ import plus.jmqx.broker.mqtt.channel.SessionStatus;
 import plus.jmqx.broker.mqtt.message.MessageWrapper;
 import plus.jmqx.broker.mqtt.message.dispatch.PingReqHandler;
 import plus.jmqx.broker.mqtt.transport.Transport;
-import plus.jmqx.broker.mqtt.util.MessageUtils;
 
 import java.net.SocketException;
 
@@ -260,14 +259,15 @@ public class MqttReceiveContext extends AbstractReceiveContext<MqttConfiguration
                     publish.variableHeader().packetId(), resolved.errorCode() & 0xFF);
             MetricsManagerHolder.get().recordDroppedMessage(
                     aliasInvalid ? "topic_alias_invalid" : "protocol_error");
-            MessageUtils.safeRelease(publish);
+            // 入站框架在 onNext 返回后会释放原始报文，这里不得释放，避免重复释放；
+            // 失败分支不返回生效消息，原始报文的唯一引用由框架回收。
             connection.closeWithDisconnect(resolved.errorCode());
             return null;
         }
         if (resolved.message() != publish) {
-            // retainedDuplicate 让生效消息与原始报文共享同一引用计数；
-            // safeRelease 会按 refCnt 一次性释放全部引用，这里只释放原始报文持有的那一份
-            publish.payload().release();
+            // 初始 refCnt 1 -> retainedDuplicate 2；框架释放原始报文后为 1，
+            // 由下游 dispatcher 处理完生效消息后释放为 0。
+            // 此处不得释放原始报文，否则会与框架的释放叠加导致共享 buffer 提前失效。
             return resolved.message();
         }
         return message;

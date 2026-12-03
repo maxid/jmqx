@@ -82,18 +82,22 @@ class MqttReceiveContextTest {
             assertNotSame(original, effective);
             MqttPublishMessage rewritten = (MqttPublishMessage) effective;
             assertEquals("alias/orchestrated", rewritten.variableHeader().topicName());
-            // retainedDuplicate 共享引用计数；orchestration 只释放原消息那一份，生效消息仍持有 1
-            assertEquals(1, original.payload().refCnt());
+            // 编排层不得释放原报文：retainedDuplicate 让原始报文与生效消息共享引用计数（1 -> 2）
+            assertEquals(2, original.payload().refCnt());
+            assertEquals(2, rewritten.payload().refCnt());
+            // 模拟入站框架在 onNext 返回后释放原始报文
+            original.payload().release();
             assertEquals(1, rewritten.payload().refCnt());
             assertEquals(1, rewritten.payload().readableBytes());
             assertEquals((byte) 9, rewritten.payload().getByte(0));
         } finally {
             MessageUtils.safeRelease(effective);
         }
+        assertEquals(0, original.payload().refCnt());
     }
 
     @Test
-    void resolveInboundAliasReleasesOriginalOnProtocolError() {
+    void resolveInboundAliasDoesNotReleaseOnProtocolError() {
         MqttConnection connection = onlineV5Connection();
         MqttSession session = connection.currentSession();
         // 空 topic + 未登记的合法别名 -> PROTOCOL_ERROR
@@ -102,6 +106,9 @@ class MqttReceiveContextTest {
         MqttMessage effective = MqttReceiveContext.resolveInboundAlias(connection, session, original);
 
         assertNull(effective);
+        // 编排层不得释放原报文；入站框架负责在 onNext 返回后释放
+        assertEquals(1, original.payload().refCnt());
+        original.payload().release();
         assertEquals(0, original.payload().refCnt());
     }
 
