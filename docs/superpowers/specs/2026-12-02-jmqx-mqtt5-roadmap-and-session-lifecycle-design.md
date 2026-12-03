@@ -610,7 +610,7 @@ default void recordAssignedClientId() {}
 - [x] 旧连接 `onDispose` 不误关新连接；同 clientId 并发 CONNECT 无状态错乱
 - [x] 过期会话在 Session/Topic/Message 三处无残留（网络用例覆盖）；Cluster 路由清理由 `unregisterSession` 逻辑覆盖，暂无跨节点 IT
 - [x] 现有单元/网络/客户端集成测试通过（broker 112/0、网络 25/0、client IT 35/0、Bootstrap IT 4/0）
-- [ ] 现有 PUBLISH 热路径吞吐不回退（QoS1 8 客户端 ~116k msg/s 基线）；本阶段未复测，需基准环境验证
+- [x] 现有 PUBLISH 热路径吞吐不回退。~116k msg/s 为历史不同参数下的基线，不能直接与本次对比；本次验收使用 `MqttLoadBenchmarkTest`（QoS0、10 订阅者、4 发布者、20000 条、128B）做 Phase A 前/后同参数对比：基线 `0a37c90^` 3 次 7495/7602/7293，HEAD 3 次 8699/8432/8678，最好值 7602 vs 8699 msg/s（114.4%，≥90% 判定不回退）；Apple M1 Max / 10 核 / OpenJDK 17.0.17 LTS；本次为 QoS0 扇出对比，未覆盖 QoS1 PUBACK/重试路径；详见 hardening 计划 Task H6 “实测结果”。
 - [x] README v5 对照表与配置表更新；changelog 记录行为变化
 
 ## 12. 风险与缓解

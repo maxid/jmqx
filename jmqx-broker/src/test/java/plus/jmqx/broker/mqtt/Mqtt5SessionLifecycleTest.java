@@ -12,10 +12,16 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import plus.jmqx.broker.Bootstrap;
+import plus.jmqx.broker.auth.AuthManager;
 import plus.jmqx.broker.config.ConnectMode;
+import plus.jmqx.broker.mqtt.channel.SessionStatus;
 import plus.jmqx.broker.mqtt.context.NamespaceContextHolder;
 import plus.jmqx.broker.mqtt.context.ReceiveContext;
+import plus.jmqx.broker.mqtt.message.dispatch.ConnectMessage;
+import plus.jmqx.broker.mqtt.message.dispatch.ConnectionLostMessage;
+import plus.jmqx.broker.mqtt.message.dispatch.DisconnectMessage;
 import plus.jmqx.broker.mqtt.message.dispatch.PlatformDispatcher;
+import plus.jmqx.broker.mqtt.message.dispatch.PublishMessage;
 import plus.jmqx.broker.support.RawMqttClient;
 import reactor.core.publisher.Mono;
 
@@ -24,7 +30,9 @@ import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -225,6 +233,91 @@ class Mqtt5SessionLifecycleTest {
             }
         }
         assertTrue(userPropertyFound, "will user property tenant=t1 missing");
+    }
+
+    /**
+     * 同一连接上的迟到 CONNECT 在 successor 接管会话后失败，不得把拒绝续作作用到 successor。
+     * <p>旧实现从共享会话读取当前连接，会把拒绝 CONNACK 写到新连接并将其关闭。</p>
+     */
+    @Test
+    void lateAuthFailureDoesNotCloseSuccessorConnection() throws Exception {
+        CountDownLatch authStarted = new CountDownLatch(1);
+        CountDownLatch releaseAuth = new CountDownLatch(1);
+        CountDownLatch authFailed = new CountDownLatch(1);
+        AtomicBoolean released = new AtomicBoolean(true);
+        AuthManager auth = new AuthManager() {
+            @Override
+            public boolean auth(String clientId, String username, byte[] password) {
+                if ("slow".equals(username)) {
+                    authStarted.countDown();
+                    try {
+                        released.set(releaseAuth.await(30, TimeUnit.SECONDS));
+                    } catch (InterruptedException e) {
+                        released.set(false);
+                        Thread.currentThread().interrupt();
+                    }
+                    return false;
+                }
+                return true;
+            }
+        };
+        PlatformDispatcher dispatcher = new PlatformDispatcher() {
+            @Override
+            public Mono<Void> onConnect(ConnectMessage message) {
+                return Mono.empty();
+            }
+
+            @Override
+            public Mono<Void> onDisconnect(DisconnectMessage message) {
+                return Mono.empty();
+            }
+
+            @Override
+            public Mono<Void> onConnectionLost(ConnectionLostMessage message) {
+                if (message.getStatus() == SessionStatus.AUTH_FAILED) {
+                    authFailed.countDown();
+                }
+                return Mono.empty();
+            }
+
+            @Override
+            public Mono<Void> onPublish(PublishMessage message) {
+                return Mono.empty();
+            }
+        };
+        MqttConfiguration config = config(randomPort());
+        // 失败时机必须由 releaseAuth 决定，不能被默认鉴权超时提前触发
+        config.setAuthTimeoutMillis(30_000L);
+        Bootstrap bootstrap = new Bootstrap(config, null, auth, dispatcher);
+        bootstrap.start().block(TIMEOUT);
+        String clientId = "late-auth-" + UUID.randomUUID();
+        try (RawMqttClient predecessor = new RawMqttClient(config.getPort());
+             RawMqttClient successor = new RawMqttClient(config.getPort())) {
+            // cleanStart=false：建立在线持久会话 S
+            assertAccepted(predecessor.connect(MqttVersion.MQTT_5, clientId, "fast", false, 30, null));
+
+            // 同一 TCP 上的第二个 CONNECT 进入慢鉴权，其续作来源仍是 predecessor
+            predecessor.sendConnect(MqttVersion.MQTT_5, clientId, "slow", false, 30, null);
+            assertTrue(authStarted.await(5, TimeUnit.SECONDS));
+
+            // successor 接管 S：predecessor 被关闭，S 的当前绑定变为 successor
+            assertAccepted(successor.connect(MqttVersion.MQTT_5, clientId, "fast", false, 30, null));
+            successor.ping();
+
+            releaseAuth.countDown();
+            assertTrue(authFailed.await(5, TimeUnit.SECONDS));
+            assertTrue(released.get(), "auth released before timeout");
+
+            // 旧实现会通过 successor 写拒绝 CONNACK 并关闭它，ping 随即失败
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
+            while (System.nanoTime() < deadline) {
+                successor.ping();
+                Thread.sleep(20);
+            }
+        } finally {
+            releaseAuth.countDown();
+            bootstrap.shutdown();
+        }
     }
 
     @Test

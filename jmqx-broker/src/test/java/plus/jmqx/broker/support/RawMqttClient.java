@@ -24,6 +24,7 @@ import io.netty.handler.codec.mqtt.MqttVersion;
 import io.netty.resolver.NoopAddressResolverGroup;
 import io.netty.util.ReferenceCounted;
 import io.netty.util.ReferenceCountUtil;
+import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
 import reactor.core.publisher.Flux;
 import reactor.netty.Connection;
 import reactor.netty.tcp.TcpClient;
@@ -32,6 +33,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Iterator;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
@@ -55,6 +57,24 @@ public final class RawMqttClient implements AutoCloseable {
 
     public MqttConnAckMessage connect(MqttVersion version, String clientId, boolean cleanStart,
                                       long sessionExpirySeconds, WillSpec will) {
+        return connect(version, clientId, null, cleanStart, sessionExpirySeconds, will);
+    }
+
+    public MqttConnAckMessage connect(MqttVersion version, String clientId, String username,
+                                      boolean cleanStart, long sessionExpirySeconds, WillSpec will) {
+        open();
+        sendConnect(version, clientId, username, cleanStart, sessionExpirySeconds, will);
+        MqttConnAckMessage ack = awaitConnAck(Duration.ofSeconds(5));
+        if (ack == null) {
+            throw new IllegalStateException("CONNACK timeout");
+        }
+        return ack;
+    }
+
+    /**
+     * 建立 TCP 连接并挂载 MQTT 编解码管线，不发送 CONNECT
+     */
+    public void open() {
         resetConnection();
         this.connection = TcpClient.create()
                 .resolver(NoopAddressResolverGroup.INSTANCE)
@@ -65,7 +85,13 @@ public final class RawMqttClient implements AutoCloseable {
                 .ofType(MqttMessage.class).publish().autoConnect();
         inbound.subscribe(this::onInbound,
                 err -> System.err.println("raw client inbound error: " + err));
+    }
 
+    /**
+     * 在已打开的连接上发送 CONNECT 报文，不等待 CONNACK
+     */
+    public void sendConnect(MqttVersion version, String clientId, String username, boolean cleanStart,
+                            long sessionExpirySeconds, WillSpec will) {
         MqttProperties properties = new MqttProperties();
         if (sessionExpirySeconds > 0) {
             properties.add(new MqttProperties.IntegerProperty(
@@ -86,7 +112,7 @@ public final class RawMqttClient implements AutoCloseable {
         }
         MqttConnectVariableHeader header = new MqttConnectVariableHeader(
                 version.protocolName(), version.protocolLevel(),
-                false, false,
+                username != null, false,
                 will != null && will.retain(),
                 will == null ? 0 : will.qos().value(),
                 will != null, cleanStart, 60, properties);
@@ -95,15 +121,28 @@ public final class RawMqttClient implements AutoCloseable {
                 willProperties,
                 will == null ? null : will.topic(),
                 will == null ? null : will.payload().getBytes(StandardCharsets.UTF_8),
-                null, null);
+                username, null);
         MqttFixedHeader fixed = new MqttFixedHeader(
                 MqttMessageType.CONNECT, false, MqttQoS.AT_MOST_ONCE, false, 10);
         writeAndFlush(new io.netty.handler.codec.mqtt.MqttConnectMessage(fixed, header, payload));
-        MqttMessage ack = awaitMessage(msg -> msg instanceof MqttConnAckMessage, Duration.ofSeconds(5));
-        if (ack == null) {
-            throw new IllegalStateException("CONNACK timeout");
+    }
+
+    /**
+     * 等待 CONNACK
+     *
+     * @param timeout 等待上限
+     * @return CONNACK；超时返回 {@code null}，由调用方决定是否抛异常
+     */
+    public MqttConnAckMessage awaitConnAck(Duration timeout) {
+        return (MqttConnAckMessage) awaitMessage(msg -> msg instanceof MqttConnAckMessage, timeout);
+    }
+
+    public void ping() {
+        writeAndFlush(MqttMessageBuilder.pingMessage());
+        if (awaitMessage(msg -> msg.fixedHeader().messageType() == MqttMessageType.PINGRESP,
+                Duration.ofSeconds(5)) == null) {
+            throw new IllegalStateException("PINGRESP timeout");
         }
-        return (MqttConnAckMessage) ack;
     }
 
     public void subscribe(String topic, MqttQoS qos) {
@@ -228,6 +267,7 @@ public final class RawMqttClient implements AutoCloseable {
     }
 
     private void writeAndFlush(MqttMessage message) {
+        Objects.requireNonNull(connection, "open() not called");
         var future = connection.channel().writeAndFlush(message);
         if (!future.awaitUninterruptibly(5, TimeUnit.SECONDS)) {
             throw new IllegalStateException("write timeout: " + message.fixedHeader().messageType());

@@ -1250,6 +1250,33 @@ git add jmqx-broker/src/test/java/plus/jmqx/broker/support/RawMqttClient.java \
 git commit -m "test(v5): 补充迟到 CONNECT 集成回归并记录吞吐基准"
 ```
 
+### 实测结果（2026-12-03）
+
+**基准命令**（HEAD 与基线各执行 3 次，端口依次 18831/18832/18833）：
+
+```bash
+mvn -pl jmqx-broker -Djmqx.benchmark.tests=true -Dtest=MqttLoadBenchmarkTest \
+    -Dsurefire.failIfNoSpecifiedTests=false \
+    -Dbench.subscribers=10 -Dbench.publishers=4 -Dbench.messages=20000 \
+    -Dbench.payloadBytes=128 -Dbench.port=<端口> test
+```
+
+基线 commit：`0a37c90^`（`3e588ab`，临时 worktree `/tmp/jmqx-phase-a-baseline`，已清理）。
+输出中的 `throughput` 为端到端发布完成速率（含 10 路扇出投递）。
+
+| 轮次 | 基线 throughput (msg/s) | HEAD throughput (msg/s) |
+| --- | --- | --- |
+| 1 | 7495 | 8699 |
+| 2 | 7602 | 8432 |
+| 3 | 7293 | 8678 |
+| **最好值** | **7602** | **8699** |
+
+- 比值：8699 / 7602 = **114.4%**
+- 判定：HEAD 最好成绩 ≥ 基线最好成绩的 90%，**PUBLISH 热路径吞吐不回退**（通过）。
+- 机器信息：Apple M1 Max，`hw.ncpu=10`，`openjdk version "17.0.17" 2025-10-21 LTS`。
+- 说明：两轮均未出现 `<1000 msg/s` 的异常结果，无需因端口占用重跑；本任务的既定对比命令使用 10 订阅者/4 发布者，设计文档中的 ~116k msg/s 为历史不同参数下的基线，本次只做同参数前/后对比。
+- 说明：每次 `mvn test` 均为冷 JVM、无预热，best-of-3 仅用于同参数回归门限；本次 114.4% 相对 90% 门限有 14%+ 正向余量。
+
 ---
 
 ## 完成标准
