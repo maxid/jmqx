@@ -1,5 +1,6 @@
 package plus.jmqx.broker.mqtt.session;
 
+import io.netty.buffer.Unpooled;
 import io.netty.handler.codec.mqtt.MqttConnectReturnCode;
 import io.netty.handler.codec.mqtt.MqttMessage;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
@@ -611,7 +612,7 @@ class DefaultSessionManagerTest {
             session.configureOutbound(1, 10);
             MqttPublishMessage message = plus.jmqx.broker.mqtt.message.MqttMessageBuilder.publishMessage(
                     false, MqttQoS.AT_LEAST_ONCE, 1, "q/t",
-                    io.netty.buffer.Unpooled.wrappedBuffer(new byte[]{1}));
+                    Unpooled.wrappedBuffer(new byte[]{1}));
             session.sendPublish(message);
 
             manager.detach(connection);
@@ -635,11 +636,11 @@ class DefaultSessionManagerTest {
             owner.attach(session);
             session.sendPublish(MqttMessageBuilder.publishMessage(
                     false, MqttQoS.AT_LEAST_ONCE, 1, "q/t",
-                    io.netty.buffer.Unpooled.wrappedBuffer(new byte[]{1})));
+                    Unpooled.wrappedBuffer(new byte[]{1})));
             // 配额已满，第二条消息进入待发队列
             session.sendPublish(MqttMessageBuilder.publishMessage(
                     false, MqttQoS.AT_LEAST_ONCE, 2, "q/t",
-                    io.netty.buffer.Unpooled.wrappedBuffer(new byte[]{2})));
+                    Unpooled.wrappedBuffer(new byte[]{2})));
 
             assertEquals(1, session.inflightCount());
             assertEquals(1, session.pendingCount());
@@ -663,7 +664,7 @@ class DefaultSessionManagerTest {
             session.configureOutbound(1, 10);
             session.sendPublish(MqttMessageBuilder.publishMessage(
                     false, MqttQoS.AT_LEAST_ONCE, 1, "q/t",
-                    io.netty.buffer.Unpooled.wrappedBuffer(new byte[]{1})));
+                    Unpooled.wrappedBuffer(new byte[]{1})));
             assertEquals(1, session.pendingCount());
 
             manager.destroy(session, SessionManager.DestroyReason.CLUSTER_CLOSE);
@@ -677,7 +678,7 @@ class DefaultSessionManagerTest {
 
     @Test
     void nonPersistentDetachDiscardsPendingMessages() {
-        DefaultMessageRegistry messages = new DefaultMessageRegistry();
+        CountingMessageRegistry messages = new CountingMessageRegistry();
         DefaultSessionManager manager = new DefaultSessionManager(config(), new DefaultSessionRegistry(),
                 new DefaultTopicRegistry(), messages, null, session -> {
         });
@@ -687,11 +688,12 @@ class DefaultSessionManagerTest {
             session.configureOutbound(1, 10);
             session.sendPublish(MqttMessageBuilder.publishMessage(
                     false, MqttQoS.AT_LEAST_ONCE, 1, "q/t",
-                    io.netty.buffer.Unpooled.wrappedBuffer(new byte[]{1})));
+                    Unpooled.wrappedBuffer(new byte[]{1})));
             assertEquals(1, session.pendingCount());
 
             manager.detach(connection);
 
+            assertEquals(0, messages.saves);
             assertTrue(messages.getSessionMessage("queue-detach-np").isEmpty());
             assertEquals(0, session.pendingCount());
         } finally {
@@ -824,6 +826,20 @@ class DefaultSessionManagerTest {
         public PublishResult sendPublish(MqttPublishMessage message) {
             MessageUtils.safeRelease(message);
             return PublishResult.SUBMITTED;
+        }
+    }
+
+    /**
+     * 统计离线消息保存次数的消息注册中心，用于区分“回填后又清空”与“从未回填”
+     */
+    private static final class CountingMessageRegistry extends DefaultMessageRegistry {
+
+        private int saves;
+
+        @Override
+        public void saveSessionMessage(SessionMessage sessionMessage) {
+            saves++;
+            super.saveSessionMessage(sessionMessage);
         }
     }
 
