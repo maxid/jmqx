@@ -360,13 +360,14 @@ public enum PublishResult {
 - `mvn -pl jmqx-broker test` 全绿；
 - 网络测试、client IT、Bootstrap IT 全绿；
 - `MqttLoadBenchmarkTest` 同参数对比 Phase B 前/后，HEAD ≥ 90% 基线；
+- 基准对比（2026-12-04）：baseline 8924055 median 6721 msg/s，Phase B HEAD median 6531 msg/s，比值 97.17%（要求 ≥90%）。
 - 验收清单：
-  - [ ] CONNACK 能力集正确；
-  - [ ] 双向 Receive Maximum 有测试闭环；
-  - [ ] 双向 Topic Alias 有测试闭环；
-  - [ ] Maximum Packet Size / Maximum QoS 有测试闭环；
-  - [ ] Server Keep Alive 有测试闭环；
-  - [ ] v3 兼容性测试通过。
+  - [x] CONNACK 能力集正确；
+  - [x] 双向 Receive Maximum 有测试闭环；
+  - [x] 双向 Topic Alias 有测试闭环；
+  - [x] Maximum Packet Size / Maximum QoS 有测试闭环；
+  - [x] Server Keep Alive 有测试闭环；
+  - [x] v3 兼容性测试通过。
 
 ## 12. 实现拆分建议
 
