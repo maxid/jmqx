@@ -5,11 +5,13 @@ import io.netty.handler.codec.mqtt.MqttMessageType;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import io.netty.handler.codec.mqtt.MqttPublishVariableHeader;
 import io.netty.handler.codec.mqtt.MqttQoS;
+import io.netty.handler.codec.mqtt.MqttReasonCodes;
 import io.netty.handler.codec.mqtt.MqttVersion;
 import lombok.extern.slf4j.Slf4j;
 import plus.jmqx.broker.acl.AclAction;
 import plus.jmqx.broker.metrics.MetricsManagerHolder;
 import plus.jmqx.broker.mqtt.MqttConfiguration;
+import plus.jmqx.broker.mqtt.channel.MqttConnection;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
 import plus.jmqx.broker.mqtt.channel.SessionStatus;
 import plus.jmqx.broker.mqtt.context.ReceiveContext;
@@ -81,48 +83,134 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
             MetricsManagerHolder.get().incrementPublishedMessages();
             MqttPublishMessage message = wrapper.getMessage();
             MqttPublishVariableHeader header = message.variableHeader();
+            MqttConnection source = wrapper.getConnection();
+            boolean external = source != null && !Boolean.TRUE.equals(session.getIsCluster());
 
-            // 集群节点转发消息跳过 ACL；可能阻塞的 ACL 卸载到独立线程池，完成后回流 jmqx-publish
-            if (!session.getIsCluster()) {
-                if (!context.getAclExecutor().requiresOffload()) {
-                    if (!context.getAclExecutor().checkInline(session, header.topicName(), AclAction.PUBLISH)) {
-                        sendRejectAck(session, message.fixedHeader().qosLevel(), header.packetId());
-                        log.debug("mqtt【{}】publish topic 【{}】 acl not authorized ",
-                                session.getConnection(), header.topicName());
-                        return;
-                    }
-                    processAuthorized(wrapper, session, context, message, header);
+            if (external) {
+                int qos = message.fixedHeader().qosLevel().value();
+                if (qos > source.getMaximumQos()) {
+                    MetricsManagerHolder.get().recordDroppedMessage("qos_not_supported");
+                    source.closeWithDisconnect(MqttReasonCodes.Disconnect.QOS_NOT_SUPPORTED.byteValue());
                     return;
                 }
-                Object payload = message.payload();
-                if (payload instanceof ByteBuf buf) {
-                    // 对抗 process 返回后 channel/dispatcher 释放 payload，保证 ACL 回调时仍可读
-                    buf.retain();
+                int packetId = header.packetId();
+                if (isQos2Duplicate(session, message.fixedHeader().qosLevel(), packetId)) {
+                    session.write(MqttMessageBuilder.publishRecMessage(packetId), false);
+                    return;
                 }
-                context.getAclExecutor().check(session, header.topicName(), AclAction.PUBLISH)
-                        .whenComplete((passed, ex) -> scheduleOnPublish(() -> {
-                            try {
-                                if (!Boolean.TRUE.equals(passed)) {
-                                    sendRejectAck(session, message.fixedHeader().qosLevel(), header.packetId());
-                                    log.debug("mqtt【{}】publish topic 【{}】 acl not authorized ",
-                                            session.getConnection(), header.topicName());
-                                    return;
-                                }
-                                processAuthorized(wrapper, session, context, message, header);
-                            } catch (Exception e) {
-                                log.error("error ", e);
-                            } finally {
-                                if (payload instanceof ByteBuf buf) {
-                                    buf.release();
-                                }
-                            }
-                        }));
-                return;
+                MqttConnection.InboundQuota quota = source.isV5() && qos > 0
+                        ? source.tryAcquireInbound(packetId) : MqttConnection.InboundQuota.ACQUIRED;
+                if (quota == MqttConnection.InboundQuota.DUPLICATE) {
+                    // packetId 已在途：不重复扇出，按 QoS 回 ACK
+                    if (qos == 1) {
+                        session.write(MqttMessageBuilder.publishAckMessage(packetId), false);
+                    } else {
+                        session.write(MqttMessageBuilder.publishRecMessage(packetId), false);
+                    }
+                    return;
+                }
+                if (quota == MqttConnection.InboundQuota.EXCEEDED) {
+                    MetricsManagerHolder.get().recordDroppedMessage("receive_maximum_exceeded");
+                    source.closeWithDisconnect(
+                            MqttReasonCodes.Disconnect.RECEIVE_MAXIMUM_EXCEEDED.byteValue());
+                    return;
+                }
             }
 
-            processAuthorized(wrapper, session, context, message, header);
+            processAcl(wrapper, session, context, source, message, header);
         } catch (Exception e) {
             log.error("error ", e);
+        }
+    }
+
+    /**
+     * 判断是否为重复 QoS2 PUBLISH
+     *
+     * @param session  会话
+     * @param qos      QoS
+     * @param packetId 报文标识
+     * @return 是否重复
+     */
+    static boolean isQos2Duplicate(MqttSession session, MqttQoS qos, int packetId) {
+        return qos == MqttQoS.EXACTLY_ONCE && session.existQos2Msg(packetId);
+    }
+
+    /**
+     * ACL 校验：可能阻塞的 ACL 卸载到独立线程池，完成后回流 jmqx-publish
+     *
+     * @param wrapper 消息包装
+     * @param session 会话
+     * @param context 接收上下文
+     * @param source  来源连接
+     * @param message 发布消息
+     * @param header  可变头
+     */
+    private void processAcl(MessageWrapper<MqttPublishMessage> wrapper, MqttSession session,
+                            ReceiveContext<?> context, MqttConnection source,
+                            MqttPublishMessage message, MqttPublishVariableHeader header) {
+        if (!Boolean.TRUE.equals(session.getIsCluster())) {
+            if (!context.getAclExecutor().requiresOffload()) {
+                if (!context.getAclExecutor().checkInline(session, header.topicName(), AclAction.PUBLISH)) {
+                    rejectPublish(session, source, message);
+                    log.debug("mqtt【{}】publish topic 【{}】 acl not authorized ",
+                            session.getConnection(), header.topicName());
+                    return;
+                }
+                processAuthorized(wrapper, session, context, source, message, header);
+                return;
+            }
+            Object payload = message.payload();
+            if (payload instanceof ByteBuf buf) {
+                // 对抗 process 返回后 channel/dispatcher 释放 payload，保证 ACL 回调时仍可读
+                buf.retain();
+            }
+            context.getAclExecutor().check(session, header.topicName(), AclAction.PUBLISH)
+                    .whenComplete((passed, ex) -> scheduleOnPublish(() -> {
+                        try {
+                            if (!Boolean.TRUE.equals(passed)) {
+                                rejectPublish(session, source, message);
+                                log.debug("mqtt【{}】publish topic 【{}】 acl not authorized ",
+                                        session.getConnection(), header.topicName());
+                                return;
+                            }
+                            processAuthorized(wrapper, session, context, source, message, header);
+                        } catch (Exception e) {
+                            log.error("error ", e);
+                        } finally {
+                            if (payload instanceof ByteBuf buf) {
+                                buf.release();
+                            }
+                        }
+                    }));
+            return;
+        }
+        processAuthorized(wrapper, session, context, source, message, header);
+    }
+
+    /**
+     * ACL 拒绝发布：v5 回拒绝原因码并释放入站配额
+     *
+     * @param session 会话
+     * @param source  来源连接
+     * @param message 发布消息
+     */
+    private void rejectPublish(MqttSession session, MqttConnection source, MqttPublishMessage message) {
+        MqttQoS qos = message.fixedHeader().qosLevel();
+        int packetId = message.variableHeader().packetId();
+        sendRejectAck(session, qos, packetId);
+        releaseInbound(source, qos, packetId);
+    }
+
+    /**
+     * 释放入站配额（无配额或 QoS0 时为空操作，重复释放安全）
+     *
+     * @param source   来源连接
+     * @param qos      QoS
+     * @param packetId 报文标识
+     */
+    private static void releaseInbound(MqttConnection source, MqttQoS qos, int packetId) {
+        if (source != null && qos.value() > 0) {
+            source.releaseInbound(packetId);
         }
     }
 
@@ -132,12 +220,14 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
      * @param wrapper 消息包装
      * @param session 会话
      * @param context 接收上下文
+     * @param source  来源连接
      * @param message 发布消息
      * @param header  可变头
      */
     private void processAuthorized(MessageWrapper<MqttPublishMessage> wrapper,
                                    MqttSession session,
                                    ReceiveContext<?> context,
+                                   MqttConnection source,
                                    MqttPublishMessage message,
                                    MqttPublishVariableHeader header) {
         // === 定向投递分支：平台向指定 clientId 设备下发消息 ===
@@ -179,11 +269,20 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
                 // 与 EMQX 等 Broker 的"路由后确认"语义一致，避免 ACK 先于消息路由。
                 send(topics, message, messageRegistry);
                 session.write(MqttMessageBuilder.publishAckMessage(header.packetId()), false);
+                releaseInbound(source, qos, header.packetId());
                 return;
             case EXACTLY_ONCE:
                 if (!session.cacheQos2Msg(header.packetId(), MessageUtils.wrapPublishMessage(message, qos, 0))) {
+                    if (source != null && source.isV5()) {
+                        session.write(MqttMessageBuilder.publishRecMessage(header.packetId(),
+                                MqttReasonCodes.PubRec.QUOTA_EXCEEDED.byteValue()), false);
+                    } else {
+                        MetricsManagerHolder.get().recordDroppedMessage("qos2_quota_exceeded");
+                    }
+                    releaseInbound(source, qos, header.packetId());
                     return;
                 }
+                // QoS2 配额在 PUBREL/PUBCOMP 路径释放
                 session.write(MqttMessageBuilder.publishRecMessage(header.packetId()), false);
                 return;
             default:
