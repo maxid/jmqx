@@ -70,11 +70,12 @@ public class SessionMessage {
 
     public MqttPublishMessage toPublishMessage(MqttSession session) {
         int packetId = qos > 0 ? session.generateMessageId() : 0;
+        MqttQoS deliveryQos = MqttQoS.valueOf(this.qos);
         if (packetId < 0) {
             log.warn("no available packet ID for [{}], degrade offline msg to QoS0", session.getClientId());
             packetId = 0;
+            deliveryQos = MqttQoS.AT_MOST_ONCE;
         }
-        MqttQoS deliveryQos = MqttQoS.valueOf(this.qos);
         if (session.getProtocolVersion() == MqttVersion.MQTT_5.protocolLevel()) {
             return MqttMessageBuilder.publishMessage(false, deliveryQos, packetId, topic,
                     PooledByteBufAllocator.DEFAULT.directBuffer().writeBytes(body),

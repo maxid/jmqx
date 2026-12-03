@@ -316,6 +316,11 @@ public class MqttSession {
         if (message.fixedHeader().qosLevel().value() == 0) {
             return current.sendPublish(message);
         }
+        if (message.variableHeader() == null || message.variableHeader().packetId() <= 0) {
+            log.warn("invalid packet ID for outbound publish on [{}], skip publish", clientId);
+            MessageUtils.safeRelease(message);
+            return PublishResult.NOT_OWNER;
+        }
         synchronized (outboundLock) {
             if (!outboundPending.isEmpty() || outboundInflight.size() >= clientReceiveMaximum) {
                 return enqueue(message);
@@ -616,7 +621,7 @@ public class MqttSession {
      * @return 消息 ID（1-65535）；全占满时返回 -1
      */
     public int generateMessageId() {
-        for (; ; ) {
+        for (int attempts = 0; attempts < MAX_PACKET_ID; attempts++) {
             int value = atomicInteger.incrementAndGet();
             if (value > MAX_PACKET_ID) {
                 atomicInteger.compareAndSet(value, 0);
@@ -625,12 +630,9 @@ public class MqttSession {
             if (!qos2MsgCache.containsKey(value) && !outboundInflight.contains(value)) {
                 return value;
             }
-            if (qos2MsgCache.size() >= MAX_PACKET_ID) {
-                log.warn("all packet IDs in use for [{}] ({}), skip publish", clientId, MAX_PACKET_ID);
-                return -1;
-            }
-            Thread.yield();
         }
+        log.warn("all packet IDs in use for [{}] ({}), skip publish", clientId, MAX_PACKET_ID);
+        return -1;
     }
 
     /**

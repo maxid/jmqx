@@ -7,10 +7,12 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
+import plus.jmqx.broker.mqtt.message.SessionMessage;
 import plus.jmqx.broker.mqtt.retry.TimeAckManager;
 import plus.jmqx.broker.mqtt.session.PublishResult;
 import plus.jmqx.broker.mqtt.util.MessageUtils;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -109,6 +111,57 @@ class MqttSessionFlowControlTest {
         assertEquals(1, session.pendingCount());
     }
 
+    @Test
+    void tooLargePendingMessageIsDroppedAndNextIsSent() {
+        session.configureOutbound(1, 10);
+        session.sendPublish(publish("t/1", MqttQoS.AT_LEAST_ONCE, 1));
+        session.sendPublish(publish("t/2", MqttQoS.AT_LEAST_ONCE, 2));
+        session.sendPublish(publish("t/3", MqttQoS.AT_LEAST_ONCE, 3));
+
+        connection.results.add(PublishResult.TOO_LARGE);
+        connection.results.add(PublishResult.SUBMITTED);
+        session.onOutboundAck(1, connection);
+
+        assertEquals(2, connection.sent.size());
+        assertEquals("t/1", connection.sent.get(0).variableHeader().topicName());
+        assertEquals("t/3", connection.sent.get(1).variableHeader().topicName());
+        assertEquals(0, session.pendingCount());
+    }
+
+    @Test
+    void duplicateAckDoesNotDrainTwice() {
+        session.configureOutbound(1, 10);
+        session.sendPublish(publish("t/1", MqttQoS.AT_LEAST_ONCE, 1));
+        session.sendPublish(publish("t/2", MqttQoS.AT_LEAST_ONCE, 2));
+        // 推进生成器，避免 drain 复用到 1，确保第二次 ACK 1 是真正的重复 ACK
+        session.generateMessageId();
+
+        session.onOutboundAck(1, connection);
+        session.onOutboundAck(1, connection);
+
+        assertEquals(2, connection.sent.size());
+        assertEquals("t/2", connection.sent.get(1).variableHeader().topicName());
+    }
+
+    @Test
+    void sessionMessageDegradesToQos0WhenPacketIdExhausted() {
+        SessionMessage message = SessionMessage.builder()
+                .clientId("c").topic("t").qos(1).body(new byte[]{1}).build();
+        MqttSession exhausted = new MqttSession() {
+            @Override
+            public int generateMessageId() {
+                return -1;
+            }
+        };
+        MqttPublishMessage publish = message.toPublishMessage(exhausted);
+        try {
+            assertEquals(MqttQoS.AT_MOST_ONCE, publish.fixedHeader().qosLevel());
+            assertEquals(0, publish.variableHeader().packetId());
+        } finally {
+            MessageUtils.safeRelease(publish);
+        }
+    }
+
     private static MqttPublishMessage publish(String topic, MqttQoS qos, int packetId) {
         return MqttMessageBuilder.publishMessage(false, qos, packetId, topic,
                 Unpooled.wrappedBuffer(new byte[]{1}));
@@ -117,6 +170,7 @@ class MqttSessionFlowControlTest {
     private static final class RecordingConnection extends MqttConnection {
 
         private final List<MqttPublishMessage> sent = new ArrayList<>();
+        private final ArrayDeque<PublishResult> results = new ArrayDeque<>();
         private PublishResult next = PublishResult.SUBMITTED;
 
         private RecordingConnection(TimeAckManager ackManager) {
@@ -125,12 +179,13 @@ class MqttSessionFlowControlTest {
 
         @Override
         public PublishResult sendPublish(MqttPublishMessage message) {
-            if (next == PublishResult.SUBMITTED) {
+            PublishResult result = results.isEmpty() ? next : results.pollFirst();
+            if (result == PublishResult.SUBMITTED) {
                 sent.add(message);
-            } else if (next == PublishResult.TOO_LARGE || next == PublishResult.NOT_OWNER) {
+            } else if (result == PublishResult.TOO_LARGE || result == PublishResult.NOT_OWNER) {
                 MessageUtils.safeRelease(message);
             }
-            return next;
+            return result;
         }
     }
 }
