@@ -992,27 +992,27 @@ class MqttConnectionFlowControlTest {
     void inboundQuotaIsExclusiveAndReleasedByPacketId() {
         MqttConnection connection = MqttConnection.init(null, null);
 
-        assertTrue(connection.tryAcquireInbound(2, 1));
-        assertTrue(connection.tryAcquireInbound(2, 2));
-        assertFalse(connection.tryAcquireInbound(2, 3));
+        assertEquals(MqttConnection.InboundQuota.ACQUIRED, connection.tryAcquireInbound(2, 1));
+        assertEquals(MqttConnection.InboundQuota.ACQUIRED, connection.tryAcquireInbound(2, 2));
+        assertEquals(MqttConnection.InboundQuota.EXCEEDED, connection.tryAcquireInbound(2, 3));
 
         connection.releaseInbound(1);
-        assertTrue(connection.tryAcquireInbound(2, 3));
-        assertFalse(connection.tryAcquireInbound(2, 4));
+        assertEquals(MqttConnection.InboundQuota.ACQUIRED, connection.tryAcquireInbound(2, 3));
+        assertEquals(MqttConnection.InboundQuota.EXCEEDED, connection.tryAcquireInbound(2, 4));
     }
 
     @Test
     void duplicateOrUnknownReleaseIsNoOp() {
         MqttConnection connection = MqttConnection.init(null, null);
-        assertTrue(connection.tryAcquireInbound(1, 7));
+        assertEquals(MqttConnection.InboundQuota.ACQUIRED, connection.tryAcquireInbound(1, 7));
 
         connection.releaseInbound(7);
         connection.releaseInbound(7);
         connection.releaseInbound(99);
 
         // 只释放了一次，仍可再获取一个名额
-        assertTrue(connection.tryAcquireInbound(1, 8));
-        assertFalse(connection.tryAcquireInbound(1, 9));
+        assertEquals(MqttConnection.InboundQuota.ACQUIRED, connection.tryAcquireInbound(1, 8));
+        assertEquals(MqttConnection.InboundQuota.EXCEEDED, connection.tryAcquireInbound(1, 9));
     }
 }
 ```
@@ -1027,8 +1027,10 @@ Expected: 编译失败，提示 `tryAcquireInbound` / `releaseInbound` 不存在
 在 `MqttConnection` 字段区加入：
 
 ```java
+    @Getter(AccessLevel.NONE)
     private final java.util.concurrent.atomic.AtomicInteger inboundInflight =
             new java.util.concurrent.atomic.AtomicInteger();
+    @Getter(AccessLevel.NONE)
     private final java.util.Set<Integer> inboundQuotaPacketIds =
             java.util.concurrent.ConcurrentHashMap.newKeySet();
 ```
@@ -1037,22 +1039,40 @@ Expected: 编译失败，提示 `tryAcquireInbound` / `releaseInbound` 不存在
 
 ```java
     /**
+     * 入站配额获取结果
+     */
+    public enum InboundQuota {
+        /** 成功占用一个新名额 */
+        ACQUIRED,
+        /** packetId 已持有名额，属于重复报文，不重复计数 */
+        DUPLICATE,
+        /** 达到 Receive Maximum 上限 */
+        EXCEEDED
+    }
+
+    /**
      * 尝试占用一个入站 QoS1/2 配额
      *
-     * @param maximum  服务端 Receive Maximum
      * @param packetId 报文标识
-     * @return true 获取成功
+     * @return 获取结果；DUPLICATE 表示该 packetId 已在途，调用方不应断开连接
      */
-    public boolean tryAcquireInbound(int maximum, int packetId) {
+    public InboundQuota tryAcquireInbound(int packetId) {
+        return tryAcquireInbound(inboundReceiveMaximum, packetId);
+    }
+
+    InboundQuota tryAcquireInbound(int maximum, int packetId) {
         int limit = maximum < 1 ? ServerCapabilities.DEFAULT_RECEIVE_MAXIMUM : maximum;
+        if (!inboundQuotaPacketIds.add(packetId)) {
+            return InboundQuota.DUPLICATE;
+        }
         for (; ; ) {
             int current = inboundInflight.get();
             if (current >= limit) {
-                return false;
+                inboundQuotaPacketIds.remove(packetId);
+                return InboundQuota.EXCEEDED;
             }
             if (inboundInflight.compareAndSet(current, current + 1)) {
-                inboundQuotaPacketIds.add(packetId);
-                return true;
+                return InboundQuota.ACQUIRED;
             }
         }
     }
@@ -1098,6 +1118,7 @@ Expected: 编译失败，提示 `tryAcquireInbound` / `releaseInbound` 不存在
 
 ```java
 import io.netty.handler.codec.mqtt.MqttVersion;
+import lombok.AccessLevel;
 import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
 ```
 
@@ -1212,8 +1233,18 @@ Expected: 编译失败，提示 `isQos2Duplicate` 不存在。
                     session.write(MqttMessageBuilder.publishRecMessage(packetId), false);
                     return;
                 }
-                if (source.isV5() && qos > 0
-                        && !source.tryAcquireInbound(source.getInboundReceiveMaximum(), packetId)) {
+                MqttConnection.InboundQuota quota = source.isV5() && qos > 0
+                        ? source.tryAcquireInbound(packetId) : MqttConnection.InboundQuota.ACQUIRED;
+                if (quota == MqttConnection.InboundQuota.DUPLICATE) {
+                    // packetId 已在途：不重复扇出，按 QoS 回 ACK
+                    if (qos == 1) {
+                        session.write(MqttMessageBuilder.publishAckMessage(packetId), false);
+                    } else {
+                        session.write(MqttMessageBuilder.publishRecMessage(packetId), false);
+                    }
+                    return;
+                }
+                if (quota == MqttConnection.InboundQuota.EXCEEDED) {
                     MetricsManagerHolder.get().recordDroppedMessage("receive_maximum_exceeded");
                     source.closeWithDisconnect(
                             MqttReasonCodes.Disconnect.RECEIVE_MAXIMUM_EXCEEDED.byteValue());
