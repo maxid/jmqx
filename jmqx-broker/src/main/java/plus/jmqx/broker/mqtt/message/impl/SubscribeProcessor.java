@@ -163,9 +163,12 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
             topicRegistry.registrySubscribesTopic(topics);
             clusterSubscribe(context, topics);
             for (int i = 0; i < subscriptions.size(); i++) {
-                if (i < result.reasonCodes().size() && result.reasonCodes().get(i) <= 2) {
-                    loadRetainMessage(messageRegistry, session, subscriptions.get(i),
-                            MqttQoS.valueOf(result.reasonCodes().get(i)));
+                if (i < result.reasonCodes().size()) {
+                    int reasonCode = result.reasonCodes().get(i);
+                    if (isGrantedReasonCode(reasonCode)) {
+                        loadRetainMessage(messageRegistry, session, subscriptions.get(i),
+                                MqttQoS.valueOf(reasonCode));
+                    }
                 }
             }
         }
@@ -227,6 +230,16 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
      */
     static int grantedQos(int requested, int maximumQos) {
         return Math.min(requested, maximumQos);
+    }
+
+    /**
+     * 判断 SUBACK reason code 是否为成功授予（0/1/2）
+     *
+     * @param reasonCode reason code（拒绝码为字节符号扩展后的负值）
+     * @return 是否授予成功
+     */
+    static boolean isGrantedReasonCode(int reasonCode) {
+        return reasonCode >= 0 && reasonCode <= 2;
     }
 
 }
