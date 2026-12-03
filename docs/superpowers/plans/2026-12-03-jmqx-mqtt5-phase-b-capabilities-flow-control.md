@@ -3177,14 +3177,15 @@ Expected: 编译失败，提示 `OutboundAlias` 不存在，或包大小测试�
             MqttSession owner = current;
             MqttMessage retryCopy = reply;
             ack = new RetryAck(current.generateId(MqttMessageType.PUBLISH, packetId),
-                    5, 5, () -> submit(retryCopy), timeAckManager, () -> {
-                if (owner.getGeneration() == generation) {
-                    owner.onOutboundRetryExhausted(packetId, this);
-                } else {
-                    releaseOutboundAlias(packetId);
-                }
-                MessageUtils.safeRelease(retryCopy);
-            });
+                    5, 5, () -> submit(retryCopy), timeAckManager,
+                    () -> MessageUtils.safeRelease(retryCopy),
+                    () -> {
+                        if (owner.getGeneration() == generation) {
+                            owner.onOutboundRetryExhausted(packetId, this);
+                        } else {
+                            releaseOutboundAlias(packetId);
+                        }
+                    });
             ack.start();
         }
         if (submit(outbound)) {
