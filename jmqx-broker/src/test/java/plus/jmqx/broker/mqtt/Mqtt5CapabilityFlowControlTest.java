@@ -1,6 +1,7 @@
 package plus.jmqx.broker.mqtt;
 
 import io.netty.handler.codec.mqtt.MqttConnAckMessage;
+import io.netty.handler.codec.mqtt.MqttConnectReturnCode;
 import io.netty.handler.codec.mqtt.MqttMessage;
 import io.netty.handler.codec.mqtt.MqttMessageType;
 import io.netty.handler.codec.mqtt.MqttProperties;
@@ -17,6 +18,7 @@ import plus.jmqx.broker.Bootstrap;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
 import plus.jmqx.broker.mqtt.context.NamespaceContextHolder;
 import plus.jmqx.broker.mqtt.context.ReceiveContext;
+import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
 import plus.jmqx.broker.support.RawMqttClient;
 
 import java.io.IOException;
@@ -201,6 +203,134 @@ class Mqtt5CapabilityFlowControlTest {
     }
 
     @Test
+    void unknownInboundAliasDisconnectsWithProtocolError() throws Exception {
+        MqttConfiguration config = config(randomPort());
+        config.setTopicAliasMaximum(4);
+        Bootstrap broker = start(config);
+        try (RawMqttClient client = new RawMqttClient(config.getPort())) {
+            client.connect(MqttVersion.MQTT_5, "alias-unknown", true, 0, null);
+            MqttProperties alias = new MqttProperties();
+            alias.add(new MqttProperties.IntegerProperty(TOPIC_ALIAS.value(), 2));
+            // 空 topic + 未登记的合法别名（2 <= 上限 4）-> PROTOCOL_ERROR
+            client.publish("", "unmapped".getBytes(StandardCharsets.UTF_8), MqttQoS.AT_MOST_ONCE, alias);
+            assertEquals(0x82, awaitDisconnectReason(client));
+        } finally {
+            broker.shutdown();
+        }
+    }
+
+    @Test
+    void outboundReceiveMaximumQueuesUntilPubAck() throws Exception {
+        MqttConfiguration config = config(randomPort());
+        Bootstrap broker = start(config);
+        try (RawMqttClient subscriber = new RawMqttClient(config.getPort());
+             RawMqttClient publisher = new RawMqttClient(config.getPort())) {
+            MqttProperties clientCaps = new MqttProperties();
+            clientCaps.add(new MqttProperties.IntegerProperty(RECEIVE_MAXIMUM.value(), 1));
+            subscriber.connect(MqttVersion.MQTT_5, "flow-out-sub", true, 0, null, clientCaps);
+            subscriber.subscribe("flow/out", MqttQoS.AT_LEAST_ONCE);
+            publisher.connect(MqttVersion.MQTT_5, "flow-out-pub", true, 0, null);
+
+            publisher.publishAndAwaitAck("flow/out", "one", MqttQoS.AT_LEAST_ONCE);
+            publisher.publishAndAwaitAck("flow/out", "two", MqttQoS.AT_LEAST_ONCE);
+
+            MqttPublishMessage first = subscriber.awaitPublishPayload("one", TIMEOUT);
+            try {
+                assertNotNull(first);
+                int packetId = first.variableHeader().packetId();
+
+                MqttMessage queued = subscriber.awaitMessage(
+                        m -> m instanceof MqttPublishMessage, Duration.ofMillis(300));
+                if (queued != null) {
+                    ReferenceCountUtil.release(queued);
+                }
+                assertNull(queued, "second PUBLISH must wait for PUBACK (Receive Maximum=1)");
+
+                subscriber.write(MqttMessageBuilder.publishAckMessage(packetId));
+                MqttPublishMessage second = subscriber.awaitPublishPayload("two", TIMEOUT);
+                try {
+                    assertNotNull(second);
+                } finally {
+                    if (second != null) {
+                        ReferenceCountUtil.release(second);
+                    }
+                }
+            } finally {
+                if (first != null) {
+                    ReferenceCountUtil.release(first);
+                }
+            }
+        } finally {
+            broker.shutdown();
+        }
+    }
+
+    @Test
+    void outboundReceiveMaximumQueuesQos2UntilPubComp() throws Exception {
+        MqttConfiguration config = config(randomPort());
+        Bootstrap broker = start(config);
+        try (RawMqttClient subscriber = new RawMqttClient(config.getPort());
+             RawMqttClient publisher = new RawMqttClient(config.getPort())) {
+            MqttProperties clientCaps = new MqttProperties();
+            clientCaps.add(new MqttProperties.IntegerProperty(RECEIVE_MAXIMUM.value(), 1));
+            subscriber.connect(MqttVersion.MQTT_5, "flow-q2-sub", true, 0, null, clientCaps);
+            subscriber.subscribe("flow/q2", MqttQoS.EXACTLY_ONCE);
+            publisher.connect(MqttVersion.MQTT_5, "flow-q2-pub", true, 0, null);
+
+            publishQos2(publisher, "flow/q2", "one");
+            publishQos2(publisher, "flow/q2", "two");
+
+            MqttPublishMessage first = subscriber.awaitPublishPayload("one", TIMEOUT);
+            try {
+                assertNotNull(first);
+                int packetId = first.variableHeader().packetId();
+
+                MqttMessage queued = subscriber.awaitMessage(
+                        m -> m instanceof MqttPublishMessage, Duration.ofMillis(300));
+                if (queued != null) {
+                    ReferenceCountUtil.release(queued);
+                }
+                assertNull(queued, "second QoS2 PUBLISH must wait for PUBCOMP (Receive Maximum=1)");
+
+                subscriber.write(MqttMessageBuilder.publishRecMessage(packetId));
+                MqttMessage pubRel = subscriber.awaitMessage(
+                        m -> m.fixedHeader().messageType() == MqttMessageType.PUBREL, TIMEOUT);
+                assertNotNull(pubRel);
+                subscriber.write(MqttMessageBuilder.publishCompMessage(packetId));
+
+                MqttPublishMessage second = subscriber.awaitPublishPayload("two", TIMEOUT);
+                try {
+                    assertNotNull(second);
+                } finally {
+                    if (second != null) {
+                        ReferenceCountUtil.release(second);
+                    }
+                }
+            } finally {
+                if (first != null) {
+                    ReferenceCountUtil.release(first);
+                }
+            }
+        } finally {
+            broker.shutdown();
+        }
+    }
+
+    /**
+     * 以 QoS2 发布并完成 PUBLISH -> PUBREC -> PUBREL -> PUBCOMP
+     */
+    private static void publishQos2(RawMqttClient publisher, String topic, String payload) {
+        int packetId = publisher.publish(topic, payload, MqttQoS.EXACTLY_ONCE);
+        MqttMessage pubRec = publisher.awaitMessage(
+                m -> m.fixedHeader().messageType() == MqttMessageType.PUBREC, TIMEOUT);
+        assertNotNull(pubRec);
+        publisher.write(MqttMessageBuilder.publishRelMessage(packetId));
+        MqttMessage pubComp = publisher.awaitMessage(
+                m -> m.fixedHeader().messageType() == MqttMessageType.PUBCOMP, TIMEOUT);
+        assertNotNull(pubComp);
+    }
+
+    @Test
     void outboundTopicAliasIsUsedForSecondMessage() throws Exception {
         MqttConfiguration config = config(randomPort());
         Bootstrap broker = start(config);
@@ -232,6 +362,22 @@ class Mqtt5CapabilityFlowControlTest {
                     ReferenceCountUtil.release(second);
                 }
             }
+        } finally {
+            broker.shutdown();
+        }
+    }
+
+    @Test
+    void willQosAboveMaximumIsRejected() throws Exception {
+        MqttConfiguration config = config(randomPort());
+        config.setMaximumQos(1);
+        Bootstrap broker = start(config);
+        try (RawMqttClient client = new RawMqttClient(config.getPort())) {
+            MqttConnAckMessage ack = client.connect(MqttVersion.MQTT_5, "caps-will-qos", true, 0,
+                    new RawMqttClient.WillSpec("will/qos", "gone", MqttQoS.EXACTLY_ONCE,
+                            false, 0, null, null, null));
+            assertEquals(MqttConnectReturnCode.CONNECTION_REFUSED_QOS_NOT_SUPPORTED,
+                    ack.variableHeader().connectReturnCode());
         } finally {
             broker.shutdown();
         }
