@@ -100,6 +100,30 @@ class MqttSessionFlowControlTest {
     }
 
     @Test
+    void sendPublishRejectsWrongExpectedOwner() {
+        MqttSession session = MqttConnection.init(null, null).currentSession();
+        MqttConnection other = MqttConnection.init(null, null);
+        session.configureOutbound(10, 10);
+
+        assertEquals(PublishResult.NOT_OWNER,
+                session.sendPublish(publish("t/1", MqttQoS.AT_LEAST_ONCE, 1), other));
+        assertEquals(0, session.pendingCount());
+        assertEquals(0, session.inflightCount());
+    }
+
+    @Test
+    void drainWithWrongOwnerLeavesPendingUntouched() {
+        session.configureOutbound(1, 10);
+        session.sendPublish(publish("t/1", MqttQoS.AT_LEAST_ONCE, 1));
+        session.sendPublish(publish("t/2", MqttQoS.AT_LEAST_ONCE, 2));
+        MqttConnection other = MqttConnection.init(null, null);
+
+        session.drainOutbound(other);
+
+        assertEquals(1, session.pendingCount());
+    }
+
+    @Test
     void takeoverKeepsPendingButClearsInflight() {
         session.configureOutbound(1, 10);
         session.sendPublish(publish("t/1", MqttQoS.AT_LEAST_ONCE, 1));

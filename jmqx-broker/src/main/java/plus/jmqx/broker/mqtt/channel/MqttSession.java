@@ -308,8 +308,19 @@ public class MqttSession {
      * @return 发送结果
      */
     public PublishResult sendPublish(MqttPublishMessage message) {
+        return sendPublish(message, null);
+    }
+
+    /**
+     * 出站 PUBLISH 入口（可指定预期连接）
+     *
+     * @param message       发布消息
+     * @param expectedOwner 预期连接；非空时必须与当前绑定一致
+     * @return 发送结果
+     */
+    public PublishResult sendPublish(MqttPublishMessage message, MqttConnection expectedOwner) {
         MqttConnection current = this.mqttConnection;
-        if (current == null) {
+        if (current == null || (expectedOwner != null && current != expectedOwner)) {
             MessageUtils.safeRelease(message);
             return PublishResult.NOT_OWNER;
         }
@@ -322,6 +333,11 @@ public class MqttSession {
             return PublishResult.NOT_OWNER;
         }
         synchronized (outboundLock) {
+            current = this.mqttConnection;
+            if (current == null || (expectedOwner != null && current != expectedOwner)) {
+                MessageUtils.safeRelease(message);
+                return PublishResult.NOT_OWNER;
+            }
             if (!outboundPending.isEmpty() || outboundInflight.size() >= clientReceiveMaximum) {
                 return enqueue(message);
             }
@@ -342,8 +358,17 @@ public class MqttSession {
      * 主动排空待发队列
      */
     public void drainOutbound() {
+        drainOutbound(null);
+    }
+
+    /**
+     * 主动排空待发队列（可限制到预期连接）
+     *
+     * @param expectedOwner 预期连接；非空时当前绑定必须一致
+     */
+    public void drainOutbound(MqttConnection expectedOwner) {
         synchronized (outboundLock) {
-            drainOutboundLocked();
+            drainOutboundLocked(expectedOwner);
         }
     }
 
@@ -371,7 +396,7 @@ public class MqttSession {
             if (owner != null) {
                 owner.releaseOutboundAlias(packetId);
             }
-            drainOutboundLocked();
+            drainOutboundLocked(owner);
         }
     }
 
@@ -386,7 +411,7 @@ public class MqttSession {
             if (outboundInflight.remove(packetId) && owner != null) {
                 owner.releaseOutboundAlias(packetId);
             }
-            drainOutboundLocked();
+            drainOutboundLocked(owner);
         }
     }
 
@@ -468,11 +493,16 @@ public class MqttSession {
 
     /**
      * 在持锁状态下按 FIFO 顺序排空待发队列
+     *
+     * @param expectedOwner 预期连接；非空时当前绑定必须一致
      */
-    private void drainOutboundLocked() {
+    private void drainOutboundLocked(MqttConnection expectedOwner) {
         while (!outboundPending.isEmpty() && outboundInflight.size() < clientReceiveMaximum) {
             MqttConnection current = this.mqttConnection;
             if (current == null || !current.isCurrent(this)) {
+                return;
+            }
+            if (expectedOwner != null && current != expectedOwner) {
                 return;
             }
             SessionMessage next = outboundPending.peekFirst();
@@ -514,7 +544,7 @@ public class MqttSession {
             timeAckManager.newTimeout(timeout -> {
                 synchronized (outboundLock) {
                     drainScheduled = false;
-                    drainOutboundLocked();
+                    drainOutboundLocked(null);
                 }
             }, 1, TimeUnit.SECONDS);
         } catch (RuntimeException e) {

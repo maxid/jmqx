@@ -432,7 +432,9 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
                     .subscribe();
         }
         sendOfflineMessage(context.getSessionManager(), context.getMessageRegistry(), session, connection);
-        session.drainOutbound();
+        if (connection.isCurrent(session)) {
+            session.drainOutbound(connection);
+        }
     }
 
     /**
@@ -464,7 +466,7 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
                 break;
             }
             SessionMessage message = messages.get(index);
-            PublishResult result = session.sendPublish(message.toPublishMessage(session));
+            PublishResult result = session.sendPublish(message.toPublishMessage(session), connection);
             if (result == PublishResult.SUBMITTED || result == PublishResult.TOO_LARGE) {
                 continue;
             }
