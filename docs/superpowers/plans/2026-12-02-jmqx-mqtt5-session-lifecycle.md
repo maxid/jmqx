@@ -2,7 +2,7 @@
 
 > **状态（2026-12-03）**：Phase A 已实现并通过全量回归与最终审查（broker 112/0、网络 25/0、client IT 35/0、Bootstrap IT 4/0；jmqx-cluster 无集成 IT）。
 > 实现提交范围 `0a37c90..26455f6`（dev，未推送）；全部 14 个 Task 步骤已勾选完成。
-> 非阻塞遗留见 Task 13 开头清单。
+> 非阻塞遗留见 Task 13 开头清单；其中 1–6、8、9、11、12 已在 `2026-12-03-jmqx-mqtt5-phase-a-hardening.md` 关闭（`8571ec5..6e962cd`），遗留 10 仅做顺序改善。
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -4312,6 +4312,9 @@ git commit -m "feat(v5): Bootstrap 关闭会话调度器并补充示例配置映
 >    集群关闭时也会产生一次空调度；建议后续补守卫与 ConnectProcessor 层回归测试。
 > 12. `reconnectAfterExpiryPublishesDueWillAndDestroys` 单测只断言 Will 清理，无法证明 `publishDueWill` 被调用；
 >    真实发布由 `willDeadlineElapsedBeforeReconnectStillPublishes` 网络用例覆盖。建议改名或改为真实发布捕获。
+>
+> **关闭状态（2026-12-03）**：1/2 → `1109774`；3/10/11/12 → `ed5f9b3`；4/5 → `e63d94c`；6 → `6e962cd`；8 → `8571ec5`；9 → `946a898`。
+> 其中遗留 10 仅改善为 CONNACK 先入队、Close 广播后置并加启用/当前连接守卫，仍缺 flush 屏障；其余残余见设计 §11.1。
 
 **Files:**
 - Modify as needed: `ConnectProcessor` / `SessionManager` / `MqttSession` / `MqttConnection`

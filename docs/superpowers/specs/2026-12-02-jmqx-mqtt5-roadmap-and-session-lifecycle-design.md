@@ -1,8 +1,8 @@
 # jmqx MQTT v5 特性路线图与首期会话生命周期设计
 
 - **日期**: 2026-12-02
-- **状态**: 已定稿；Phase A 已实现并通过验收（2026-12-03）；B–F 待启动
-- **实现**: `jmqx-broker`，提交范围 `0a37c90..26455f6`（dev，未推送）；验收证据见 §11
+- **状态**: 已定稿；Phase A 已实现并通过验收（2026-12-03），遗留加固已完成；B–F 待启动
+- **实现**: `jmqx-broker`，Phase A `0a37c90..26455f6`，遗留加固 `8571ec5..6e962cd`（dev，未推送）；验收证据见 §11
 - **范围**: `jmqx-broker`（首期）；`jmqx-client` 仅在后续阶段跟进
 - **关联**: OASIS MQTT v5.0 §3.1 / §3.14、`jmqx-broker/README.md` MQTT v5 特性表、ADR-0002 线程模型
 
@@ -609,9 +609,17 @@ default void recordAssignedClientId() {}
 - [x] Assigned Client Identifier：空 clientId 规则与 CONNACK 属性正确
 - [x] 旧连接 `onDispose` 不误关新连接；同 clientId 并发 CONNECT 无状态错乱
 - [x] 过期会话在 Session/Topic/Message 三处无残留（网络用例覆盖）；Cluster 路由清理由 `unregisterSession` 逻辑覆盖，暂无跨节点 IT
-- [x] 现有单元/网络/客户端集成测试通过（broker 112/0、网络 25/0、client IT 35/0、Bootstrap IT 4/0）
+- [x] 现有单元/网络/客户端集成测试通过（broker 单元 136/0，34 skipped；网络 27/0；client IT 41/0；Bootstrap IT 4/0）
 - [x] 现有 PUBLISH 热路径吞吐不回退。~116k msg/s 为历史不同参数下的基线，不能直接与本次对比；本次验收使用 `MqttLoadBenchmarkTest`（QoS0、10 订阅者、4 发布者、20000 条、128B）做 Phase A 前/后同参数对比：基线 `0a37c90^` 3 次 7495/7602/7293，HEAD 3 次 8699/8432/8678，最好值 7602 vs 8699 msg/s（114.4%，≥90% 判定不回退）；Apple M1 Max / 10 核 / OpenJDK 17.0.17 LTS；本次为 QoS0 扇出对比，未覆盖 QoS1 PUBACK/重试路径；详见 hardening 计划 Task H6 “实测结果”。
 - [x] README v5 对照表与配置表更新；changelog 记录行为变化
+
+### 11.1 加固后已知残余（2026-12-03）
+
+- **集群 Close 的 flush 屏障**：CONNACK 已先于 Close 广播入队，但只是入队、无 flush 确认；集群 Close 仍异步，远端时序不保证（遗留 10 的顺序改善，非彻底协议屏障）。
+- **连接数指标窄窗口**：`incrementConnections()` 与 `setConnectionCounted(true)` 不在 clientId 锁内；极端同 clientId takeover/destroy 窗口可能使指标永久 +1，仅影响 metric，不影响准入（代码注释已记录）。
+- **Lazy 流控**：`LazyTrafficHandlerLoader` 仍按 `get()` 每次创建 `GlobalTrafficShapingHandler`（存量行为）；`release()` 仅覆盖两种 Cache loader，后续单独收敛。
+- **FakeCluster 周期任务**：`ClusterReceiver` 在 `DefaultClusterRegistry` 模式下订阅的 60s `Flux.interval` 未在 shutdown 取消（daemon 线程，不阻塞退出）；后续可持有 `Disposable` 统一释放。
+- **离线回填顺序**：`requeue` 保证尾部内部顺序，但与检查点之后并发写入的新消息之间不保证全局顺序。
 
 ## 12. 风险与缓解
 
