@@ -24,6 +24,7 @@ public abstract class AbstractAck implements Ack {
     private final    AckManager ackManager;
     private final    int        period;
     private final    Runnable   cleaner;
+    private final    Runnable   exhausted;
 
     /**
      * 构造 ACK 重试基础实现
@@ -35,11 +36,27 @@ public abstract class AbstractAck implements Ack {
      * @param cleaner      清理任务
      */
     protected AbstractAck(int maxRetrySize, int period, Runnable runnable, AckManager ackManager, Runnable cleaner) {
+        this(maxRetrySize, period, runnable, ackManager, cleaner, null);
+    }
+
+    /**
+     * 构造 ACK 重试基础实现
+     *
+     * @param maxRetrySize 最大重试次数
+     * @param period       重试周期
+     * @param runnable     重试任务
+     * @param ackManager   ACK 管理器
+     * @param cleaner      清理任务
+     * @param exhausted    重试耗尽回调（仅在未 {@link #stop()} 时执行，可空）
+     */
+    protected AbstractAck(int maxRetrySize, int period, Runnable runnable, AckManager ackManager,
+                          Runnable cleaner, Runnable exhausted) {
         this.maxRetrySize = maxRetrySize;
         this.period = period;
         this.runnable = runnable;
         this.ackManager = ackManager;
         this.cleaner = cleaner;
+        this.exhausted = exhausted;
     }
 
     /**
@@ -59,7 +76,13 @@ public abstract class AbstractAck implements Ack {
                 log.error("Ack error ", e);
             }
         } else {
-            cleaner.run();
+            try {
+                if (!died && exhausted != null) {
+                    exhausted.run();
+                }
+            } finally {
+                cleaner.run();
+            }
         }
     }
 

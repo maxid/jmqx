@@ -336,12 +336,8 @@ public class MqttConnection {
         }
         MqttMessage reply = getReplyMqttMessage(mqttMessage);
         Ack ack = new RetryAck(current.generateId(reply.fixedHeader().messageType(), getMessageId(reply)),
-                5, 5, () -> submit(reply), timeAckManager, () -> {
-                    if (onRetryExhausted != null) {
-                        onRetryExhausted.run();
-                    }
-                    MessageUtils.safeRelease(reply);
-                });
+                5, 5, () -> submit(reply), timeAckManager,
+                () -> MessageUtils.safeRelease(reply), onRetryExhausted);
         ack.start();
         boolean submitted = submit(mqttMessage);
         if (!submitted) {
@@ -383,9 +379,11 @@ public class MqttConnection {
         if (timeAckManager != null) {
             MqttMessage retryReply = getReplyMqttMessage(message);
             reply = retryReply;
+            MqttSession owner = current;
             ack = new RetryAck(current.generateId(MqttMessageType.PUBLISH, packetId),
                     5, 5, () -> submit(retryReply), timeAckManager,
-                    () -> MessageUtils.safeRelease(retryReply));
+                    () -> MessageUtils.safeRelease(retryReply),
+                    () -> owner.onOutboundRetryExhausted(packetId, this));
             ack.start();
         }
         if (submit(message)) {
