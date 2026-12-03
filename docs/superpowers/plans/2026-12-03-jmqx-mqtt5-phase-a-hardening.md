@@ -14,6 +14,8 @@
 
 **状态:** 已完成（2026-12-03），代码提交 `8571ec5..6e962cd`（dev，未推送）。验证：broker 单元 136/0（34 skipped）、网络 27/0、client IT 41/0、Bootstrap IT 4/0；吞吐对比见 Task H6 实测结果。
 
+**实现说明:** 本计划是执行前草案，审查过程中 API 有演进：H2 最终拆为 `submit` / `write` / `tryWrite`，H3 方法名为 `tryIncrementConnections`，H5 用 `runQuietly` 统一异常隔离，H6 集成用例最终采用 predecessor + successor takeover 场景。以 `8571ec5..6e962cd` 的代码为准。
+
 ---
 
 ## 范围

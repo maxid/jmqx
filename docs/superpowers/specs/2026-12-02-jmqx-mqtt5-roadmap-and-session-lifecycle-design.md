@@ -616,10 +616,13 @@ default void recordAssignedClientId() {}
 ### 11.1 加固后已知残余（2026-12-03）
 
 - **集群 Close 的 flush 屏障**：CONNACK 已先于 Close 广播入队，但只是入队、无 flush 确认；集群 Close 仍异步，远端时序不保证（遗留 10 的顺序改善，非彻底协议屏障）。
+- **CONNACK 首次提交失败**：`ok(...)` 在 `write(ack,false)==false` 时直接返回；绝大多数来自 superseded/解绑（正确），极端背压下会话可能短暂 ONLINE 无 CONNACK，离线队列留待下次重连回放。
 - **连接数指标窄窗口**：`incrementConnections()` 与 `setConnectionCounted(true)` 不在 clientId 锁内；极端同 clientId takeover/destroy 窗口可能使指标永久 +1，仅影响 metric，不影响准入（代码注释已记录）。
+- **重试表关闭**：`TimeAckManager.stop()` 返回的未处理 Timeout 目前未逐个 cancel；非 JVM 退出式 shutdown 时待处理重试副本的 cleaner 不会执行（既有重试生命周期限制）。
+- **命名空间静态表**：`NamespaceContextHolder` 在 shutdown 后保留条目，同 JVM 以相同 namespace 重启会被 `checkNamespace` 拒绝（既有设计）。
 - **Lazy 流控**：`LazyTrafficHandlerLoader` 仍按 `get()` 每次创建 `GlobalTrafficShapingHandler`（存量行为）；`release()` 仅覆盖两种 Cache loader，后续单独收敛。
 - **FakeCluster 周期任务**：`ClusterReceiver` 在 `DefaultClusterRegistry` 模式下订阅的 60s `Flux.interval` 未在 shutdown 取消（daemon 线程，不阻塞退出）；后续可持有 `Disposable` 统一释放。
-- **离线回填顺序**：`requeue` 保证尾部内部顺序，但与检查点之后并发写入的新消息之间不保证全局顺序。
+- **离线回填顺序与 takeover 延迟**：`requeue` 保证尾部内部顺序，但与检查点之后并发写入的新消息之间不保证全局顺序；takeover 复用同一 session 时，若 successor 已先 drain，尾部可能滞留到下次重连（非双发）。
 
 ## 12. 风险与缓解
 
