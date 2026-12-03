@@ -241,7 +241,10 @@ public record ServerCapabilities(
      */
     public MqttProperties toConnackProperties() {
         MqttProperties properties = new MqttProperties();
-        properties.add(integer(MqttProperties.MqttPropertyType.MAXIMUM_QOS, maximumQos));
+        // MQTT 5：Maximum QoS 只能为 0/1；值为 2 表示不限制，必须省略
+        if (maximumQos < 2) {
+            properties.add(integer(MqttProperties.MqttPropertyType.MAXIMUM_QOS, maximumQos));
+        }
         properties.add(integer(MqttProperties.MqttPropertyType.MAXIMUM_PACKET_SIZE, maximumPacketSize));
         properties.add(integer(MqttProperties.MqttPropertyType.RECEIVE_MAXIMUM, receiveMaximum));
         properties.add(integer(MqttProperties.MqttPropertyType.TOPIC_ALIAS_MAXIMUM, topicAliasMaximum));

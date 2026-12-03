@@ -85,7 +85,7 @@ public record ServerCapabilities(
 ```
 
 - `from` 负责边界归一化。
-- `toConnackProperties` 输出：Maximum QoS、Maximum Packet Size、Receive Maximum、Topic Alias Maximum、Retain Available、Shared Subscription Available；`serverKeepAliveSeconds != null` 时追加 Server Keep Alive。
+- `toConnackProperties` 输出：Maximum Packet Size、Receive Maximum、Topic Alias Maximum、Retain Available、Shared Subscription Available；Maximum QoS 仅在 `maximumQos < 2` 时输出（MQTT 5 要求该属性只能为 0/1，值为 2 表示不限制且必须省略）；`serverKeepAliveSeconds != null` 时追加 Server Keep Alive。
 - `MqttMessageBuilder.connectAckMessage` 新增接收 `ServerCapabilities` 的重载；旧重载保留并用默认能力委托。
 
 ## 4. CONNECT / CONNACK 流程
