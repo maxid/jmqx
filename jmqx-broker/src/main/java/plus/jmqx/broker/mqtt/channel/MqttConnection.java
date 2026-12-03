@@ -4,6 +4,7 @@ import io.netty.handler.codec.mqtt.MqttFixedHeader;
 import io.netty.handler.codec.mqtt.MqttMessage;
 import io.netty.handler.codec.mqtt.MqttMessageIdVariableHeader;
 import io.netty.handler.codec.mqtt.MqttMessageType;
+import io.netty.handler.codec.mqtt.MqttProperties;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import io.netty.handler.codec.mqtt.MqttPublishVariableHeader;
 import io.netty.handler.codec.mqtt.MqttVersion;
@@ -17,12 +18,14 @@ import plus.jmqx.broker.mqtt.retry.TimeAckManager;
 import plus.jmqx.broker.mqtt.session.PublishResult;
 import plus.jmqx.broker.mqtt.session.ServerCapabilities;
 import plus.jmqx.broker.mqtt.util.MessageUtils;
+import plus.jmqx.broker.mqtt.util.MqttPropertiesUtils;
 import reactor.core.Disposable;
 import reactor.core.publisher.Mono;
 import reactor.netty.Connection;
 
 import java.lang.reflect.Constructor;
 import java.time.Duration;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -67,6 +70,9 @@ public class MqttConnection {
     /** 持有入站配额的报文标识，保证 ACK 释放精确配对 */
     @Getter(AccessLevel.NONE)
     private final Set<Integer>     inboundQuotaPacketIds = ConcurrentHashMap.newKeySet();
+    /** 入站 Topic Alias 表：alias -> topic */
+    @Getter(AccessLevel.NONE)
+    private final Map<Integer, String> inboundTopicAliases = new ConcurrentHashMap<>();
 
     /**
      * 入站配额获取结果
@@ -212,6 +218,74 @@ public class MqttConnection {
             return;
         }
         inboundInflight.updateAndGet(value -> value > 0 ? value - 1 : 0);
+    }
+
+    /**
+     * 入站 Topic Alias 解析结果
+     *
+     * @param message   重写后的消息（无别名时与原消息相同）
+     * @param errorCode 0=成功；否则为 DISCONNECT reason code
+     */
+    public record InboundPublish(MqttPublishMessage message, byte errorCode) {
+
+        /**
+         * 是否成功
+         *
+         * @return true 成功
+         */
+        public boolean ok() {
+            return errorCode == 0;
+        }
+    }
+
+    /**
+     * 解析入站 Topic Alias 并移除该属性
+     *
+     * @param message 原始 PUBLISH
+     * @return 解析结果；失败时 message 为原消息
+     */
+    public InboundPublish resolveInboundPublish(MqttPublishMessage message) {
+        MqttSession current = this.session;
+        if (current == null || current.getProtocolVersion() != MqttVersion.MQTT_5.protocolLevel()) {
+            return new InboundPublish(message, (byte) 0);
+        }
+        MqttPublishVariableHeader header = message.variableHeader();
+        String topic = header.topicName();
+        boolean topicEmpty = topic == null || topic.isEmpty();
+        Integer alias = MqttPropertiesUtils.getInt(header.properties(),
+                MqttProperties.MqttPropertyType.TOPIC_ALIAS);
+        if (alias == null) {
+            return topicEmpty
+                    ? new InboundPublish(message, (byte) 0x82) : new InboundPublish(message, (byte) 0);
+        }
+        if (alias < 1 || alias > inboundTopicAliasLimit) {
+            return new InboundPublish(message, (byte) 0x94);
+        }
+        if (topicEmpty) {
+            topic = inboundTopicAliases.get(alias);
+            if (topic == null) {
+                return new InboundPublish(message, (byte) 0x82);
+            }
+        } else {
+            inboundTopicAliases.put(alias, topic);
+        }
+        MqttPublishMessage rewritten = new MqttPublishMessage(message.fixedHeader(),
+                new MqttPublishVariableHeader(topic, header.packetId(),
+                        copyWithoutTopicAlias(header.properties())),
+                message.payload().retainedDuplicate());
+        return new InboundPublish(rewritten, (byte) 0);
+    }
+
+    private static MqttProperties copyWithoutTopicAlias(MqttProperties source) {
+        MqttProperties copy = new MqttProperties();
+        if (source != null) {
+            for (MqttProperties.MqttProperty<?> property : source.listAll()) {
+                if (property.propertyId() != MqttProperties.MqttPropertyType.TOPIC_ALIAS.value()) {
+                    copy.add(property);
+                }
+            }
+        }
+        return copy;
     }
 
     /**

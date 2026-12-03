@@ -2,10 +2,13 @@ package plus.jmqx.broker.mqtt.context;
 
 import io.netty.handler.codec.mqtt.MqttMessage;
 import io.netty.handler.codec.mqtt.MqttMessageType;
+import io.netty.handler.codec.mqtt.MqttPublishMessage;
+import io.netty.handler.codec.mqtt.MqttVersion;
 import lombok.Getter;
 import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
 import plus.jmqx.broker.cluster.ClusterReceiver;
+import plus.jmqx.broker.metrics.MetricsManagerHolder;
 import plus.jmqx.broker.mqtt.MqttConfiguration;
 import plus.jmqx.broker.mqtt.channel.MqttConnection;
 import plus.jmqx.broker.mqtt.channel.MqttDisconnectInfo;
@@ -14,6 +17,7 @@ import plus.jmqx.broker.mqtt.channel.SessionStatus;
 import plus.jmqx.broker.mqtt.message.MessageWrapper;
 import plus.jmqx.broker.mqtt.message.dispatch.PingReqHandler;
 import plus.jmqx.broker.mqtt.transport.Transport;
+import plus.jmqx.broker.mqtt.util.MessageUtils;
 
 import java.net.SocketException;
 
@@ -65,12 +69,16 @@ public class MqttReceiveContext extends AbstractReceiveContext<MqttConfiguration
                             if (current == null || !connection.isCurrent(current)) {
                                 return;
                             }
+                            MqttMessage effective = resolveInboundAlias(connection, current, mqttMessage);
+                            if (effective == null) {
+                                return;
+                            }
                             // 在入站事件循环同步记录 DISCONNECT 意图，避免 TCP 关闭先于 control 线程处理
-                            if (shouldRecordDisconnect(current, mqttMessage)) {
-                                connection.recordDisconnect(MqttDisconnectInfo.from(mqttMessage));
+                            if (shouldRecordDisconnect(current, effective)) {
+                                connection.recordDisconnect(MqttDisconnectInfo.from(effective));
                             }
                             this.accept(connection,
-                                    new MessageWrapper<>(mqttMessage, System.currentTimeMillis(), Boolean.FALSE));
+                                    new MessageWrapper<>(effective, System.currentTimeMillis(), Boolean.FALSE));
                         },
                         err -> onInboundTerminalError(connection.currentSession(), err));
     }
@@ -139,6 +147,38 @@ public class MqttReceiveContext extends AbstractReceiveContext<MqttConfiguration
         return session != null
                 && message.fixedHeader().messageType() == MqttMessageType.DISCONNECT
                 && session.getStatus() == SessionStatus.ONLINE;
+    }
+
+    /**
+     * 在连接事件循环内解析入站 Topic Alias，保证别名表更新顺序与报文顺序一致
+     *
+     * @param connection 连接
+     * @param session    当前会话
+     * @param message    入站消息
+     * @return 重写后的消息；协议错误已关闭连接时返回 null
+     */
+    static MqttMessage resolveInboundAlias(MqttConnection connection, MqttSession session,
+                                           MqttMessage message) {
+        if (!(message instanceof MqttPublishMessage publish)
+                || session.getStatus() != SessionStatus.ONLINE
+                || session.getProtocolVersion() != MqttVersion.MQTT_5.protocolLevel()) {
+            return message;
+        }
+        MqttConnection.InboundPublish resolved = connection.resolveInboundPublish(publish);
+        if (!resolved.ok()) {
+            MetricsManagerHolder.get().recordDroppedMessage(
+                    (resolved.errorCode() & 0xFF) == 0x94 ? "topic_alias_invalid" : "protocol_error");
+            MessageUtils.safeRelease(publish);
+            connection.closeWithDisconnect(resolved.errorCode());
+            return null;
+        }
+        if (resolved.message() != publish) {
+            // retainedDuplicate 让生效消息与原始报文共享同一引用计数；
+            // safeRelease 会按 refCnt 一次性释放全部引用，这里只释放原始报文持有的那一份
+            publish.payload().release();
+            return resolved.message();
+        }
+        return message;
     }
 
     private void onInboundTerminalError(MqttSession session, Throwable err) {
