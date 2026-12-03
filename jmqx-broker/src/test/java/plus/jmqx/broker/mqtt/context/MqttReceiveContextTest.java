@@ -82,10 +82,13 @@ class MqttReceiveContextTest {
             assertNotSame(original, effective);
             MqttPublishMessage rewritten = (MqttPublishMessage) effective;
             assertEquals("alias/orchestrated", rewritten.variableHeader().topicName());
-            // 编排层不得释放原报文：retainedDuplicate 让原始报文与生效消息共享引用计数（1 -> 2）
-            assertEquals(2, original.payload().refCnt());
+            // duplicate() 不新增引用：原始报文与生效消息共享 refCnt 1
+            assertEquals(1, original.payload().refCnt());
+            assertEquals(1, rewritten.payload().refCnt());
+            // HeadIntercept 在 dispatch 时同步 retain，保证生效消息跨线程存活
+            rewritten.payload().retain();
             assertEquals(2, rewritten.payload().refCnt());
-            // 模拟入站框架在 onNext 返回后释放原始报文
+            // 原始报文随后由入站框架在 onNext 返回后释放
             original.payload().release();
             assertEquals(1, rewritten.payload().refCnt());
             assertEquals(1, rewritten.payload().readableBytes());

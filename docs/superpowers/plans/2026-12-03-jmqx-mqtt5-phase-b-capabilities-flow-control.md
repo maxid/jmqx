@@ -2845,14 +2845,13 @@ import plus.jmqx.broker.mqtt.util.MqttPropertiesUtils;
         if (!resolved.ok()) {
             MetricsManagerHolder.get().recordDroppedMessage(
                     (resolved.errorCode() & 0xFF) == 0x94 ? "topic_alias_invalid" : "protocol_error");
-            MessageUtils.safeRelease(publish);
+            // 原始 PUBLISH 由入站框架（Reactor FluxReceive）在 onNext 返回后释放，这里不要重复释放
             connection.closeWithDisconnect(resolved.errorCode());
             return null;
         }
         if (resolved.message() != publish) {
-            // retainedDuplicate 与原消息共享 refCnt；safeRelease 会按 refCnt 全部释放，
-            // 这里只释放原始报文持有的那一份
-            publish.payload().release();
+            // duplicate() 与原消息共享 refCnt；HeadIntercept 在 dispatch 时 retain，
+            // 后续由 dispatcher 释放；原始报文由入站框架释放，这里不要重复释放
             return resolved.message();
         }
         return message;

@@ -120,11 +120,16 @@ class TopicAliasTest {
     }
 
     @Test
-    void rewrittenPayloadRemainsReadableAfterReleasingOriginalReference() {
+    void rewrittenPayloadSurvivesFrameworkReleaseWhenRetainedForDispatch() {
         MqttPublishMessage original = publish("alias/five", alias(1));
         MqttConnection.InboundPublish result = connection.resolveInboundPublish(original);
         try {
-            assertEquals(2, original.payload().refCnt());
+            // duplicate() 不新增引用，生效消息与原始报文共享 refCnt 1
+            assertEquals(1, original.payload().refCnt());
+            assertEquals(1, result.message().payload().refCnt());
+            // HeadIntercept 在 dispatch 时同步 retain，保证跨线程存活
+            result.message().payload().retain();
+            // 入站框架在 onNext 返回后释放原始报文
             original.payload().release();
             assertEquals(1, result.message().payload().refCnt());
             assertEquals(1, result.message().payload().readableBytes());
@@ -132,6 +137,7 @@ class TopicAliasTest {
         } finally {
             MessageUtils.safeRelease(result.message());
         }
+        assertEquals(0, original.payload().refCnt());
     }
 
     private static MqttProperties alias(int value) {

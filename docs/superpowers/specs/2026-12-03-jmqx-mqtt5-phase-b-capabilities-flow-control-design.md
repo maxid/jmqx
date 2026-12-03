@@ -261,6 +261,7 @@ public enum PublishResult {
 | alias 合法，topic 为空且未映射 | DISCONNECT 0x82 |
 
 - 重写后的 PUBLISH 使用真实 topic，移除 `TOPIC_ALIAS` 属性；payload/properties 其余部分保留。
+- 引用所有权：原始 PUBLISH 由入站框架（Reactor Netty `FluxReceive`，`MqttPublishMessage` 是 `ByteBufHolder`）在 `onNext` 返回后释放；重写消息通过 `duplicate()` 与原消息共享引用计数（不新增引用），dispatch 时由 `MessageProxy.HeadIntercept` 同步 `retain()` 保证跨线程存活，随后由 dispatcher 释放该 `retain`。处理器不得释放原始报文，否则会与框架的释放叠加导致共享缓冲区提前失效。
 - 别名表为每连接 `ConcurrentHashMap`，连接关闭即丢弃。
 - v3 报文带 v5 属性按畸形包处理（现有解码器行为）。
 

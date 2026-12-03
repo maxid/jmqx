@@ -265,9 +265,9 @@ public class MqttReceiveContext extends AbstractReceiveContext<MqttConfiguration
             return null;
         }
         if (resolved.message() != publish) {
-            // 初始 refCnt 1 -> retainedDuplicate 2；框架释放原始报文后为 1，
-            // 由下游 dispatcher 处理完生效消息后释放为 0。
-            // 此处不得释放原始报文，否则会与框架的释放叠加导致共享 buffer 提前失效。
+            // duplicate() 共享原始 payload 引用计数，不新增引用；HeadIntercept 在 dispatch 时
+            // 同步 retain 保证生效消息跨线程存活，原消息随后由入站框架释放，最终由 dispatcher
+            // 释放该 retain。此处不得释放原消息，否则会与框架的释放叠加导致 buffer 提前失效。
             return resolved.message();
         }
         return message;
