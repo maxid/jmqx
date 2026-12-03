@@ -1,6 +1,8 @@
 package plus.jmqx.broker.mqtt.message.impl;
 
 import io.netty.handler.codec.mqtt.MqttConnectReturnCode;
+import io.netty.handler.codec.mqtt.MqttConnectVariableHeader;
+import io.netty.handler.codec.mqtt.MqttProperties;
 import io.netty.handler.codec.mqtt.MqttVersion;
 import org.junit.jupiter.api.Test;
 import plus.jmqx.broker.mqtt.MqttConfiguration;
@@ -14,9 +16,12 @@ import plus.jmqx.broker.mqtt.registry.impl.DefaultSessionRegistry;
 import plus.jmqx.broker.mqtt.registry.impl.DefaultTopicRegistry;
 import plus.jmqx.broker.mqtt.session.ConnectRequest;
 import plus.jmqx.broker.mqtt.session.DefaultSessionManager;
+import plus.jmqx.broker.mqtt.session.ServerCapabilities;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -146,6 +151,80 @@ class ConnectProcessorTest {
         } finally {
             manager.shutdown();
         }
+    }
+
+    @Test
+    void parseClientPropertiesUsesDefaultsWhenAbsent() {
+        ConnectProcessor.ClientProperties properties =
+                ConnectProcessor.ClientProperties.parse(connectHeader(60, MqttProperties.NO_PROPERTIES));
+
+        assertNotNull(properties);
+        assertEquals(0, properties.maximumPacketSize());
+        assertEquals(65535, properties.receiveMaximum());
+        assertEquals(0, properties.topicAliasMaximum());
+    }
+
+    @Test
+    void parseClientPropertiesReadsAllV5Values() {
+        MqttProperties properties = new MqttProperties();
+        properties.add(new MqttProperties.IntegerProperty(
+                MqttProperties.MqttPropertyType.MAXIMUM_PACKET_SIZE.value(), 1024));
+        properties.add(new MqttProperties.IntegerProperty(
+                MqttProperties.MqttPropertyType.RECEIVE_MAXIMUM.value(), 10));
+        properties.add(new MqttProperties.IntegerProperty(
+                MqttProperties.MqttPropertyType.TOPIC_ALIAS_MAXIMUM.value(), 4));
+
+        ConnectProcessor.ClientProperties parsed =
+                ConnectProcessor.ClientProperties.parse(connectHeader(60, properties));
+
+        assertNotNull(parsed);
+        assertEquals(1024, parsed.maximumPacketSize());
+        assertEquals(10, parsed.receiveMaximum());
+        assertEquals(4, parsed.topicAliasMaximum());
+    }
+
+    @Test
+    void parseClientPropertiesRejectsZeroReceiveMaximumAndZeroPacketSize() {
+        MqttProperties receive = new MqttProperties();
+        receive.add(new MqttProperties.IntegerProperty(
+                MqttProperties.MqttPropertyType.RECEIVE_MAXIMUM.value(), 0));
+        assertNull(ConnectProcessor.ClientProperties.parse(connectHeader(60, receive)));
+
+        MqttProperties packet = new MqttProperties();
+        packet.add(new MqttProperties.IntegerProperty(
+                MqttProperties.MqttPropertyType.MAXIMUM_PACKET_SIZE.value(), 0));
+        assertNull(ConnectProcessor.ClientProperties.parse(connectHeader(60, packet)));
+    }
+
+    @Test
+    void effectiveKeepAliveUsesServerOverrideOnlyWhenConfigured() {
+        MqttConfiguration config = new MqttConfiguration();
+        MqttConnectVariableHeader header = connectHeader(60, MqttProperties.NO_PROPERTIES);
+        assertEquals(60L, ConnectProcessor.effectiveKeepAlive(config, header));
+
+        config.setServerKeepAliveSeconds(15L);
+        assertEquals(15L, ConnectProcessor.effectiveKeepAlive(config, header));
+    }
+
+    @Test
+    void flowControlConfigurationAppliesNegotiatedLimits() {
+        MqttConnection connection = MqttConnection.init(null, null);
+        ServerCapabilities capabilities = new ServerCapabilities(
+                1024, 7, 1, 3, 30L, true, false);
+
+        connection.configureFlowControl(capabilities, 512, 9, 2);
+
+        assertEquals(1, connection.getMaximumQos());
+        assertEquals(7, connection.getInboundReceiveMaximum());
+        assertEquals(3, connection.getInboundTopicAliasLimit());
+        assertEquals(2, connection.getOutboundTopicAliasLimit());
+        assertEquals(512, connection.getClientMaximumPacketSize());
+        assertEquals(9, connection.getClientReceiveMaximum());
+    }
+
+    private static MqttConnectVariableHeader connectHeader(int keepAlive, MqttProperties properties) {
+        return new MqttConnectVariableHeader("MQTT", MqttVersion.MQTT_5.protocolLevel(),
+                false, false, false, 0, false, true, keepAlive, properties);
     }
 
 }

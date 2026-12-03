@@ -35,6 +35,7 @@ import plus.jmqx.broker.mqtt.registry.impl.Event;
 import plus.jmqx.broker.mqtt.session.ClientIdResolver;
 import plus.jmqx.broker.mqtt.session.ConnectRequest;
 import plus.jmqx.broker.mqtt.session.ConnectResult;
+import plus.jmqx.broker.mqtt.session.ServerCapabilities;
 import plus.jmqx.broker.mqtt.session.SessionManager;
 import plus.jmqx.broker.mqtt.util.MqttPropertiesUtils;
 import plus.jmqx.broker.util.TokenBucketRateLimiter;
@@ -90,6 +91,14 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
             dispatchConnectionLost(eventClientId, eventUsername, context, SessionStatus.INIT);
             rejected(source, session, mqttVersion,
                     MqttConnectReturnCode.CONNECTION_REFUSED_UNACCEPTABLE_PROTOCOL_VERSION);
+            return;
+        }
+
+        if (mqttVersion == MqttVersion.MQTT_5.protocolLevel()
+                && ClientProperties.parse(header) == null) {
+            MetricsManagerHolder.get().recordDroppedMessage("protocol_error");
+            rejected(source, session, mqttVersion,
+                    MqttConnectReturnCode.CONNECTION_REFUSED_PROTOCOL_ERROR);
             return;
         }
 
@@ -235,6 +244,16 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
             // 鉴权/排队期间 TCP 已断开，不再注册会话
             return;
         }
+        ServerCapabilities capabilities = ServerCapabilities.from(context.getConfiguration());
+        ClientProperties clientProperties = mqttVersion == MqttVersion.MQTT_5.protocolLevel()
+                ? ClientProperties.parse(header) : ClientProperties.DEFAULT;
+        if (clientProperties == null) {
+            rejected(source, placeholder, mqttVersion,
+                    MqttConnectReturnCode.CONNECTION_REFUSED_PROTOCOL_ERROR);
+            return;
+        }
+        source.configureFlowControl(capabilities, clientProperties.maximumPacketSize(),
+                clientProperties.receiveMaximum(), clientProperties.topicAliasMaximum());
         if (header.willQos() < 0 || header.willQos() > 2
                 || (!header.isWillFlag() && header.willQos() != 0)) {
             MetricsManagerHolder.get().recordDroppedMessage("malformed_will_qos");
@@ -249,8 +268,9 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
         }
         MqttSession.Will will = parseWill(header, payload);
         long requestedExpiry = resolveSessionExpiry(header, mqttVersion, context.getConfiguration());
+        long effectiveKeepAlive = effectiveKeepAlive(context.getConfiguration(), header);
         ConnectRequest request = new ConnectRequest(clientId, assignedClientId, username, mqttVersion,
-                header.keepAliveTimeSeconds(), header.isCleanSession(), requestedExpiry, will);
+                effectiveKeepAlive, header.isCleanSession(), requestedExpiry, will);
         ConnectResult result;
         try {
             result = context.getSessionManager().connect(source, request);
@@ -292,7 +312,7 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
             session.setMaxInflightQos2(mqttConfig.getMaxInflightQos2());
         }
 
-        long idleTimeout = (long) header.keepAliveTimeSeconds() * MILLI_SECOND_PERIOD << 1;
+        long idleTimeout = session.getKeepalive() * MILLI_SECOND_PERIOD << 1;
         if (idleTimeout > 0 && source.getConnection() != null) {
             source.getConnection().onReadIdle(idleTimeout, () -> {
                 if (source.isCurrent(session)) {
@@ -313,7 +333,7 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
         context.dispatch(d -> d.onConnect(toConnectMessage(session, header))
                 .subscribeOn(contextHolder().getDispatchScheduler())
                 .subscribe());
-        ok(session, source, context, mqttVersion, result);
+        ok(session, source, context, mqttVersion, result, capabilities);
     }
 
     private boolean supportedVersion(byte mqttVersion) {
@@ -362,7 +382,7 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
     }
 
     private void ok(MqttSession session, MqttConnection connection, MqttReceiveContext context,
-                    byte mqttVersion, ConnectResult result) {
+                    byte mqttVersion, ConnectResult result, ServerCapabilities capabilities) {
         if (!connection.isCurrent(session)) {
             return;
         }
@@ -388,7 +408,7 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
         boolean sessionPresent = result.sessionPresent()
                 && mqttVersion != MqttVersion.MQTT_3_1.protocolLevel();
         MqttConnAckMessage ack = MqttMessageBuilder.connectAckMessage(
-                MqttConnectReturnCode.CONNECTION_ACCEPTED, mqttVersion, sessionPresent, extra);
+                MqttConnectReturnCode.CONNECTION_ACCEPTED, mqttVersion, sessionPresent, extra, capabilities);
         if (!connection.write(ack, false)) {
             return;
         }
@@ -448,7 +468,7 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
 
     private void rejected(MqttConnection source, MqttSession session, byte mqttVersion,
                           MqttConnectReturnCode code) {
-        MqttConnAckMessage ack = MqttMessageBuilder.connectAckMessage(code, mqttVersion, false, null);
+        MqttConnAckMessage ack = MqttMessageBuilder.connectAckMessage(code, mqttVersion, false, null, null);
         if (source != null) {
             // flush 完成后再关闭，避免客户端收不到拒绝 CONNACK
             source.writeAndClose(ack);
@@ -493,6 +513,71 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
             log.warn("increment connections metric failed", e);
             return false;
         }
+    }
+
+    /**
+     * CONNECT 客户端声明的流控属性
+     */
+    record ClientProperties(int maximumPacketSize, int receiveMaximum, int topicAliasMaximum) {
+
+        static final ClientProperties DEFAULT = new ClientProperties(0,
+                ServerCapabilities.DEFAULT_RECEIVE_MAXIMUM, 0);
+
+        /**
+         * 解析并校验 v5 CONNECT 属性
+         *
+         * @param header CONNECT 可变头
+         * @return 属性；Receive Maximum=0 或 Maximum Packet Size=0 返回 null
+         */
+        static ClientProperties parse(MqttConnectVariableHeader header) {
+            if (header == null) {
+                return DEFAULT;
+            }
+            MqttProperties properties = header.properties();
+            Long maximumPacketSize = MqttPropertiesUtils.getUnsignedInt(properties,
+                    MqttProperties.MqttPropertyType.MAXIMUM_PACKET_SIZE);
+            if (maximumPacketSize != null && maximumPacketSize == 0) {
+                return null;
+            }
+            Long receiveMaximum = MqttPropertiesUtils.getUnsignedInt(properties,
+                    MqttProperties.MqttPropertyType.RECEIVE_MAXIMUM);
+            if (receiveMaximum != null && receiveMaximum == 0) {
+                return null;
+            }
+            Long topicAliasMaximum = MqttPropertiesUtils.getUnsignedInt(properties,
+                    MqttProperties.MqttPropertyType.TOPIC_ALIAS_MAXIMUM);
+            int maxPacket = maximumPacketSize == null ? 0
+                    : (int) Math.min(maximumPacketSize, Integer.MAX_VALUE);
+            int receive = receiveMaximum == null ? ServerCapabilities.DEFAULT_RECEIVE_MAXIMUM
+                    : (int) Math.min(receiveMaximum, ServerCapabilities.DEFAULT_RECEIVE_MAXIMUM);
+            int alias = topicAliasMaximum == null ? 0
+                    : (int) Math.min(topicAliasMaximum, ServerCapabilities.MAX_TOPIC_ALIAS_MAXIMUM);
+            return new ClientProperties(maxPacket, receive, alias);
+        }
+    }
+
+    /**
+     * 计算有效 Keep Alive：服务端配置覆盖优先
+     *
+     * @param config MQTT 配置
+     * @param header CONNECT 可变头
+     * @return 有效 Keep Alive（秒）
+     */
+    static long effectiveKeepAlive(MqttConfiguration config, MqttConnectVariableHeader header) {
+        ServerCapabilities capabilities = ServerCapabilities.from(config);
+        return capabilities.serverKeepAliveSeconds() != null
+                ? capabilities.serverKeepAliveSeconds() : header.keepAliveTimeSeconds();
+    }
+
+    /**
+     * 出站待发队列上限
+     *
+     * @param config MQTT 配置
+     * @return 上限，0=不限制
+     */
+    static int maxPendingMessages(MqttConfiguration config) {
+        Integer value = config.getMaxPendingMessages();
+        return value == null ? 10000 : value;
     }
 
     static MqttConnectReturnCode rejectionCode(byte mqttVersion, byte reasonCode) {

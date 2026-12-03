@@ -10,6 +10,7 @@ import lombok.extern.slf4j.Slf4j;
 import plus.jmqx.broker.mqtt.retry.Ack;
 import plus.jmqx.broker.mqtt.retry.RetryAck;
 import plus.jmqx.broker.mqtt.retry.TimeAckManager;
+import plus.jmqx.broker.mqtt.session.ServerCapabilities;
 import plus.jmqx.broker.mqtt.util.MessageUtils;
 import reactor.core.Disposable;
 import reactor.core.publisher.Mono;
@@ -39,6 +40,13 @@ public class MqttConnection {
     private volatile Disposable    closeDisposable;
     private volatile MqttDisconnectInfo disconnectInfo;
     private final AtomicBoolean    connectReserved = new AtomicBoolean(false);
+
+    private volatile int           clientMaximumPacketSize;
+    private volatile int           clientReceiveMaximum = ServerCapabilities.DEFAULT_RECEIVE_MAXIMUM;
+    private volatile int           inboundReceiveMaximum = ServerCapabilities.DEFAULT_RECEIVE_MAXIMUM;
+    private volatile int           inboundTopicAliasLimit;
+    private volatile int           outboundTopicAliasLimit;
+    private volatile int           maximumQos = ServerCapabilities.DEFAULT_MAXIMUM_QOS;
 
     /**
      * 创建网络连接（允许 null，便于单元测试）
@@ -112,6 +120,27 @@ public class MqttConnection {
      */
     public boolean tryReserveConnect() {
         return connectReserved.compareAndSet(false, true);
+    }
+
+    /**
+     * 应用本次 CONNECT 协商结果
+     *
+     * @param capabilities             服务端能力
+     * @param clientMaximumPacketSize  客户端 Maximum Packet Size（0=未声明）
+     * @param clientReceiveMaximum     客户端 Receive Maximum
+     * @param clientTopicAliasMaximum  客户端 Topic Alias Maximum
+     */
+    public void configureFlowControl(ServerCapabilities capabilities, int clientMaximumPacketSize,
+                                     int clientReceiveMaximum, int clientTopicAliasMaximum) {
+        ServerCapabilities caps = capabilities == null ? ServerCapabilities.defaults() : capabilities;
+        this.maximumQos = caps.maximumQos();
+        this.inboundReceiveMaximum = caps.receiveMaximum();
+        this.inboundTopicAliasLimit = caps.topicAliasMaximum();
+        this.clientMaximumPacketSize = Math.max(0, clientMaximumPacketSize);
+        this.clientReceiveMaximum = clientReceiveMaximum < 1
+                ? ServerCapabilities.DEFAULT_RECEIVE_MAXIMUM
+                : Math.min(clientReceiveMaximum, ServerCapabilities.DEFAULT_RECEIVE_MAXIMUM);
+        this.outboundTopicAliasLimit = Math.min(Math.max(0, clientTopicAliasMaximum), caps.topicAliasMaximum());
     }
 
     /**
