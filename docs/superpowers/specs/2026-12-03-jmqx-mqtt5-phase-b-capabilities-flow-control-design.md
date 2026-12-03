@@ -385,6 +385,7 @@ public enum PublishResult {
 ## 14. 已知残余（实现前声明）
 
 - 待发队列复用 `SessionMessage`，只能保留 user properties；Content Type、Response Topic、Correlation Data、Message Expiry 等完整属性持久化留待 Phase D。
+- 离线队列积压超过 `maxPendingMessages` 时，超出部分保留在离线队列，需下一次 CONNECT 才能继续回放；消息不丢失。
 - 已发出未确认的 QoS1/2 消息不跨重连重发，沿用 Phase A 限制。
 - 出站别名 LRU 固定，不提供可插拔策略。
 - `MqttPacketSize` 只覆盖本仓库出站属性类型；若自定义拦截器注入未知属性，无法确认大小时记录告警并丢弃该消息（不放行超限风险）。
