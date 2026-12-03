@@ -38,6 +38,7 @@ import plus.jmqx.broker.mqtt.session.ConnectResult;
 import plus.jmqx.broker.mqtt.session.PublishResult;
 import plus.jmqx.broker.mqtt.session.ServerCapabilities;
 import plus.jmqx.broker.mqtt.session.SessionManager;
+import plus.jmqx.broker.mqtt.util.MqttPacketSize;
 import plus.jmqx.broker.mqtt.util.MqttPropertiesUtils;
 import plus.jmqx.broker.util.TokenBucketRateLimiter;
 import reactor.util.context.ContextView;
@@ -415,6 +416,14 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
                 && mqttVersion != MqttVersion.MQTT_3_1.protocolLevel();
         MqttConnAckMessage ack = MqttMessageBuilder.connectAckMessage(
                 MqttConnectReturnCode.CONNECTION_ACCEPTED, mqttVersion, sessionPresent, extra, capabilities);
+        int clientMaximumPacketSize = connection.getClientMaximumPacketSize();
+        if (mqttVersion == MqttVersion.MQTT_5.protocolLevel() && clientMaximumPacketSize > 0
+                && MqttPacketSize.connAckSize(ack, mqttVersion) > clientMaximumPacketSize) {
+            log.warn("CONNACK exceeds client Maximum Packet Size for [{}]: limit={}",
+                    session.getClientId(), clientMaximumPacketSize);
+            connection.close();
+            return;
+        }
         if (!connection.write(ack, false)) {
             return;
         }

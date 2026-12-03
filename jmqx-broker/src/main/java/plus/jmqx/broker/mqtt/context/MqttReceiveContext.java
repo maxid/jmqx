@@ -1,5 +1,6 @@
 package plus.jmqx.broker.mqtt.context;
 
+import io.netty.handler.codec.TooLongFrameException;
 import io.netty.handler.codec.mqtt.MqttMessage;
 import io.netty.handler.codec.mqtt.MqttMessageType;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
@@ -62,7 +63,7 @@ public class MqttReceiveContext extends AbstractReceiveContext<MqttConfiguration
                 .receiveObject()
                 .cast(MqttMessage.class)
                 .onErrorContinue((err, msg) -> log.error("on message error {}", msg, err))
-                .filter(mqttMessage -> mqttMessage.decoderResult().isSuccess())
+                .filter(mqttMessage -> handleDecoded(connection, mqttMessage))
                 .subscribe(
                         mqttMessage -> {
                             // 连接已被接管/销毁时，currentSession 为 null 或不再是当前绑定；丢弃迟到入站消息
@@ -148,6 +149,66 @@ public class MqttReceiveContext extends AbstractReceiveContext<MqttConfiguration
         return session != null
                 && message.fixedHeader().messageType() == MqttMessageType.DISCONNECT
                 && session.getStatus() == SessionStatus.ONLINE;
+    }
+
+    /**
+     * 处理解码结果；失败时按协议关闭连接
+     *
+     * @param connection 连接
+     * @param message    入站消息
+     * @return true 解码成功
+     */
+    static boolean handleDecoded(MqttConnection connection, MqttMessage message) {
+        if (message.decoderResult().isSuccess()) {
+            return true;
+        }
+        boolean tooLarge = isTooLongFrame(message.decoderResult().cause());
+        MetricsManagerHolder.get().recordDroppedMessage(tooLarge ? "packet_too_large" : "malformed_packet");
+        if (isV5(connection)) {
+            connection.closeWithDisconnect(decodeFailureReason(message.decoderResult().cause()));
+        } else {
+            connection.close();
+        }
+        return false;
+    }
+
+    /**
+     * 判断是否为超大报文
+     *
+     * @param cause 解码失败原因
+     * @return 是否为 TooLongFrameException
+     */
+    static boolean isTooLongFrame(Throwable cause) {
+        Throwable current = cause;
+        while (current != null) {
+            if (current instanceof TooLongFrameException) {
+                return true;
+            }
+            current = current.getCause();
+        }
+        return false;
+    }
+
+    /**
+     * 解码失败对应的 DISCONNECT reason code
+     *
+     * @param cause 解码失败原因
+     * @return 0x95 或 0x81
+     */
+    static byte decodeFailureReason(Throwable cause) {
+        return (byte) (isTooLongFrame(cause) ? 0x95 : 0x81);
+    }
+
+    /**
+     * 连接是否已完成 v5 CONNECT
+     *
+     * @param connection 连接
+     * @return 是否为 v5
+     */
+    static boolean isV5(MqttConnection connection) {
+        MqttSession session = connection == null ? null : connection.currentSession();
+        return session != null
+                && session.getProtocolVersion() == MqttVersion.MQTT_5.protocolLevel();
     }
 
     /**

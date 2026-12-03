@@ -102,6 +102,27 @@ class MqttReceiveContextTest {
         assertEquals(0, original.payload().refCnt());
     }
 
+    @Test
+    void tooLongFrameMapsToPacketTooLarge() {
+        assertTrue(MqttReceiveContext.isTooLongFrame(new io.netty.handler.codec.TooLongFrameException("too large")));
+        assertFalse(MqttReceiveContext.isTooLongFrame(new IllegalArgumentException("bad")));
+        assertEquals((byte) 0x95, MqttReceiveContext.decodeFailureReason(
+                new io.netty.handler.codec.TooLongFrameException("too large")));
+        assertEquals((byte) 0x81, MqttReceiveContext.decodeFailureReason(
+                new IllegalArgumentException("bad")));
+    }
+
+    @Test
+    void v5SessionIsDetectedForProtocolDisconnect() {
+        plus.jmqx.broker.mqtt.channel.MqttConnection connection =
+                plus.jmqx.broker.mqtt.channel.MqttConnection.init(null, null);
+        assertFalse(MqttReceiveContext.isV5(connection));
+
+        connection.currentSession().setProtocolVersion(
+                io.netty.handler.codec.mqtt.MqttVersion.MQTT_5.protocolLevel());
+        assertTrue(MqttReceiveContext.isV5(connection));
+    }
+
     private static MqttConnection onlineV5Connection() {
         MqttConnection connection = MqttConnection.init(null, null);
         MqttSession session = connection.currentSession();
