@@ -97,6 +97,7 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
         if (mqttVersion == MqttVersion.MQTT_5.protocolLevel()
                 && ClientProperties.parse(header) == null) {
             MetricsManagerHolder.get().recordDroppedMessage("protocol_error");
+            dispatchConnectionLost(eventClientId, eventUsername, context, SessionStatus.INIT);
             rejected(source, session, mqttVersion,
                     MqttConnectReturnCode.CONNECTION_REFUSED_PROTOCOL_ERROR);
             return;
@@ -252,8 +253,6 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
                     MqttConnectReturnCode.CONNECTION_REFUSED_PROTOCOL_ERROR);
             return;
         }
-        source.configureFlowControl(capabilities, clientProperties.maximumPacketSize(),
-                clientProperties.receiveMaximum(), clientProperties.topicAliasMaximum());
         if (header.willQos() < 0 || header.willQos() > 2
                 || (!header.isWillFlag() && header.willQos() != 0)) {
             MetricsManagerHolder.get().recordDroppedMessage("malformed_will_qos");
@@ -268,7 +267,7 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
         }
         MqttSession.Will will = parseWill(header, payload);
         long requestedExpiry = resolveSessionExpiry(header, mqttVersion, context.getConfiguration());
-        long effectiveKeepAlive = effectiveKeepAlive(context.getConfiguration(), header);
+        long effectiveKeepAlive = effectiveKeepAlive(capabilities, header, mqttVersion);
         ConnectRequest request = new ConnectRequest(clientId, assignedClientId, username, mqttVersion,
                 effectiveKeepAlive, header.isCleanSession(), requestedExpiry, will);
         ConnectResult result;
@@ -333,6 +332,10 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
         context.dispatch(d -> d.onConnect(toConnectMessage(session, header))
                 .subscribeOn(contextHolder().getDispatchScheduler())
                 .subscribe());
+        // 流控配置只属于胜出的 CONNECT：最后一个 isCurrent 检查之后才落到连接。
+        // 若在解析属性后立即配置，同连接的并发 CONNECT（含被 takeover/拒绝的一方）会互相覆盖。
+        source.configureFlowControl(capabilities, clientProperties.maximumPacketSize(),
+                clientProperties.receiveMaximum(), clientProperties.topicAliasMaximum());
         ok(session, source, context, mqttVersion, result, capabilities);
     }
 
@@ -547,7 +550,7 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
             Long topicAliasMaximum = MqttPropertiesUtils.getUnsignedInt(properties,
                     MqttProperties.MqttPropertyType.TOPIC_ALIAS_MAXIMUM);
             int maxPacket = maximumPacketSize == null ? 0
-                    : (int) Math.min(maximumPacketSize, Integer.MAX_VALUE);
+                    : (int) Math.min(maximumPacketSize, 268435455);
             int receive = receiveMaximum == null ? ServerCapabilities.DEFAULT_RECEIVE_MAXIMUM
                     : (int) Math.min(receiveMaximum, ServerCapabilities.DEFAULT_RECEIVE_MAXIMUM);
             int alias = topicAliasMaximum == null ? 0
@@ -557,14 +560,33 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
     }
 
     /**
-     * 计算有效 Keep Alive：服务端配置覆盖优先
+     * 计算有效 Keep Alive
+     * <p>
+     * 仅 MQTT 5 支持 Server Keep Alive 覆盖；v3 始终使用客户端声明的值。
      *
-     * @param config MQTT 配置
-     * @param header CONNECT 可变头
+     * @param config      MQTT 配置
+     * @param header      CONNECT 可变头
+     * @param mqttVersion 协议版本
      * @return 有效 Keep Alive（秒）
      */
-    static long effectiveKeepAlive(MqttConfiguration config, MqttConnectVariableHeader header) {
-        ServerCapabilities capabilities = ServerCapabilities.from(config);
+    static long effectiveKeepAlive(MqttConfiguration config, MqttConnectVariableHeader header,
+                                   byte mqttVersion) {
+        return effectiveKeepAlive(ServerCapabilities.from(config), header, mqttVersion);
+    }
+
+    /**
+     * 使用已派生的能力集计算有效 Keep Alive，避免重复归一化
+     *
+     * @param capabilities 服务端能力
+     * @param header       CONNECT 可变头
+     * @param mqttVersion  协议版本
+     * @return 有效 Keep Alive（秒）
+     */
+    private static long effectiveKeepAlive(ServerCapabilities capabilities, MqttConnectVariableHeader header,
+                                           byte mqttVersion) {
+        if (mqttVersion != MqttVersion.MQTT_5.protocolLevel()) {
+            return header.keepAliveTimeSeconds();
+        }
         return capabilities.serverKeepAliveSeconds() != null
                 ? capabilities.serverKeepAliveSeconds() : header.keepAliveTimeSeconds();
     }

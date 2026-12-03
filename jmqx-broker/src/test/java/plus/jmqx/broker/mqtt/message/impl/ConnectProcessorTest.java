@@ -197,13 +197,56 @@ class ConnectProcessorTest {
     }
 
     @Test
-    void effectiveKeepAliveUsesServerOverrideOnlyWhenConfigured() {
+    void parseClientPropertiesClampsMaximumPacketSizeToProtocolMaximum() {
+        MqttProperties properties = new MqttProperties();
+        properties.add(new MqttProperties.IntegerProperty(
+                MqttProperties.MqttPropertyType.MAXIMUM_PACKET_SIZE.value(), 300000000));
+
+        ConnectProcessor.ClientProperties parsed =
+                ConnectProcessor.ClientProperties.parse(connectHeader(60, properties));
+
+        assertNotNull(parsed);
+        assertEquals(268435455, parsed.maximumPacketSize());
+    }
+
+    @Test
+    void effectiveKeepAliveUsesServerOverrideOnlyForMqtt5() {
         MqttConfiguration config = new MqttConfiguration();
         MqttConnectVariableHeader header = connectHeader(60, MqttProperties.NO_PROPERTIES);
-        assertEquals(60L, ConnectProcessor.effectiveKeepAlive(config, header));
+        assertEquals(60L, ConnectProcessor.effectiveKeepAlive(config, header,
+                MqttVersion.MQTT_5.protocolLevel()));
 
         config.setServerKeepAliveSeconds(15L);
-        assertEquals(15L, ConnectProcessor.effectiveKeepAlive(config, header));
+        assertEquals(15L, ConnectProcessor.effectiveKeepAlive(config, header,
+                MqttVersion.MQTT_5.protocolLevel()));
+    }
+
+    @Test
+    void effectiveKeepAliveIgnoresServerOverrideForMqtt3() {
+        MqttConfiguration config = new MqttConfiguration();
+        config.setServerKeepAliveSeconds(15L);
+        MqttConnectVariableHeader header = connectHeader(60, MqttProperties.NO_PROPERTIES);
+
+        assertEquals(60L, ConnectProcessor.effectiveKeepAlive(config, header,
+                MqttVersion.MQTT_3_1_1.protocolLevel()));
+    }
+
+    @Test
+    void effectiveKeepAliveHandlesV5Normalization() {
+        MqttConnectVariableHeader header = connectHeader(60, MqttProperties.NO_PROPERTIES);
+
+        MqttConfiguration zero = new MqttConfiguration();
+        zero.setServerKeepAliveSeconds(0L);
+        assertEquals(0L, ConnectProcessor.effectiveKeepAlive(zero, header,
+                MqttVersion.MQTT_5.protocolLevel()));
+
+        MqttConfiguration negative = new MqttConfiguration();
+        negative.setServerKeepAliveSeconds(-5L);
+        assertEquals(60L, ConnectProcessor.effectiveKeepAlive(negative, header,
+                MqttVersion.MQTT_5.protocolLevel()));
+
+        assertEquals(60L, ConnectProcessor.effectiveKeepAlive((MqttConfiguration) null, header,
+                MqttVersion.MQTT_5.protocolLevel()));
     }
 
     @Test
@@ -220,6 +263,32 @@ class ConnectProcessorTest {
         assertEquals(2, connection.getOutboundTopicAliasLimit());
         assertEquals(512, connection.getClientMaximumPacketSize());
         assertEquals(9, connection.getClientReceiveMaximum());
+    }
+
+    @Test
+    void flowControlConfigurationClampsClientValuesWithDefaults() {
+        MqttConnection connection = MqttConnection.init(null, null);
+
+        connection.configureFlowControl(null, -1, 0, -1);
+
+        assertEquals(2, connection.getMaximumQos());
+        assertEquals(65535, connection.getInboundReceiveMaximum());
+        assertEquals(16, connection.getInboundTopicAliasLimit());
+        assertEquals(0, connection.getClientMaximumPacketSize());
+        assertEquals(65535, connection.getClientReceiveMaximum());
+        assertEquals(0, connection.getOutboundTopicAliasLimit());
+    }
+
+    @Test
+    void flowControlConfigurationClampsClientValuesToServerCapabilities() {
+        MqttConnection connection = MqttConnection.init(null, null);
+        ServerCapabilities capabilities = new ServerCapabilities(
+                1024, 7, 1, 3, 30L, true, false);
+
+        connection.configureFlowControl(capabilities, 512, 70000, 99);
+
+        assertEquals(65535, connection.getClientReceiveMaximum());
+        assertEquals(3, connection.getOutboundTopicAliasLimit());
     }
 
     private static MqttConnectVariableHeader connectHeader(int keepAlive, MqttProperties properties) {

@@ -41,11 +41,17 @@ public class MqttConnection {
     private volatile MqttDisconnectInfo disconnectInfo;
     private final AtomicBoolean    connectReserved = new AtomicBoolean(false);
 
+    /** 客户端声明的最大报文长度，用于约束服务端发往客户端的 PUBLISH（0=未声明/不限制） */
     private volatile int           clientMaximumPacketSize;
+    /** 客户端声明的 Receive Maximum，作为服务端发往客户端的在途配额 */
     private volatile int           clientReceiveMaximum = ServerCapabilities.DEFAULT_RECEIVE_MAXIMUM;
+    /** 服务端接收客户端 PUBLISH 的入站在途配额 */
     private volatile int           inboundReceiveMaximum = ServerCapabilities.DEFAULT_RECEIVE_MAXIMUM;
+    /** 服务端入站 Topic Alias 上限 */
     private volatile int           inboundTopicAliasLimit;
+    /** 协商后的服务端到客户端 Topic Alias 上限 */
     private volatile int           outboundTopicAliasLimit;
+    /** 服务端最大 QoS */
     private volatile int           maximumQos = ServerCapabilities.DEFAULT_MAXIMUM_QOS;
 
     /**
