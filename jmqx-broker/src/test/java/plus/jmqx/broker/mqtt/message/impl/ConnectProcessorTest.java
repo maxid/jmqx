@@ -1,5 +1,6 @@
 package plus.jmqx.broker.mqtt.message.impl;
 
+import io.netty.handler.codec.mqtt.MqttConnAckMessage;
 import io.netty.handler.codec.mqtt.MqttConnectReturnCode;
 import io.netty.handler.codec.mqtt.MqttConnectVariableHeader;
 import io.netty.handler.codec.mqtt.MqttProperties;
@@ -10,6 +11,7 @@ import plus.jmqx.broker.mqtt.channel.MqttConnection;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
 import plus.jmqx.broker.mqtt.channel.SessionStatus;
 import plus.jmqx.broker.mqtt.message.SessionMessage;
+import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
 import plus.jmqx.broker.mqtt.message.dispatch.ConnectionLostMessage;
 import plus.jmqx.broker.mqtt.registry.impl.DefaultMessageRegistry;
 import plus.jmqx.broker.mqtt.registry.impl.DefaultSessionRegistry;
@@ -17,6 +19,7 @@ import plus.jmqx.broker.mqtt.registry.impl.DefaultTopicRegistry;
 import plus.jmqx.broker.mqtt.session.ConnectRequest;
 import plus.jmqx.broker.mqtt.session.DefaultSessionManager;
 import plus.jmqx.broker.mqtt.session.ServerCapabilities;
+import plus.jmqx.broker.mqtt.util.MqttPacketSize;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -79,6 +82,36 @@ class ConnectProcessorTest {
                 ConnectProcessor.rejectionCode(MqttVersion.MQTT_5.protocolLevel(), (byte) 0x7F));
         assertEquals(MqttConnectReturnCode.CONNECTION_REFUSED_CLIENT_IDENTIFIER_NOT_VALID,
                 ConnectProcessor.rejectionCode(MqttVersion.MQTT_5.protocolLevel(), (byte) 0x8B));
+    }
+
+    @Test
+    void connAckGuardAppliesOnlyToV5WithDeclaredLimit() {
+        MqttConnAckMessage ack = MqttMessageBuilder.connectAckMessage(
+                MqttConnectReturnCode.CONNECTION_ACCEPTED, MqttVersion.MQTT_5.protocolLevel(),
+                false, null, ServerCapabilities.defaults());
+        int size = MqttPacketSize.connAckSize(ack, MqttVersion.MQTT_5.protocolLevel());
+
+        // v3 不检查；v5 未声明上限（0）不检查；恰好等于上限可通过；小于上限拒绝
+        assertFalse(ConnectProcessor.connAckExceedsLimit(
+                MqttVersion.MQTT_3_1_1.protocolLevel(), ack, size - 1));
+        assertFalse(ConnectProcessor.connAckExceedsLimit(
+                MqttVersion.MQTT_5.protocolLevel(), ack, 0));
+        assertFalse(ConnectProcessor.connAckExceedsLimit(
+                MqttVersion.MQTT_5.protocolLevel(), ack, size));
+        assertTrue(ConnectProcessor.connAckExceedsLimit(
+                MqttVersion.MQTT_5.protocolLevel(), ack, size - 1));
+    }
+
+    @Test
+    void connAckGuardFailsClosedWhenSizeCannotBeComputed() {
+        MqttProperties extras = new MqttProperties();
+        extras.add(new MqttProperties.IntegerProperty(0x7F, 1));
+        MqttConnAckMessage ack = MqttMessageBuilder.connectAckMessage(
+                MqttConnectReturnCode.CONNECTION_ACCEPTED, MqttVersion.MQTT_5.protocolLevel(),
+                false, extras, ServerCapabilities.defaults());
+
+        assertTrue(ConnectProcessor.connAckExceedsLimit(
+                MqttVersion.MQTT_5.protocolLevel(), ack, 1024));
     }
 
     @Test

@@ -417,10 +417,15 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
         MqttConnAckMessage ack = MqttMessageBuilder.connectAckMessage(
                 MqttConnectReturnCode.CONNECTION_ACCEPTED, mqttVersion, sessionPresent, extra, capabilities);
         int clientMaximumPacketSize = connection.getClientMaximumPacketSize();
-        if (mqttVersion == MqttVersion.MQTT_5.protocolLevel() && clientMaximumPacketSize > 0
-                && MqttPacketSize.connAckSize(ack, mqttVersion) > clientMaximumPacketSize) {
-            log.warn("CONNACK exceeds client Maximum Packet Size for [{}]: limit={}",
-                    session.getClientId(), clientMaximumPacketSize);
+        if (connAckExceedsLimit(mqttVersion, ack, clientMaximumPacketSize)) {
+            Integer size = null;
+            try {
+                size = MqttPacketSize.connAckSize(ack, mqttVersion);
+            } catch (IllegalArgumentException ignored) {
+                // 尺寸不可计算，predicate 已记录告警，此处仅保留 unknown
+            }
+            log.warn("CONNACK exceeds client Maximum Packet Size for [{}]: size={}, limit={}",
+                    session.getClientId(), size == null ? "unknown" : size, clientMaximumPacketSize);
             connection.close();
             return;
         }
@@ -443,6 +448,28 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
         sendOfflineMessage(context.getSessionManager(), context.getMessageRegistry(), session, connection);
         if (connection.isCurrent(session)) {
             session.drainOutbound(connection);
+        }
+    }
+
+    /**
+     * 成功 CONNACK 是否超过客户端声明的 Maximum Packet Size
+     * <p>
+     * 仅 v5 且客户端声明了非零上限时检查；尺寸不可计算时按超限处理（fail closed）。
+     *
+     * @param mqttVersion             协议版本
+     * @param ack                     成功 CONNACK
+     * @param clientMaximumPacketSize 客户端 Maximum Packet Size（0=未声明）
+     * @return true 表示不应发送、应关闭连接
+     */
+    static boolean connAckExceedsLimit(byte mqttVersion, MqttConnAckMessage ack, int clientMaximumPacketSize) {
+        if (mqttVersion != MqttVersion.MQTT_5.protocolLevel() || clientMaximumPacketSize <= 0) {
+            return false;
+        }
+        try {
+            return MqttPacketSize.connAckSize(ack, mqttVersion) > clientMaximumPacketSize;
+        } catch (IllegalArgumentException e) {
+            log.warn("CONNACK size cannot be computed, failing closed: {}", e.toString());
+            return true;
         }
     }
 

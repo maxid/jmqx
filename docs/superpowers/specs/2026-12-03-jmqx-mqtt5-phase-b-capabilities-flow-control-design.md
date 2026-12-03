@@ -116,8 +116,8 @@ public record ServerCapabilities(
 ### 4.3 CONNACK 能力集
 
 - 成功路径由 `ServerCapabilities.toConnackProperties()` 生成能力属性，再合并 Assigned Client Identifier / Session Expiry 覆盖现有逻辑。
-- 若 CONNACK 编码后超过客户端声明的 Maximum Packet Size，关闭连接并告警（不再发送）。
-- 拒绝路径只带必要属性，不宣告能力集。
+- 若成功路径 CONNACK 编码后超过客户端声明的 Maximum Packet Size，关闭连接并告警（不再发送）；客户端未声明上限（0）或 v3 不检查。
+- 拒绝路径只带必要属性，不宣告能力集；拒绝 CONNACK 固定为最小报文，不做 Maximum Packet Size 检查（设计约定）。
 - v3 不输出任何 v5 属性。
 
 ## 5. 入站流控与校验

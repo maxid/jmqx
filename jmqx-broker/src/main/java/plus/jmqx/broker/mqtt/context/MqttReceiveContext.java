@@ -162,10 +162,17 @@ public class MqttReceiveContext extends AbstractReceiveContext<MqttConfiguration
         if (message.decoderResult().isSuccess()) {
             return true;
         }
-        boolean tooLarge = isTooLongFrame(message.decoderResult().cause());
-        MetricsManagerHolder.get().recordDroppedMessage(tooLarge ? "packet_too_large" : "malformed_packet");
-        if (isV5(connection)) {
-            connection.closeWithDisconnect(decodeFailureReason(message.decoderResult().cause()));
+        Throwable cause = message.decoderResult().cause();
+        boolean tooLarge = isTooLongFrame(cause);
+        MqttSession session = connection.currentSession();
+        log.debug("Inbound decode failed: clientId={}, messageType={}, tooLarge={}, cause={}: {}",
+                session == null ? null : session.getClientId(),
+                message.fixedHeader().messageType(), tooLarge,
+                cause == null ? null : cause.getClass().getName(),
+                cause == null ? null : cause.getMessage());
+        MetricsManagerHolder.get().recordDroppedMessage(decodeFailureMetric(tooLarge));
+        if (connection.isV5()) {
+            connection.closeWithDisconnect(decodeFailureReason(tooLarge));
         } else {
             connection.close();
         }
@@ -190,13 +197,33 @@ public class MqttReceiveContext extends AbstractReceiveContext<MqttConfiguration
     }
 
     /**
+     * 解码失败对应的丢弃指标
+     *
+     * @param cause 解码失败原因
+     * @return packet_too_large 或 malformed_packet
+     */
+    static String decodeFailureMetric(Throwable cause) {
+        return decodeFailureMetric(isTooLongFrame(cause));
+    }
+
+    static String decodeFailureMetric(boolean tooLarge) {
+        return tooLarge ? "packet_too_large" : "malformed_packet";
+    }
+
+    /**
      * 解码失败对应的 DISCONNECT reason code
      *
      * @param cause 解码失败原因
      * @return 0x95 或 0x81
      */
     static byte decodeFailureReason(Throwable cause) {
-        return (byte) (isTooLongFrame(cause) ? 0x95 : 0x81);
+        return decodeFailureReason(isTooLongFrame(cause));
+    }
+
+    static byte decodeFailureReason(boolean tooLarge) {
+        return tooLarge
+                ? MqttReasonCodes.Disconnect.PACKET_TOO_LARGE.byteValue()
+                : MqttReasonCodes.Disconnect.MALFORMED_PACKET.byteValue();
     }
 
     /**
@@ -206,9 +233,7 @@ public class MqttReceiveContext extends AbstractReceiveContext<MqttConfiguration
      * @return 是否为 v5
      */
     static boolean isV5(MqttConnection connection) {
-        MqttSession session = connection == null ? null : connection.currentSession();
-        return session != null
-                && session.getProtocolVersion() == MqttVersion.MQTT_5.protocolLevel();
+        return connection != null && connection.isV5();
     }
 
     /**

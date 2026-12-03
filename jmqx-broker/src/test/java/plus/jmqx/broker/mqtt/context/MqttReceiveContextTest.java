@@ -1,6 +1,8 @@
 package plus.jmqx.broker.mqtt.context;
 
 import io.netty.buffer.Unpooled;
+import io.netty.handler.codec.DecoderResult;
+import io.netty.handler.codec.TooLongFrameException;
 import io.netty.handler.codec.mqtt.MqttFixedHeader;
 import io.netty.handler.codec.mqtt.MqttMessage;
 import io.netty.handler.codec.mqtt.MqttMessageBuilders;
@@ -9,6 +11,7 @@ import io.netty.handler.codec.mqtt.MqttProperties;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import io.netty.handler.codec.mqtt.MqttPublishVariableHeader;
 import io.netty.handler.codec.mqtt.MqttQoS;
+import io.netty.handler.codec.mqtt.MqttReasonCodes;
 import io.netty.handler.codec.mqtt.MqttVersion;
 import org.junit.jupiter.api.Test;
 import plus.jmqx.broker.mqtt.channel.MqttConnection;
@@ -104,23 +107,105 @@ class MqttReceiveContextTest {
 
     @Test
     void tooLongFrameMapsToPacketTooLarge() {
-        assertTrue(MqttReceiveContext.isTooLongFrame(new io.netty.handler.codec.TooLongFrameException("too large")));
+        byte tooLarge = MqttReasonCodes.Disconnect.PACKET_TOO_LARGE.byteValue();
+        byte malformed = MqttReasonCodes.Disconnect.MALFORMED_PACKET.byteValue();
+
+        assertTrue(MqttReceiveContext.isTooLongFrame(new TooLongFrameException("too large")));
         assertFalse(MqttReceiveContext.isTooLongFrame(new IllegalArgumentException("bad")));
-        assertEquals((byte) 0x95, MqttReceiveContext.decodeFailureReason(
-                new io.netty.handler.codec.TooLongFrameException("too large")));
-        assertEquals((byte) 0x81, MqttReceiveContext.decodeFailureReason(
-                new IllegalArgumentException("bad")));
+        assertEquals(tooLarge, MqttReceiveContext.decodeFailureReason(new TooLongFrameException("too large")));
+        assertEquals(malformed, MqttReceiveContext.decodeFailureReason(new IllegalArgumentException("bad")));
+        assertEquals("packet_too_large",
+                MqttReceiveContext.decodeFailureMetric(new TooLongFrameException("too large")));
+        assertEquals("malformed_packet",
+                MqttReceiveContext.decodeFailureMetric(new IllegalArgumentException("bad")));
+    }
+
+    @Test
+    void decodeFailureHelpersInspectWrappedAndNullCauses() {
+        Throwable wrapped = new IllegalStateException("wrap", new TooLongFrameException("large"));
+        assertTrue(MqttReceiveContext.isTooLongFrame(wrapped));
+        assertEquals(MqttReasonCodes.Disconnect.PACKET_TOO_LARGE.byteValue(),
+                MqttReceiveContext.decodeFailureReason(wrapped));
+        assertEquals("packet_too_large", MqttReceiveContext.decodeFailureMetric(wrapped));
+
+        assertFalse(MqttReceiveContext.isTooLongFrame(null));
+        assertEquals(MqttReasonCodes.Disconnect.MALFORMED_PACKET.byteValue(),
+                MqttReceiveContext.decodeFailureReason(null));
+        assertEquals("malformed_packet", MqttReceiveContext.decodeFailureMetric(null));
+    }
+
+    @Test
+    void handleDecodedClosesV5WithProtocolDisconnect() {
+        RecordingConnection connection = new RecordingConnection();
+        connection.currentSession().setProtocolVersion(MqttVersion.MQTT_5.protocolLevel());
+
+        assertFalse(MqttReceiveContext.handleDecoded(connection,
+                failedMessage(new TooLongFrameException("large"))));
+        assertFalse(connection.closed);
+        assertEquals(MqttReasonCodes.Disconnect.PACKET_TOO_LARGE.byteValue(),
+                connection.disconnectReason);
+
+        assertFalse(MqttReceiveContext.handleDecoded(connection,
+                failedMessage(new IllegalArgumentException("bad"))));
+        assertFalse(connection.closed);
+        assertEquals(MqttReasonCodes.Disconnect.MALFORMED_PACKET.byteValue(),
+                connection.disconnectReason);
+    }
+
+    @Test
+    void handleDecodedClosesV3WithoutProtocolDisconnect() {
+        RecordingConnection connection = new RecordingConnection();
+
+        assertFalse(MqttReceiveContext.handleDecoded(connection,
+                failedMessage(new TooLongFrameException("large"))));
+        assertTrue(connection.closed);
+        assertEquals((byte) 0, connection.disconnectReason);
     }
 
     @Test
     void v5SessionIsDetectedForProtocolDisconnect() {
-        plus.jmqx.broker.mqtt.channel.MqttConnection connection =
-                plus.jmqx.broker.mqtt.channel.MqttConnection.init(null, null);
+        MqttConnection connection = MqttConnection.init(null, null);
         assertFalse(MqttReceiveContext.isV5(connection));
 
-        connection.currentSession().setProtocolVersion(
-                io.netty.handler.codec.mqtt.MqttVersion.MQTT_5.protocolLevel());
+        connection.currentSession().setProtocolVersion(MqttVersion.MQTT_5.protocolLevel());
         assertTrue(MqttReceiveContext.isV5(connection));
+    }
+
+    private static MqttMessage failedMessage(Throwable cause) {
+        return new MqttMessage(
+                new MqttFixedHeader(MqttMessageType.PINGREQ, false, MqttQoS.AT_MOST_ONCE, false, 0),
+                null, null, DecoderResult.failure(cause));
+    }
+
+    private static final class RecordingConnection extends MqttConnection {
+
+        private final MqttSession session = new MqttSession();
+        private boolean closed;
+        private byte disconnectReason;
+
+        private RecordingConnection() {
+            super(null, null);
+        }
+
+        @Override
+        public MqttSession currentSession() {
+            return session;
+        }
+
+        @Override
+        public boolean isV5() {
+            return session.getProtocolVersion() == MqttVersion.MQTT_5.protocolLevel();
+        }
+
+        @Override
+        public void close() {
+            closed = true;
+        }
+
+        @Override
+        public void closeWithDisconnect(byte reasonCode) {
+            disconnectReason = reasonCode;
+        }
     }
 
     private static MqttConnection onlineV5Connection() {
