@@ -10,6 +10,8 @@ import plus.jmqx.broker.mqtt.session.ServerCapabilities;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -88,8 +90,76 @@ class MqttMessageBuilderTest {
         assertTrue(ack.variableHeader().properties().listAll().isEmpty());
     }
 
+    @Test
+    void v5ConnAckWithCapabilitiesAndNoExtras() {
+        MqttConfiguration config = new MqttConfiguration();
+        config.setMaximumQos(1);
+        config.setReceiveMaximum(10);
+        config.setTopicAliasMaximum(4);
+        config.setServerKeepAliveSeconds(30L);
+
+        MqttConnAckMessage ack = MqttMessageBuilder.connectAckMessage(
+                MqttConnectReturnCode.CONNECTION_ACCEPTED, MqttVersion.MQTT_5.protocolLevel(),
+                false, null, ServerCapabilities.from(config));
+
+        MqttProperties properties = ack.variableHeader().properties();
+        assertEquals(1, intProperty(properties, MqttProperties.MqttPropertyType.MAXIMUM_QOS));
+        assertEquals(10, intProperty(properties, MqttProperties.MqttPropertyType.RECEIVE_MAXIMUM));
+        assertEquals(4, intProperty(properties, MqttProperties.MqttPropertyType.TOPIC_ALIAS_MAXIMUM));
+        assertEquals(30, intProperty(properties, MqttProperties.MqttPropertyType.SERVER_KEEP_ALIVE));
+    }
+
+    @Test
+    void v5ConnAckWithNullCapabilitiesKeepsExtras() {
+        MqttProperties extra = new MqttProperties();
+        extra.add(new MqttProperties.StringProperty(
+                MqttProperties.MqttPropertyType.ASSIGNED_CLIENT_IDENTIFIER.value(), "only-extra"));
+
+        MqttConnAckMessage ack = MqttMessageBuilder.connectAckMessage(
+                MqttConnectReturnCode.CONNECTION_ACCEPTED, MqttVersion.MQTT_5.protocolLevel(),
+                false, extra, null);
+
+        MqttProperties properties = ack.variableHeader().properties();
+        assertNotNull(properties.getProperty(
+                MqttProperties.MqttPropertyType.ASSIGNED_CLIENT_IDENTIFIER.value()));
+        assertNull(properties.getProperty(MqttProperties.MqttPropertyType.MAXIMUM_PACKET_SIZE.value()));
+    }
+
+    @Test
+    void v5ConnAckWithEmptyExtras() {
+        MqttConfiguration config = new MqttConfiguration();
+        config.setMaximumQos(1);
+        config.setReceiveMaximum(10);
+        config.setTopicAliasMaximum(4);
+        config.setServerKeepAliveSeconds(30L);
+
+        MqttConnAckMessage ack = MqttMessageBuilder.connectAckMessage(
+                MqttConnectReturnCode.CONNECTION_ACCEPTED, MqttVersion.MQTT_5.protocolLevel(),
+                false, new MqttProperties(), ServerCapabilities.from(config));
+
+        MqttProperties properties = ack.variableHeader().properties();
+        assertEquals(1, intProperty(properties, MqttProperties.MqttPropertyType.MAXIMUM_QOS));
+        assertEquals(10, intProperty(properties, MqttProperties.MqttPropertyType.RECEIVE_MAXIMUM));
+        assertEquals(4, intProperty(properties, MqttProperties.MqttPropertyType.TOPIC_ALIAS_MAXIMUM));
+        assertEquals(30, intProperty(properties, MqttProperties.MqttPropertyType.SERVER_KEEP_ALIVE));
+    }
+
+    @Test
+    void v3ConnAckIgnoresCapabilities() {
+        MqttConfiguration config = new MqttConfiguration();
+        config.setMaximumQos(1);
+
+        MqttConnAckMessage ack = MqttMessageBuilder.connectAckMessage(
+                MqttConnectReturnCode.CONNECTION_ACCEPTED, MqttVersion.MQTT_3_1_1.protocolLevel(),
+                false, null, ServerCapabilities.from(config));
+
+        assertSame(MqttProperties.NO_PROPERTIES, ack.variableHeader().properties());
+    }
+
     private static int intProperty(MqttProperties properties, MqttProperties.MqttPropertyType type) {
-        return ((MqttProperties.IntegerProperty) properties.getProperty(type.value())).value();
+        MqttProperties.MqttProperty<Integer> property = properties.getProperty(type.value());
+        assertNotNull(property);
+        return ((MqttProperties.IntegerProperty) property).value();
     }
 
 }

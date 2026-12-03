@@ -283,7 +283,9 @@ public class MqttMessageBuilder {
     /**
      * 创建 CONNACK 消息（带能力集）
      * <p>
-     * {@code capabilities == null} 表示拒绝路径：v5 只写附加属性，不宣告服务端能力。
+     * {@code capabilities == null} 表示不宣告任何服务端能力，此时 v5 CONNACK 仅写入
+     * {@code extraProperties}；拒绝路径应传入 {@code null}。{@code extraProperties}
+     * 在能力属性之后合并，同一属性 id 以 {@code extraProperties} 为准。
      *
      * @param connectReturnCode 连接返回码
      * @param version           MQTT 协议版本

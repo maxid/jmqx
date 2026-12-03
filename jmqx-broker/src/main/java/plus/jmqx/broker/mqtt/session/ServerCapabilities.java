@@ -62,7 +62,7 @@ public record ServerCapabilities(
     }
 
     /**
-     * 默认能力（旧 CONNACK 入口兼容）
+     * 默认能力：由默认配置派生的能力集，供旧版 4 参数 CONNACK 重载使用。
      *
      * @return 默认能力
      */
