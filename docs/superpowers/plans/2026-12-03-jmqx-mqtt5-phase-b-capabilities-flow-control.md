@@ -2774,7 +2774,8 @@ Expected: 编译失败，提示 `resolveInboundPublish` / `InboundPublish` 不�
         MqttPublishMessage rewritten = new MqttPublishMessage(message.fixedHeader(),
                 new MqttPublishVariableHeader(topic, header.packetId(),
                         copyWithoutTopicAlias(header.properties())),
-                message.payload().retainedDuplicate());
+                // 不新增引用：入站框架随后会释放原消息，dispatch 时 HeadIntercept 会 retain 保活
+                message.payload().duplicate());
         return new InboundPublish(rewritten, (byte) 0);
     }
 
