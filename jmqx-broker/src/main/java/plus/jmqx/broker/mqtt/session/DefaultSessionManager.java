@@ -2,7 +2,6 @@ package plus.jmqx.broker.mqtt.session;
 
 import io.netty.buffer.Unpooled;
 import io.netty.handler.codec.mqtt.MqttConnectReturnCode;
-import io.netty.handler.codec.mqtt.MqttProperties;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import io.netty.handler.codec.mqtt.MqttQoS;
 import io.netty.handler.codec.mqtt.MqttReasonCodes;
@@ -21,6 +20,8 @@ import plus.jmqx.broker.mqtt.channel.SessionStatus;
 import plus.jmqx.broker.mqtt.context.ContextHolder;
 import plus.jmqx.broker.mqtt.context.NamespaceContextHolder;
 import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
+import plus.jmqx.broker.mqtt.message.PublishProperties;
+import plus.jmqx.broker.mqtt.message.RetainMessage;
 import plus.jmqx.broker.mqtt.message.SessionMessage;
 import plus.jmqx.broker.mqtt.message.SubscribeTopicMessage;
 import plus.jmqx.broker.mqtt.message.SubscriptionDelivery;
@@ -444,28 +445,30 @@ public class DefaultSessionManager implements SessionManager {
             return;
         }
         MqttQoS willQoS = will.getMqttQoS() == null ? MqttQoS.AT_MOST_ONCE : will.getMqttQoS();
-        Set<SubscribeTopic> targets = topicRegistry.getSubscribesByTopic(will.getWillTopic(), willQoS);
-        if (targets.isEmpty()) {
-            log.debug("no subscribers for will topic [{}], skip", will.getWillTopic());
-            return;
-        }
+        long publishedAt = System.currentTimeMillis();
+        PublishProperties willProperties = PublishProperties.fromWill(will, publishedAt);
         byte[] payload = will.getWillMessage() == null ? new byte[0] : will.getWillMessage();
-        MqttProperties sourceProperties = new MqttProperties();
-        if (session.getProtocolVersion() == MqttVersion.MQTT_5.protocolLevel()) {
-            sourceProperties = willProperties(will);
-        }
         MqttPublishMessage source = MqttMessageBuilder.publishMessage(false, willQoS, will.isRetain(),
-                0, will.getWillTopic(), Unpooled.wrappedBuffer(payload), sourceProperties);
+                0, will.getWillTopic(), Unpooled.wrappedBuffer(payload),
+                willProperties.toDeliveryProperties(publishedAt, null));
         try {
+            if (messageRegistry != null && will.isRetain() && !willProperties.expired(publishedAt)) {
+                messageRegistry.saveRetainMessage(RetainMessage.of(source, willProperties));
+            }
+            Set<SubscribeTopic> targets = topicRegistry.getSubscribesByTopic(
+                    will.getWillTopic(), willQoS);
+            if (targets.isEmpty()) {
+                log.debug("no subscribers for will topic [{}], skip fan-out", will.getWillTopic());
+                return;
+            }
             List<SubscriptionDelivery.Delivery> deliveries = SubscriptionDelivery.plan(
                     targets, session.getClientId(), willQoS, will.isRetain());
             for (SubscriptionDelivery.Delivery delivery : deliveries) {
                 MqttSession subscriber = delivery.session();
                 SessionStatus status = subscriber.getStatus();
-                if (status == SessionStatus.DESTROYED || status != SessionStatus.ONLINE) {
+                if (status != SessionStatus.ONLINE) {
                     continue;
                 }
-                // plan 时离线、随后恢复 ONLINE 的会话 packetId 为 0，需要补分配
                 int packetId = delivery.packetId();
                 if (delivery.qos().value() > 0 && packetId <= 0) {
                     packetId = subscriber.generateMessageId();
@@ -475,45 +478,13 @@ public class DefaultSessionManager implements SessionManager {
                 }
                 MqttPublishMessage message = MessageUtils.wrapPublishMessage(source, delivery.qos(),
                         packetId, subscriber.getProtocolVersion(), delivery.retain(),
-                        delivery.extraProperties());
+                        delivery.extraProperties(), willProperties.expiryAtMillis(), publishedAt);
                 subscriber.write(message, delivery.qos().value() > 0);
             }
         } finally {
             MessageUtils.safeRelease(source);
         }
         MetricsManagerHolder.get().recordWillPublished();
-    }
-
-    private MqttProperties willProperties(MqttSession.Will will) {
-        MqttProperties properties = new MqttProperties();
-        if (will.getMessageExpiryInterval() != null) {
-            properties.add(new MqttProperties.IntegerProperty(
-                    MqttProperties.MqttPropertyType.PUBLICATION_EXPIRY_INTERVAL.value(),
-                    will.getMessageExpiryInterval()));
-        }
-        if (will.getPayloadFormat() != null) {
-            properties.add(new MqttProperties.IntegerProperty(
-                    MqttProperties.MqttPropertyType.PAYLOAD_FORMAT_INDICATOR.value(),
-                    will.getPayloadFormat().intValue()));
-        }
-        if (will.getContentType() != null) {
-            properties.add(new MqttProperties.StringProperty(
-                    MqttProperties.MqttPropertyType.CONTENT_TYPE.value(), will.getContentType()));
-        }
-        if (will.getResponseTopic() != null) {
-            properties.add(new MqttProperties.StringProperty(
-                    MqttProperties.MqttPropertyType.RESPONSE_TOPIC.value(), will.getResponseTopic()));
-        }
-        if (will.getCorrelationData() != null) {
-            properties.add(new MqttProperties.BinaryProperty(
-                    MqttProperties.MqttPropertyType.CORRELATION_DATA.value(), will.getCorrelationData()));
-        }
-        if (will.getUserProperties() != null) {
-            for (Map.Entry<String, String> entry : will.getUserProperties().entrySet()) {
-                properties.add(new MqttProperties.UserProperty(entry.getKey(), entry.getValue()));
-            }
-        }
-        return properties;
     }
 
     private void takeover(MqttSession session, MqttConnection newConnection) {

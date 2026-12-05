@@ -5,6 +5,7 @@ import io.netty.handler.codec.mqtt.MqttMessageIdVariableHeader;
 import io.netty.handler.codec.mqtt.MqttMessageType;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import lombok.extern.slf4j.Slf4j;
+import plus.jmqx.broker.metrics.MetricsManagerHolder;
 import plus.jmqx.broker.mqtt.channel.MqttConnection;
 import plus.jmqx.broker.mqtt.channel.MqttDisconnectInfo;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
@@ -13,6 +14,7 @@ import plus.jmqx.broker.mqtt.context.ReceiveContext;
 import plus.jmqx.broker.mqtt.message.MessageWrapper;
 import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
 import plus.jmqx.broker.mqtt.message.NamespceMessageProcessor;
+import plus.jmqx.broker.mqtt.message.PublishProperties;
 import plus.jmqx.broker.mqtt.message.SessionMessage;
 import plus.jmqx.broker.mqtt.message.SubscriptionDelivery;
 import plus.jmqx.broker.mqtt.message.dispatch.DisconnectMessage;
@@ -127,49 +129,67 @@ public class CommonProcessor extends NamespceMessageProcessor<MqttMessage> {
             case PUBREL:
                 // QoS 2 step 2
                 MqttMessageIdVariableHeader header2 = (MqttMessageIdVariableHeader) message.variableHeader();
-                MqttPublishMessage pmsg = session.removeQos2Msg(header2.messageId());
+                MqttSession.Qos2CacheEntry cacheEntry = session.removeQos2CacheEntry(header2.messageId());
+                MqttPublishMessage pmsg = cacheEntry == null ? null : cacheEntry.message();
+                Long cachedExpiryAt = cacheEntry == null ? null : cacheEntry.expiryAtMillis();
                 boolean cached = pmsg != null;
                 if (cached) {
                     try {
-                        TopicRegistry topicRegistry = context.getTopicRegistry();
-                        MessageRegistry messageRegistry = context.getMessageRegistry();
-                        Set<SubscribeTopic> subscribeTopics = topicRegistry.getSubscribesByTopic(pmsg.variableHeader().topicName(), pmsg.fixedHeader().qosLevel());
-                        List<SubscriptionDelivery.Delivery> deliveries = SubscriptionDelivery.plan(
-                                subscribeTopics,
-                                Boolean.TRUE.equals(session.getIsCluster()) ? null : session.getClientId(),
-                                pmsg.fixedHeader().qosLevel(),
-                                pmsg.fixedHeader().isRetain());
-                        for (SubscriptionDelivery.Delivery delivery : deliveries) {
-                            MqttSession target = delivery.session();
-                            SessionStatus status = target.getStatus();
-                            if (status == SessionStatus.DESTROYED) {
-                                continue;
-                            }
-                            if (status != SessionStatus.ONLINE) {
-                                MqttPublishMessage offline = MessageUtils.wrapPublishMessage(pmsg,
-                                        delivery.qos(), 0, target.getProtocolVersion(), delivery.retain(),
-                                        delivery.extraProperties());
-                                try {
-                                    messageRegistry.saveSessionMessage(SessionMessage.of(target.getClientId(), offline));
-                                } finally {
-                                    MessageUtils.safeRelease(offline);
-                                }
-                                continue;
-                            }
-                            int packetId = delivery.packetId();
-                            // plan 时离线会给出 packetId=0；会话可能在 plan 后恢复为 ONLINE，
-                            // 此时必须补分配报文标识，否则 QoS>0 消息会被发送层丢弃。
-                            if (delivery.qos().value() > 0 && packetId <= 0) {
-                                packetId = target.generateMessageId();
-                                if (packetId < 0) {
+                        long now = System.currentTimeMillis();
+                        PublishProperties publishProperties = PublishProperties.fromPublish(pmsg, now)
+                                .withExpiryAt(cachedExpiryAt);
+                        Long expiryAtMillis = publishProperties.expiryAtMillis();
+                        if (publishProperties.expired(now)) {
+                            MetricsManagerHolder.get().recordDroppedMessage("message_expired");
+                        } else {
+                            TopicRegistry topicRegistry = context.getTopicRegistry();
+                            MessageRegistry messageRegistry = context.getMessageRegistry();
+                            Set<SubscribeTopic> subscribeTopics = topicRegistry.getSubscribesByTopic(
+                                    pmsg.variableHeader().topicName(), pmsg.fixedHeader().qosLevel());
+                            List<SubscriptionDelivery.Delivery> deliveries = SubscriptionDelivery.plan(
+                                    subscribeTopics,
+                                    Boolean.TRUE.equals(session.getIsCluster()) ? null : session.getClientId(),
+                                    pmsg.fixedHeader().qosLevel(),
+                                    pmsg.fixedHeader().isRetain());
+                            for (SubscriptionDelivery.Delivery delivery : deliveries) {
+                                MqttSession target = delivery.session();
+                                SessionStatus status = target.getStatus();
+                                if (status == SessionStatus.DESTROYED) {
                                     continue;
                                 }
+                                if (status != SessionStatus.ONLINE) {
+                                    PublishProperties targetProperties = publishProperties
+                                            .withSubscriptionIdentifiers(
+                                                    new ArrayList<>(delivery.identifiers()));
+                                    MqttPublishMessage offline = MessageUtils.wrapPublishMessage(pmsg,
+                                            delivery.qos(), 0, target.getProtocolVersion(), delivery.retain(),
+                                            delivery.extraProperties(), expiryAtMillis, now);
+                                    try {
+                                        messageRegistry.saveSessionMessage(SessionMessage.of(
+                                                target.getClientId(), offline, targetProperties));
+                                    } finally {
+                                        MessageUtils.safeRelease(offline);
+                                    }
+                                    continue;
+                                }
+                                int packetId = delivery.packetId();
+                                // plan 时离线会给出 packetId=0；会话可能在 plan 后恢复为 ONLINE，
+                                // 此时必须补分配报文标识，否则 QoS>0 消息会被发送层丢弃。
+                                if (delivery.qos().value() > 0 && packetId <= 0) {
+                                    packetId = target.generateMessageId();
+                                    if (packetId < 0) {
+                                        continue;
+                                    }
+                                }
+                                target.write(MessageUtils.wrapPublishMessage(pmsg, delivery.qos(), packetId,
+                                        target.getProtocolVersion(), delivery.retain(),
+                                        delivery.extraProperties(), expiryAtMillis, now),
+                                        delivery.qos().value() > 0);
                             }
-                            target.write(MessageUtils.wrapPublishMessage(pmsg, delivery.qos(), packetId,
-                                    target.getProtocolVersion(), delivery.retain(), delivery.extraProperties()),
-                                    delivery.qos().value() > 0);
                         }
-                        Optional.ofNullable(context.getTimeAckManager().getAck(session.generateId(MqttMessageType.PUBREC, header2.messageId()))).ifPresent(Ack::stop);
+                        Optional.ofNullable(context.getTimeAckManager().getAck(
+                                session.generateId(MqttMessageType.PUBREC, header2.messageId())))
+                                .ifPresent(Ack::stop);
                     } catch (Exception e) {
                         log.error("PUBREL fan-out failed clientId={} packetId={}",
                                 session.getClientId(), header2.messageId(), e);

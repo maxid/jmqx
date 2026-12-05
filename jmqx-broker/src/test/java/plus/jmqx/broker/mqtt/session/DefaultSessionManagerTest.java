@@ -16,6 +16,7 @@ import plus.jmqx.broker.mqtt.channel.MqttDisconnectInfo;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
 import plus.jmqx.broker.mqtt.channel.SessionStatus;
 import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
+import plus.jmqx.broker.mqtt.message.RetainMessage;
 import plus.jmqx.broker.mqtt.message.SessionMessage;
 import plus.jmqx.broker.mqtt.registry.impl.DefaultMessageRegistry;
 import plus.jmqx.broker.mqtt.registry.impl.DefaultSessionRegistry;
@@ -25,6 +26,7 @@ import plus.jmqx.broker.mqtt.util.MessageUtils;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -908,6 +910,45 @@ class DefaultSessionManagerTest {
             assertTrue(topics.getSubscribesByTopic("a/b", MqttQoS.AT_MOST_ONCE).isEmpty());
             assertTrue(topics.getSubscribesByTopic("a/+", MqttQoS.AT_MOST_ONCE).isEmpty());
             assertEquals(0, session.subscriptionCount());
+        } finally {
+            manager.shutdown();
+        }
+    }
+
+    @Test
+    void publishesRetainedWillWithFullProperties() {
+        MqttConfiguration config = config();
+        DefaultMessageRegistry messages = new DefaultMessageRegistry();
+        DefaultSessionManager manager = new DefaultSessionManager(config, new DefaultSessionRegistry(),
+                new DefaultTopicRegistry(), messages, null, session -> {
+        });
+        try {
+            MqttConnection first = MqttConnection.init(null, null);
+            MqttSession old = manager.connect(first, request("c-will-props", false, 1)).session();
+            old.setWill(MqttSession.Will.builder()
+                    .willTopic("w/props")
+                    .willMessage(new byte[]{1})
+                    .mqttQoS(MqttQoS.AT_LEAST_ONCE)
+                    .isRetain(true)
+                    .messageExpiryInterval(30)
+                    .contentType("text/plain")
+                    .responseTopic("r/will")
+                    .correlationData(new byte[]{4})
+                    .userProperties(Map.of("k", "v"))
+                    .build());
+            old.setStatus(SessionStatus.ONLINE);
+            manager.detach(first);
+            old.setExpireAt(System.currentTimeMillis() - 1);
+
+            manager.connect(MqttConnection.init(null, null), request("c-will-props", false, 30));
+
+            List<RetainMessage> retained = messages.getRetainMessage("w/props");
+            assertEquals(1, retained.size());
+            RetainMessage message = retained.get(0);
+            long remaining = message.getProperties().remainingSeconds(System.currentTimeMillis());
+            assertTrue(remaining >= 29L && remaining <= 30L);
+            assertEquals("text/plain", message.getProperties().getContentType());
+            assertEquals("r/will", message.getProperties().getResponseTopic());
         } finally {
             manager.shutdown();
         }

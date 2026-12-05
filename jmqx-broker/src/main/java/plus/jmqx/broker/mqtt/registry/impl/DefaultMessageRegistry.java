@@ -1,6 +1,7 @@
 package plus.jmqx.broker.mqtt.registry.impl;
 
 import lombok.extern.slf4j.Slf4j;
+import plus.jmqx.broker.metrics.MetricsManagerHolder;
 import plus.jmqx.broker.mqtt.message.RetainMessage;
 import plus.jmqx.broker.mqtt.message.SessionMessage;
 import plus.jmqx.broker.mqtt.registry.MessageRegistry;
@@ -15,7 +16,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 
 /**
  * MQTT 消息注册中心
@@ -89,14 +89,20 @@ public class DefaultMessageRegistry implements MessageRegistry {
         if (queue == null || queue.isEmpty()) {
             return Collections.emptyList();
         }
+        long now = System.currentTimeMillis();
         List<SessionMessage> messages = new ArrayList<>(queue.size());
+        int dequeued = 0;
         SessionMessage message;
         while ((message = queue.poll()) != null) {
+            dequeued++;
+            if (message.getProperties() != null && message.getProperties().expired(now)) {
+                MetricsManagerHolder.get().recordDroppedMessage("message_expired");
+                continue;
+            }
             messages.add(message);
         }
-        // 扣减总计数
         if (maxTotalOfflineMessages > 0) {
-            totalOfflineCounter.addAndGet(-messages.size());
+            totalOfflineCounter.addAndGet(-dequeued);
         }
         return messages;
     }
@@ -119,6 +125,11 @@ public class DefaultMessageRegistry implements MessageRegistry {
      */
     @Override
     public void saveSessionMessage(SessionMessage sessionMessage) {
+        if (sessionMessage.getProperties() != null
+                && sessionMessage.getProperties().expired(System.currentTimeMillis())) {
+            log.debug("drop expired offline message for [{}]", sessionMessage.getClientId());
+            return;
+        }
         // 总存储上限检查
         if (maxTotalOfflineMessages > 0) {
             long current = totalOfflineCounter.incrementAndGet();
@@ -157,6 +168,11 @@ public class DefaultMessageRegistry implements MessageRegistry {
      */
     @Override
     public void saveRetainMessage(RetainMessage retainMessage) {
+        if (retainMessage.getProperties() != null
+                && retainMessage.getProperties().expired(System.currentTimeMillis())) {
+            retainMessages.remove(retainMessage.getTopic());
+            return;
+        }
         if (retainMessage.getBody() == null || retainMessage.getBody().length == 0) {
             retainMessages.remove(retainMessage.getTopic());
             return;
@@ -182,16 +198,34 @@ public class DefaultMessageRegistry implements MessageRegistry {
         if (retainMessages.isEmpty()) {
             return Collections.emptyList();
         }
+        long now = System.currentTimeMillis();
         if (!topic.contains("+") && !topic.contains("#")) {
             RetainMessage retainMessage = retainMessages.get(topic);
-            return retainMessage == null ? Collections.emptyList() : Collections.singletonList(retainMessage);
+            if (retainMessage == null) {
+                return Collections.emptyList();
+            }
+            if (retainMessage.getProperties() != null && retainMessage.getProperties().expired(now)) {
+                retainMessages.remove(topic, retainMessage);
+                MetricsManagerHolder.get().recordDroppedMessage("message_expired");
+                return Collections.emptyList();
+            }
+            return Collections.singletonList(retainMessage);
         }
         Pattern pattern = retainPattern(topic);
-        return retainMessages.entrySet()
-                .stream()
-                .filter(entry -> pattern.matcher(entry.getKey()).matches())
-                .map(Map.Entry::getValue)
-                .collect(Collectors.toList());
+        List<RetainMessage> result = new ArrayList<>();
+        for (Map.Entry<String, RetainMessage> entry : retainMessages.entrySet()) {
+            if (!pattern.matcher(entry.getKey()).matches()) {
+                continue;
+            }
+            RetainMessage retainMessage = entry.getValue();
+            if (retainMessage.getProperties() != null && retainMessage.getProperties().expired(now)) {
+                retainMessages.remove(entry.getKey(), retainMessage);
+                MetricsManagerHolder.get().recordDroppedMessage("message_expired");
+                continue;
+            }
+            result.add(retainMessage);
+        }
+        return result;
     }
 
     /**

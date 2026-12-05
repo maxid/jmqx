@@ -119,7 +119,7 @@ public class ClusterReceiver {
                         JacksonUtil.dynamicJson(message.getMessage()).getBytes(StandardCharsets.UTF_8)
                 ),
                 message.getProperties()),
-                System.currentTimeMillis(),
+                message.getTimestamp() > 0 ? message.getTimestamp() : System.currentTimeMillis(),
                 Boolean.TRUE
         );
         // 设置向指定客户端设备发布消息
