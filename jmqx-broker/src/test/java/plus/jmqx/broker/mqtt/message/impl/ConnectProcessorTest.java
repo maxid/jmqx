@@ -18,11 +18,13 @@ import plus.jmqx.broker.mqtt.registry.impl.DefaultMessageRegistry;
 import plus.jmqx.broker.mqtt.registry.impl.DefaultSessionRegistry;
 import plus.jmqx.broker.mqtt.registry.impl.DefaultTopicRegistry;
 import plus.jmqx.broker.mqtt.session.ConnectRequest;
+import plus.jmqx.broker.mqtt.session.ConnectResult;
 import plus.jmqx.broker.mqtt.session.DefaultSessionManager;
 import plus.jmqx.broker.mqtt.session.ServerCapabilities;
 import plus.jmqx.broker.mqtt.util.MqttPacketSize;
 
 import java.lang.reflect.Method;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -198,6 +200,8 @@ class ConnectProcessorTest {
         assertEquals(0, properties.maximumPacketSize());
         assertEquals(65535, properties.receiveMaximum());
         assertEquals(0, properties.topicAliasMaximum());
+        assertTrue(properties.requestProblemInformation());
+        assertFalse(properties.requestResponseInformation());
     }
 
     @Test
@@ -272,6 +276,129 @@ class ConnectProcessorTest {
                 false, false, false, 0, false, true, 60, properties);
 
         assertNull(ConnectProcessor.ClientProperties.parse(header));
+    }
+
+    @Test
+    void rejectsInvalidResponseInformationValue() {
+        MqttProperties properties = new MqttProperties();
+        properties.add(new MqttProperties.IntegerProperty(
+                MqttProperties.MqttPropertyType.REQUEST_RESPONSE_INFORMATION.value(), 2));
+        MqttConnectVariableHeader header = new MqttConnectVariableHeader(
+                MqttVersion.MQTT_5.protocolName(), MqttVersion.MQTT_5.protocolLevel(),
+                false, false, false, 0, false, true, 60, properties);
+
+        assertNull(ConnectProcessor.ClientProperties.parse(header));
+    }
+
+    @Test
+    void rejectedV5ConnAckMapsCodeBeforeDiagnostics() {
+        MqttConfiguration config = new MqttConfiguration();
+
+        MqttConnAckMessage badCredentials = ConnectProcessor.rejectedConnAck(
+                MqttVersion.MQTT_5.protocolLevel(),
+                MqttConnectReturnCode.CONNECTION_REFUSED_BAD_USER_NAME_OR_PASSWORD, config);
+        assertEquals(MqttConnectReturnCode.CONNECTION_REFUSED_BAD_USERNAME_OR_PASSWORD,
+                badCredentials.variableHeader().connectReturnCode());
+        assertNotNull(reasonString(badCredentials));
+
+        MqttConnAckMessage rejectedId = ConnectProcessor.rejectedConnAck(
+                MqttVersion.MQTT_5.protocolLevel(),
+                MqttConnectReturnCode.CONNECTION_REFUSED_IDENTIFIER_REJECTED, config);
+        assertEquals(MqttConnectReturnCode.CONNECTION_REFUSED_CLIENT_IDENTIFIER_NOT_VALID,
+                rejectedId.variableHeader().connectReturnCode());
+        assertNotNull(reasonString(rejectedId));
+
+        MqttConnAckMessage protocolError = ConnectProcessor.rejectedConnAck(
+                MqttVersion.MQTT_5.protocolLevel(),
+                MqttConnectReturnCode.CONNECTION_REFUSED_PROTOCOL_ERROR, config);
+        assertEquals(MqttConnectReturnCode.CONNECTION_REFUSED_PROTOCOL_ERROR,
+                protocolError.variableHeader().connectReturnCode());
+        assertNotNull(reasonString(protocolError));
+    }
+
+    @Test
+    void rejectedV5ConnAckCarriesConfiguredUserProperties() {
+        MqttConfiguration config = new MqttConfiguration();
+        config.setServerUserProperties(Map.of("vendor", "jmqx"));
+
+        MqttConnAckMessage ack = ConnectProcessor.rejectedConnAck(
+                MqttVersion.MQTT_5.protocolLevel(),
+                MqttConnectReturnCode.CONNECTION_REFUSED_SERVER_UNAVAILABLE, config);
+
+        MqttProperties properties = ack.variableHeader().properties();
+        assertNotNull(reasonString(ack));
+        MqttProperties.MqttProperty<?> userProperties = properties.getProperty(
+                MqttProperties.MqttPropertyType.USER_PROPERTY.value());
+        assertNotNull(userProperties);
+        MqttProperties.StringPair pair = ((MqttProperties.UserProperties) userProperties).value().get(0);
+        assertEquals("vendor", pair.key);
+        assertEquals("jmqx", pair.value);
+    }
+
+    @Test
+    void rejectedV3ConnAckKeepsV3CodeWithoutDiagnostics() {
+        MqttConnAckMessage ack = ConnectProcessor.rejectedConnAck(
+                MqttVersion.MQTT_3_1_1.protocolLevel(),
+                MqttConnectReturnCode.CONNECTION_REFUSED_IDENTIFIER_REJECTED,
+                new MqttConfiguration());
+
+        assertEquals(MqttConnectReturnCode.CONNECTION_REFUSED_IDENTIFIER_REJECTED,
+                ack.variableHeader().connectReturnCode());
+        assertTrue(ack.variableHeader().properties().listAll().isEmpty());
+    }
+
+    @Test
+    void appliesRequestInformationFlagsToSourceConnection() {
+        MqttConnection connection = MqttConnection.init(null, null);
+        assertTrue(connection.isRequestProblemInformation());
+        assertFalse(connection.isRequestResponseInformation());
+
+        ConnectProcessor.applyRequestInformationFlags(connection,
+                new ConnectProcessor.ClientProperties(0, 65535, 0, false, true));
+
+        assertFalse(connection.isRequestProblemInformation());
+        assertTrue(connection.isRequestResponseInformation());
+    }
+
+    @Test
+    void successConnAckMergesAssignedIdExpiryAndResponseInformation() {
+        MqttConnection connection = MqttConnection.init(null, null);
+        MqttSession session = connection.currentSession();
+        connection.setRequestResponseInformation(true);
+        ConnectResult result = new ConnectResult(session, false, "jmqx-assigned", 30);
+
+        MqttConnAckMessage ack = ConnectProcessor.successConnAck(connection, session, result,
+                ServerCapabilities.defaults(), MqttVersion.MQTT_5.protocolLevel(), "resp/info");
+
+        MqttProperties properties = ack.variableHeader().properties();
+        assertEquals("jmqx-assigned", ((MqttProperties.StringProperty) properties.getProperty(
+                MqttProperties.MqttPropertyType.ASSIGNED_CLIENT_IDENTIFIER.value())).value());
+        assertEquals(30, ((MqttProperties.IntegerProperty) properties.getProperty(
+                MqttProperties.MqttPropertyType.SESSION_EXPIRY_INTERVAL.value())).value());
+        assertEquals("resp/info", ((MqttProperties.StringProperty) properties.getProperty(
+                MqttProperties.MqttPropertyType.RESPONSE_INFORMATION.value())).value());
+    }
+
+    @Test
+    void successConnAckOmitsResponseInformationWhenPacketBudgetIsTight() {
+        MqttConnection connection = MqttConnection.init(null, null);
+        MqttSession session = connection.currentSession();
+        connection.setRequestResponseInformation(true);
+        ConnectResult result = new ConnectResult(session, false, "jmqx-assigned", 30);
+
+        MqttConnAckMessage base = ConnectProcessor.successConnAck(connection, session, result,
+                ServerCapabilities.defaults(), MqttVersion.MQTT_5.protocolLevel(), null);
+        int baseSize = MqttPacketSize.connAckSize(base, MqttVersion.MQTT_5.protocolLevel());
+        assertFalse(ConnectProcessor.connAckExceedsLimit(
+                MqttVersion.MQTT_5.protocolLevel(), base, baseSize));
+        connection.configureFlowControl(ServerCapabilities.defaults(), baseSize, 9, 2);
+
+        MqttConnAckMessage ack = ConnectProcessor.successConnAck(connection, session, result,
+                ServerCapabilities.defaults(), MqttVersion.MQTT_5.protocolLevel(), "resp/info");
+
+        assertNull(ack.variableHeader().properties().getProperty(
+                MqttProperties.MqttPropertyType.RESPONSE_INFORMATION.value()));
+        assertTrue(MqttPacketSize.connAckSize(ack, MqttVersion.MQTT_5.protocolLevel()) <= baseSize);
     }
 
     @Test
@@ -408,6 +535,13 @@ class ConnectProcessorTest {
                 MqttProperties.MqttPropertyType.PUBLICATION_EXPIRY_INTERVAL.value(), 5));
         assertEquals(5, ((MqttSession.Will) parseWill.invoke(processor, header, payload(five)))
                 .getMessageExpiryInterval().intValue());
+    }
+
+    private static String reasonString(MqttConnAckMessage ack) {
+        MqttProperties.StringProperty property = (MqttProperties.StringProperty) ack
+                .variableHeader().properties()
+                .getProperty(MqttProperties.MqttPropertyType.REASON_STRING.value());
+        return property == null ? null : property.value();
     }
 
     private static MqttConnectPayload payload(MqttProperties willProperties) {

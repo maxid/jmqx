@@ -417,31 +417,40 @@ public class MqttMessageBuilder {
                 }
             }
             // mqtt3.0 error code transform
-            switch (connectReturnCode) {
-                case CONNECTION_REFUSED_IDENTIFIER_REJECTED:
-                    connectReturnCode = CONNECTION_REFUSED_CLIENT_IDENTIFIER_NOT_VALID;
-                    break;
-                case CONNECTION_REFUSED_UNACCEPTABLE_PROTOCOL_VERSION:
-                    connectReturnCode = CONNECTION_REFUSED_UNSUPPORTED_PROTOCOL_VERSION;
-                    break;
-                case CONNECTION_REFUSED_SERVER_UNAVAILABLE:
-                    connectReturnCode = CONNECTION_REFUSED_SERVER_UNAVAILABLE_5;
-                    break;
-                case CONNECTION_REFUSED_BAD_USER_NAME_OR_PASSWORD:
-                    connectReturnCode = CONNECTION_REFUSED_BAD_USERNAME_OR_PASSWORD;
-                    break;
-                case CONNECTION_REFUSED_NOT_AUTHORIZED:
-                    connectReturnCode = CONNECTION_REFUSED_NOT_AUTHORIZED_5;
-                    break;
-                default:
-                    break;
-            }
+            connectReturnCode = v5ConnectReturnCode(connectReturnCode);
         }
         MqttConnAckVariableHeader mqttConnAckVariableHeader =
                 new MqttConnAckVariableHeader(connectReturnCode, sessionPresent, properties);
         MqttFixedHeader mqttFixedHeader = new MqttFixedHeader(
                 MqttMessageType.CONNACK, false, MqttQoS.AT_MOST_ONCE, false, 0X02);
         return new MqttConnAckMessage(mqttFixedHeader, mqttConnAckVariableHeader);
+    }
+
+    /**
+     * 将 v3 语义的 CONNACK 拒绝返回码映射为 v5 返回码
+     * <p>
+     * Netty 的 v3 拒绝枚举 byte 值为 0x01–0x05，而 MQTT 5 的失败原因码从 0x80 起；
+     * v5 报文在构造诊断属性前必须先完成映射，否则低值码会被误判为成功码。
+     * 不在映射表中的返回值（含已是 v5 的码）原样返回。
+     *
+     * @param connectReturnCode 连接返回码
+     * @return v5 语义连接返回码
+     */
+    public static MqttConnectReturnCode v5ConnectReturnCode(MqttConnectReturnCode connectReturnCode) {
+        switch (connectReturnCode) {
+            case CONNECTION_REFUSED_IDENTIFIER_REJECTED:
+                return MqttConnectReturnCode.CONNECTION_REFUSED_CLIENT_IDENTIFIER_NOT_VALID;
+            case CONNECTION_REFUSED_UNACCEPTABLE_PROTOCOL_VERSION:
+                return MqttConnectReturnCode.CONNECTION_REFUSED_UNSUPPORTED_PROTOCOL_VERSION;
+            case CONNECTION_REFUSED_SERVER_UNAVAILABLE:
+                return MqttConnectReturnCode.CONNECTION_REFUSED_SERVER_UNAVAILABLE_5;
+            case CONNECTION_REFUSED_BAD_USER_NAME_OR_PASSWORD:
+                return MqttConnectReturnCode.CONNECTION_REFUSED_BAD_USERNAME_OR_PASSWORD;
+            case CONNECTION_REFUSED_NOT_AUTHORIZED:
+                return MqttConnectReturnCode.CONNECTION_REFUSED_NOT_AUTHORIZED_5;
+            default:
+                return connectReturnCode;
+        }
     }
 
     /**

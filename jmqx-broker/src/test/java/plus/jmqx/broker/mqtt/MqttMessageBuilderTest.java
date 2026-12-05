@@ -58,6 +58,30 @@ class MqttMessageBuilderTest {
     }
 
     @Test
+    void v5ConnectReturnCodeMapsV3Rejections() {
+        assertEquals(MqttConnectReturnCode.CONNECTION_REFUSED_UNSUPPORTED_PROTOCOL_VERSION,
+                MqttMessageBuilder.v5ConnectReturnCode(
+                        MqttConnectReturnCode.CONNECTION_REFUSED_UNACCEPTABLE_PROTOCOL_VERSION));
+        assertEquals(MqttConnectReturnCode.CONNECTION_REFUSED_CLIENT_IDENTIFIER_NOT_VALID,
+                MqttMessageBuilder.v5ConnectReturnCode(
+                        MqttConnectReturnCode.CONNECTION_REFUSED_IDENTIFIER_REJECTED));
+        assertEquals(MqttConnectReturnCode.CONNECTION_REFUSED_SERVER_UNAVAILABLE_5,
+                MqttMessageBuilder.v5ConnectReturnCode(
+                        MqttConnectReturnCode.CONNECTION_REFUSED_SERVER_UNAVAILABLE));
+        assertEquals(MqttConnectReturnCode.CONNECTION_REFUSED_BAD_USERNAME_OR_PASSWORD,
+                MqttMessageBuilder.v5ConnectReturnCode(
+                        MqttConnectReturnCode.CONNECTION_REFUSED_BAD_USER_NAME_OR_PASSWORD));
+        assertEquals(MqttConnectReturnCode.CONNECTION_REFUSED_NOT_AUTHORIZED_5,
+                MqttMessageBuilder.v5ConnectReturnCode(
+                        MqttConnectReturnCode.CONNECTION_REFUSED_NOT_AUTHORIZED));
+
+        // 已是 v5 语义的码原样返回
+        assertSame(MqttConnectReturnCode.CONNECTION_REFUSED_PROTOCOL_ERROR,
+                MqttMessageBuilder.v5ConnectReturnCode(
+                        MqttConnectReturnCode.CONNECTION_REFUSED_PROTOCOL_ERROR));
+    }
+
+    @Test
     void rejectedConnAckDoesNotClaimSession() {
         MqttConnAckMessage ack = MqttMessageBuilder.connectAckMessage(
                 MqttConnectReturnCode.CONNECTION_REFUSED_NOT_AUTHORIZED,

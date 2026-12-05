@@ -109,12 +109,8 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
                     context.getConfiguration());
             return;
         }
-        if (mqttVersion == MqttVersion.MQTT_5.protocolLevel()) {
-            MqttConnection target = source != null ? source : session.getMqttConnection();
-            if (target != null) {
-                target.setRequestProblemInformation(clientProperties.requestProblemInformation());
-                target.setRequestResponseInformation(clientProperties.requestResponseInformation());
-            }
+        if (mqttVersion == MqttVersion.MQTT_5.protocolLevel() && source != null) {
+            applyRequestInformationFlags(source, clientProperties);
         }
 
         MqttVersion version = MqttVersion.fromProtocolNameAndLevel(header.name(), mqttVersion);
@@ -208,6 +204,17 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
      */
     static MqttConnection sourceConnection(MqttConnection wrapperConnection, MqttSession session) {
         return wrapperConnection != null ? wrapperConnection : session.getMqttConnection();
+    }
+
+    /**
+     * 将 CONNECT 的请求信息标志写入来源连接
+     *
+     * @param source     本次 CONNECT 的来源连接
+     * @param properties 客户端属性
+     */
+    static void applyRequestInformationFlags(MqttConnection source, ClientProperties properties) {
+        source.setRequestProblemInformation(properties.requestProblemInformation());
+        source.setRequestResponseInformation(properties.requestResponseInformation());
     }
 
     /**
@@ -416,20 +423,32 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
         return configured != null && configured > 0 ? configured : Long.MAX_VALUE;
     }
 
-    private void ok(MqttSession session, MqttConnection connection, MqttReceiveContext context,
-                    byte mqttVersion, ConnectResult result, ServerCapabilities capabilities) {
-        if (!connection.isCurrent(session)) {
-            return;
-        }
+    /**
+     * 构造成功 CONNACK
+     * <p>
+     * Response Information 是可选属性，仅在客户端请求且附加后仍不超过其 Maximum Packet Size
+     * 时才写入；基础 CONNACK 本身的超限判定由调用方负责。
+     *
+     * @param connection          来源连接
+     * @param session             服务端会话
+     * @param result              连接结果
+     * @param capabilities        服务端能力
+     * @param mqttVersion         协议版本
+     * @param responseInformation Response Information（可空）
+     * @return 成功 CONNACK
+     */
+    static MqttConnAckMessage successConnAck(MqttConnection connection, MqttSession session,
+                                             ConnectResult result, ServerCapabilities capabilities,
+                                             byte mqttVersion, String responseInformation) {
         MqttProperties extra = null;
+        boolean includeResponseInformation = false;
         if (mqttVersion == MqttVersion.MQTT_5.protocolLevel()) {
             String assignedClientId = result.assignedClientId();
             boolean expiryChanged = result.sessionExpiryInterval() != session.getConnectSessionExpiry()
                     && result.sessionExpiryInterval() != Long.MAX_VALUE;
-            String responseInformation = context.getConfiguration().getResponseInformation();
-            boolean includeResponseInformation = connection.isRequestResponseInformation()
+            includeResponseInformation = connection.isRequestResponseInformation()
                     && responseInformation != null && !responseInformation.isEmpty();
-            if (assignedClientId != null || expiryChanged || includeResponseInformation) {
+            if (assignedClientId != null || expiryChanged) {
                 extra = new MqttProperties();
                 if (assignedClientId != null) {
                     extra.add(new MqttProperties.StringProperty(
@@ -440,10 +459,6 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
                             MqttProperties.MqttPropertyType.SESSION_EXPIRY_INTERVAL.value(),
                             (int) result.sessionExpiryInterval()));
                 }
-                if (includeResponseInformation) {
-                    extra.add(new MqttProperties.StringProperty(
-                            MqttProperties.MqttPropertyType.RESPONSE_INFORMATION.value(), responseInformation));
-                }
             }
         }
         // MQTT 3.1 的 CONNACK byte1 bit0 是保留位，不写 sessionPresent
@@ -451,6 +466,32 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
                 && mqttVersion != MqttVersion.MQTT_3_1.protocolLevel();
         MqttConnAckMessage ack = MqttMessageBuilder.connectAckMessage(
                 MqttConnectReturnCode.CONNECTION_ACCEPTED, mqttVersion, sessionPresent, extra, capabilities);
+        if (includeResponseInformation) {
+            MqttProperties withResponse = new MqttProperties();
+            if (extra != null) {
+                for (MqttProperties.MqttProperty<?> property : extra.listAll()) {
+                    withResponse.add(property);
+                }
+            }
+            withResponse.add(new MqttProperties.StringProperty(
+                    MqttProperties.MqttPropertyType.RESPONSE_INFORMATION.value(), responseInformation));
+            MqttConnAckMessage candidate = MqttMessageBuilder.connectAckMessage(
+                    MqttConnectReturnCode.CONNECTION_ACCEPTED, mqttVersion, sessionPresent,
+                    withResponse, capabilities);
+            if (!connAckExceedsLimit(mqttVersion, candidate, connection.getClientMaximumPacketSize())) {
+                ack = candidate;
+            }
+        }
+        return ack;
+    }
+
+    private void ok(MqttSession session, MqttConnection connection, MqttReceiveContext context,
+                    byte mqttVersion, ConnectResult result, ServerCapabilities capabilities) {
+        if (!connection.isCurrent(session)) {
+            return;
+        }
+        MqttConnAckMessage ack = successConnAck(connection, session, result, capabilities, mqttVersion,
+                context.getConfiguration().getResponseInformation());
         int clientMaximumPacketSize = connection.getClientMaximumPacketSize();
         if (connAckExceedsLimit(mqttVersion, ack, clientMaximumPacketSize)) {
             Integer size = null;
@@ -553,14 +594,30 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
         }
     }
 
-    private void rejected(MqttConnection source, MqttSession session, byte mqttVersion,
-                          MqttConnectReturnCode code, MqttConfiguration config) {
+    /**
+     * 构造拒绝 CONNACK
+     * <p>
+     * v5 拒绝码需先由 v3 语义映射为 0x8x，再据此构造 Reason String/User Property 诊断属性；
+     * 拒绝包不携带服务端能力属性。
+     *
+     * @param mqttVersion 协议版本
+     * @param code        拒绝返回码（可能是 v3 语义）
+     * @param config      MQTT 配置
+     * @return 拒绝 CONNACK
+     */
+    static MqttConnAckMessage rejectedConnAck(byte mqttVersion, MqttConnectReturnCode code,
+                                              MqttConfiguration config) {
         MqttProperties diagnostics = null;
         if (mqttVersion == MqttVersion.MQTT_5.protocolLevel()) {
-            diagnostics = ReasonProperties.buildAlways(mqttVersion, code.byteValue() & 0xFF, config);
+            MqttConnectReturnCode effective = MqttMessageBuilder.v5ConnectReturnCode(code);
+            diagnostics = ReasonProperties.buildAlways(mqttVersion, effective.byteValue() & 0xFF, config);
         }
-        MqttConnAckMessage ack = MqttMessageBuilder.connectAckMessage(
-                code, mqttVersion, false, diagnostics, null);
+        return MqttMessageBuilder.connectAckMessage(code, mqttVersion, false, diagnostics, null);
+    }
+
+    private void rejected(MqttConnection source, MqttSession session, byte mqttVersion,
+                          MqttConnectReturnCode code, MqttConfiguration config) {
+        MqttConnAckMessage ack = rejectedConnAck(mqttVersion, code, config);
         if (source != null) {
             // flush 完成后再关闭，避免客户端收不到拒绝 CONNACK
             source.writeAndClose(ack);
@@ -608,7 +665,7 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
     }
 
     /**
-     * CONNECT 客户端声明的流控属性
+     * CONNECT 客户端声明的流控与请求信息标志
      */
     record ClientProperties(int maximumPacketSize, int receiveMaximum, int topicAliasMaximum,
                             boolean requestProblemInformation,
