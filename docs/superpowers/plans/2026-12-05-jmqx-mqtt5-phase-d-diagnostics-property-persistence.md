@@ -1560,13 +1560,18 @@ Expected: 失败（过期项仍返回）。
                 Long cachedExpiryAt = cacheEntry == null ? null : cacheEntry.expiryAtMillis();
 ```
 
-`cached` 逻辑保持不变；扇出前解析属性：
+`cached` 逻辑保持不变；扇出前解析属性，并在已过期时跳过扇出（仍回 PUBCOMP、仍释放入站配额）：
 
 ```java
                         long now = System.currentTimeMillis();
                         PublishProperties publishProperties = PublishProperties.fromPublish(pmsg, now)
                                 .withExpiryAt(cachedExpiryAt);
                         Long expiryAtMillis = publishProperties.expiryAtMillis();
+                        if (publishProperties.expired(now)) {
+                            MetricsManagerHolder.get().recordDroppedMessage("message_expired");
+                        } else {
+                            // 原有 deliveries 循环整体放入此分支
+                        }
 ```
 
 离线分支：
@@ -1594,7 +1599,7 @@ Expected: 失败（过期项仍返回）。
                                     delivery.qos().value() > 0);
 ```
 
-补充 import `PublishProperties`、`java.util.ArrayList`。
+补充 import `PublishProperties`、`java.util.ArrayList`、`MetricsManagerHolder`。
 
 - [ ] **Step 5: 修改 `DefaultSessionManager.publishWill`**
 
