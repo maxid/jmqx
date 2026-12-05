@@ -112,6 +112,8 @@ public final class ReasonProperties {
             config.getServerUserProperties().forEach((key, value) -> properties.add(
                     new MqttProperties.UserProperty(key, value)));
         }
-        return properties.isEmpty() ? MqttProperties.NO_PROPERTIES : properties;
+        // Netty 4.1.119 的 isEmpty() 只统计 props、忽略 userProperties；
+        // 这里用 listAll() 判断，避免仅含 User Property 时被误判为空。
+        return properties.listAll().isEmpty() ? MqttProperties.NO_PROPERTIES : properties;
     }
 }

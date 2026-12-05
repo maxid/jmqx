@@ -59,6 +59,7 @@ import reactor.util.context.ContextView;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.function.BiFunction;
@@ -207,9 +208,12 @@ class PublishProcessorTest {
         EmbeddedChannel channel = new EmbeddedChannel();
         MqttConnection connection = v5Connection(channel);
         MqttPublishMessage message = responseTopicMessage(MqttQoS.AT_MOST_ONCE, "bad/+");
+        MqttConfiguration config = new MqttConfiguration();
+        config.setReasonStringEnabled(true);
+        config.setServerUserProperties(Map.of("server", "jmqx"));
         try {
             assertTrue(PublishProcessor.rejectInvalidResponseTopic(connection,
-                    connection.currentSession(), message, new MqttConfiguration()));
+                    connection.currentSession(), message, config));
             List<MqttMessage> outbound = outbound(channel);
             assertEquals(1, outbound.size());
             assertEquals(MqttMessageType.DISCONNECT, outbound.get(0).fixedHeader().messageType());
@@ -217,6 +221,33 @@ class PublishProcessorTest {
                     (MqttReasonCodeAndPropertiesVariableHeader) outbound.get(0).variableHeader();
             assertEquals(MqttReasonCodes.Disconnect.PROTOCOL_ERROR.byteValue() & 0xFF,
                     header.reasonCode() & 0xFF);
+            assertNotNull(header.properties()
+                    .getProperty(MqttProperties.MqttPropertyType.REASON_STRING.value()));
+            assertEquals("server", ((MqttProperties.UserProperty) header.properties()
+                    .getProperties(MqttProperties.MqttPropertyType.USER_PROPERTY.value())
+                    .get(0)).value().key);
+        } finally {
+            MessageUtils.safeRelease(message);
+            channel.finishAndReleaseAll();
+        }
+    }
+
+    @Test
+    void qos0InvalidResponseTopicDisconnectIgnoresProblemInformation() {
+        EmbeddedChannel channel = new EmbeddedChannel();
+        MqttConnection connection = v5Connection(channel);
+        connection.setRequestProblemInformation(false);
+        MqttPublishMessage message = responseTopicMessage(MqttQoS.AT_MOST_ONCE, "bad/+");
+        MqttConfiguration config = new MqttConfiguration();
+        config.setReasonStringEnabled(true);
+        try {
+            assertTrue(PublishProcessor.rejectInvalidResponseTopic(connection,
+                    connection.currentSession(), message, config));
+            MqttReasonCodeAndPropertiesVariableHeader header =
+                    (MqttReasonCodeAndPropertiesVariableHeader) outbound(channel).get(0).variableHeader();
+            // 主动 DISCONNECT 使用 buildAlways，RPI=0 也不得抑制诊断
+            assertNotNull(header.properties()
+                    .getProperty(MqttProperties.MqttPropertyType.REASON_STRING.value()));
         } finally {
             MessageUtils.safeRelease(message);
             channel.finishAndReleaseAll();

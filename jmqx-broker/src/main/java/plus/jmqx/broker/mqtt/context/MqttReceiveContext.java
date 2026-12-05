@@ -3,6 +3,7 @@ package plus.jmqx.broker.mqtt.context;
 import io.netty.handler.codec.TooLongFrameException;
 import io.netty.handler.codec.mqtt.MqttMessage;
 import io.netty.handler.codec.mqtt.MqttMessageType;
+import io.netty.handler.codec.mqtt.MqttProperties;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import io.netty.handler.codec.mqtt.MqttReasonCodes;
 import io.netty.handler.codec.mqtt.MqttVersion;
@@ -17,6 +18,7 @@ import plus.jmqx.broker.mqtt.channel.MqttDisconnectInfo;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
 import plus.jmqx.broker.mqtt.channel.SessionStatus;
 import plus.jmqx.broker.mqtt.message.MessageWrapper;
+import plus.jmqx.broker.mqtt.message.ReasonProperties;
 import plus.jmqx.broker.mqtt.message.dispatch.PingReqHandler;
 import plus.jmqx.broker.mqtt.transport.Transport;
 
@@ -62,7 +64,7 @@ public class MqttReceiveContext extends AbstractReceiveContext<MqttConfiguration
                 .receiveObject()
                 .cast(MqttMessage.class)
                 .onErrorContinue((err, msg) -> log.error("on message error {}", msg, err))
-                .filter(mqttMessage -> handleDecoded(connection, mqttMessage))
+                .filter(mqttMessage -> handleDecoded(connection, mqttMessage, getConfiguration()))
                 .subscribe(
                         mqttMessage -> {
                             // 连接已被接管/销毁时，currentSession 为 null 或不再是当前绑定；丢弃迟到入站消息
@@ -70,7 +72,8 @@ public class MqttReceiveContext extends AbstractReceiveContext<MqttConfiguration
                             if (current == null || !connection.isCurrent(current)) {
                                 return;
                             }
-                            MqttMessage effective = resolveInboundAlias(connection, current, mqttMessage);
+                            MqttMessage effective = resolveInboundAlias(connection, current, mqttMessage,
+                                    getConfiguration());
                             if (effective == null) {
                                 return;
                             }
@@ -155,9 +158,10 @@ public class MqttReceiveContext extends AbstractReceiveContext<MqttConfiguration
      *
      * @param connection 连接
      * @param message    入站消息
+     * @param config     配置
      * @return true 解码成功
      */
-    static boolean handleDecoded(MqttConnection connection, MqttMessage message) {
+    static boolean handleDecoded(MqttConnection connection, MqttMessage message, MqttConfiguration config) {
         if (message.decoderResult().isSuccess()) {
             return true;
         }
@@ -171,7 +175,10 @@ public class MqttReceiveContext extends AbstractReceiveContext<MqttConfiguration
                 cause == null ? null : cause.getMessage());
         MetricsManagerHolder.get().recordDroppedMessage(decodeFailureMetric(tooLarge));
         if (connection.isV5()) {
-            connection.closeWithDisconnect(decodeFailureReason(tooLarge));
+            byte reasonCode = decodeFailureReason(tooLarge);
+            MqttProperties diagnostics = ReasonProperties.buildAlways(
+                    MqttVersion.MQTT_5.protocolLevel(), reasonCode & 0xFF, config);
+            connection.closeWithDisconnect(reasonCode, diagnostics);
         } else {
             connection.close();
         }
@@ -241,10 +248,11 @@ public class MqttReceiveContext extends AbstractReceiveContext<MqttConfiguration
      * @param connection 连接
      * @param session    当前会话
      * @param message    入站消息
+     * @param config     配置
      * @return 重写后的消息；协议错误已关闭连接时返回 null
      */
     static MqttMessage resolveInboundAlias(MqttConnection connection, MqttSession session,
-                                           MqttMessage message) {
+                                           MqttMessage message, MqttConfiguration config) {
         if (!(message instanceof MqttPublishMessage publish)
                 || session.getStatus() != SessionStatus.ONLINE
                 || session.getProtocolVersion() != MqttVersion.MQTT_5.protocolLevel()) {
@@ -261,7 +269,9 @@ public class MqttReceiveContext extends AbstractReceiveContext<MqttConfiguration
                     aliasInvalid ? "topic_alias_invalid" : "protocol_error");
             // 入站框架在 onNext 返回后会释放原始报文，这里不得释放，避免重复释放；
             // 失败分支不返回生效消息，原始报文的唯一引用由框架回收。
-            connection.closeWithDisconnect(resolved.errorCode());
+            MqttProperties diagnostics = ReasonProperties.buildAlways(
+                    session.getProtocolVersion(), resolved.errorCode() & 0xFF, config);
+            connection.closeWithDisconnect(resolved.errorCode(), diagnostics);
             return null;
         }
         if (resolved.message() != publish) {

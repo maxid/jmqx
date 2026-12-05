@@ -12,6 +12,8 @@ import java.util.Map;
 import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.REASON_STRING;
 import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.USER_PROPERTY;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -96,6 +98,27 @@ class ReasonPropertiesTest {
         config.setReasonStringEnabled(false);
         assertSame(MqttProperties.NO_PROPERTIES, ReasonProperties.build(connection,
                 MqttVersion.MQTT_5.protocolLevel(), 0x87, config));
+    }
+
+    @Test
+    void userPropertiesSurviveWhenReasonStringDisabled() {
+        MqttConfiguration config = new MqttConfiguration();
+        config.setReasonStringEnabled(false);
+        config.setServerUserProperties(Map.of("server", "jmqx"));
+
+        // Netty 的 isEmpty() 忽略 userProperties，修复后错误码必须返回非空属性
+        MqttProperties properties = ReasonProperties.buildAlways(
+                MqttVersion.MQTT_5.protocolLevel(), 0x87, config);
+        assertNotSame(MqttProperties.NO_PROPERTIES, properties);
+        assertNull(properties.getProperty(REASON_STRING.value()));
+        assertEquals("jmqx", ((MqttProperties.UserProperty) properties.getProperties(
+                USER_PROPERTY.value()).get(0)).value().value);
+
+        // 成功码与 v3 仍返回空属性
+        assertSame(MqttProperties.NO_PROPERTIES, ReasonProperties.buildAlways(
+                MqttVersion.MQTT_5.protocolLevel(), 0x00, config));
+        assertSame(MqttProperties.NO_PROPERTIES, ReasonProperties.buildAlways(
+                MqttVersion.MQTT_3_1_1.protocolLevel(), 0x87, config));
     }
 
     @Test

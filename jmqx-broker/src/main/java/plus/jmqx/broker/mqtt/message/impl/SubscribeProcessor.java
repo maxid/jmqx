@@ -7,6 +7,7 @@ import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import io.netty.handler.codec.mqtt.MqttQoS;
 import io.netty.handler.codec.mqtt.MqttReasonCodes;
 import io.netty.handler.codec.mqtt.MqttSubscribeMessage;
+import io.netty.handler.codec.mqtt.MqttSubAckMessage;
 import io.netty.handler.codec.mqtt.MqttSubscriptionOption;
 import io.netty.handler.codec.mqtt.MqttTopicSubscription;
 import io.netty.handler.codec.mqtt.MqttVersion;
@@ -15,6 +16,7 @@ import plus.jmqx.broker.acl.AclAction;
 import plus.jmqx.broker.acl.AclManager;
 import plus.jmqx.broker.cluster.ClusterMessage;
 import plus.jmqx.broker.cluster.ClusterRegistry;
+import plus.jmqx.broker.config.Configuration;
 import plus.jmqx.broker.metrics.MetricsManagerHolder;
 import plus.jmqx.broker.mqtt.MqttConfiguration;
 import plus.jmqx.broker.mqtt.channel.MqttConnection;
@@ -24,6 +26,7 @@ import plus.jmqx.broker.mqtt.context.ReceiveContext;
 import plus.jmqx.broker.mqtt.message.MessageWrapper;
 import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
 import plus.jmqx.broker.mqtt.message.NamespceMessageProcessor;
+import plus.jmqx.broker.mqtt.message.ReasonProperties;
 import plus.jmqx.broker.mqtt.message.RetainMessage;
 import plus.jmqx.broker.mqtt.message.SubscribeTopicMessage;
 import plus.jmqx.broker.mqtt.message.SubscriptionDelivery;
@@ -119,7 +122,10 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
             MetricsManagerHolder.get().recordDroppedMessage("subscription_identifier_invalid");
             MqttConnection source = session.getMqttConnection();
             if (source != null) {
-                source.closeWithDisconnect(MqttReasonCodes.Disconnect.PROTOCOL_ERROR.byteValue());
+                byte reasonCode = MqttReasonCodes.Disconnect.PROTOCOL_ERROR.byteValue();
+                MqttProperties diagnostics = ReasonProperties.buildAlways(
+                        session.getProtocolVersion(), reasonCode & 0xFF, context.getConfiguration());
+                source.closeWithDisconnect(reasonCode, diagnostics);
             }
             log.warn("invalid SUBSCRIBE subscription identifier from [{}], messageId={}",
                     session.getClientId(), messageId);
@@ -256,7 +262,42 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
                 session.write(publish, delivery.qos().value() > 0);
             }
         }
-        session.write(MqttMessageBuilder.subAckMessage(messageId, result.reasonCodes()), false);
+        session.write(buildSubAckMessage(session, messageId, result.reasonCodes(),
+                context.getConfiguration()), false);
+    }
+
+    /**
+     * 构造 SUBACK 报文。
+     * <p>
+     * v5 且存在拒绝原因码时附带诊断属性，并受客户端 Request Problem Information 抑制；
+     * 全部成功或非 v5 时保持无属性旧形态。
+     *
+     * @param session     会话
+     * @param messageId   报文标识
+     * @param reasonCodes 与请求顺序一致的 reason code
+     * @param config      配置
+     * @return SUBACK 报文
+     */
+    static MqttSubAckMessage buildSubAckMessage(MqttSession session, int messageId,
+                                                List<Integer> reasonCodes, Configuration config) {
+        Integer rejection = null;
+        for (Integer code : reasonCodes) {
+            // 拒绝码可能以 Netty byteValue() 的负 int 形式存在，统一按无符号字节判断
+            if (code != null && (code & 0xFF) >= 0x80) {
+                rejection = code;
+                break;
+            }
+        }
+        if (rejection == null) {
+            return MqttMessageBuilder.subAckMessage(messageId, reasonCodes);
+        }
+        MqttProperties diagnostics = ReasonProperties.build(session.getMqttConnection(),
+                session.getProtocolVersion(), rejection & 0xFF, config);
+        if (session.getProtocolVersion() == MqttVersion.MQTT_5.protocolLevel()
+                && diagnostics != MqttProperties.NO_PROPERTIES) {
+            return MqttMessageBuilder.subAckMessage(messageId, reasonCodes, diagnostics);
+        }
+        return MqttMessageBuilder.subAckMessage(messageId, reasonCodes);
     }
 
     /**

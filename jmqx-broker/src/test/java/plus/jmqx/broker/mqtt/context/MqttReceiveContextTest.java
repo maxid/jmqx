@@ -14,6 +14,7 @@ import io.netty.handler.codec.mqtt.MqttQoS;
 import io.netty.handler.codec.mqtt.MqttReasonCodes;
 import io.netty.handler.codec.mqtt.MqttVersion;
 import org.junit.jupiter.api.Test;
+import plus.jmqx.broker.mqtt.MqttConfiguration;
 import plus.jmqx.broker.mqtt.channel.MqttConnection;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
 import plus.jmqx.broker.mqtt.channel.SessionStatus;
@@ -21,6 +22,7 @@ import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
 import plus.jmqx.broker.mqtt.session.ServerCapabilities;
 import plus.jmqx.broker.mqtt.util.MessageUtils;
 
+import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.REASON_STRING;
 import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.TOPIC_ALIAS;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -76,7 +78,8 @@ class MqttReceiveContextTest {
         MqttSession session = connection.currentSession();
         MqttPublishMessage original = publish("alias/orchestrated", alias(1));
 
-        MqttMessage effective = MqttReceiveContext.resolveInboundAlias(connection, session, original);
+        MqttMessage effective = MqttReceiveContext.resolveInboundAlias(connection, session, original,
+                new MqttConfiguration());
         try {
             assertNotNull(effective);
             assertNotSame(original, effective);
@@ -106,7 +109,8 @@ class MqttReceiveContextTest {
         // 空 topic + 未登记的合法别名 -> PROTOCOL_ERROR
         MqttPublishMessage original = publish("", alias(3));
 
-        MqttMessage effective = MqttReceiveContext.resolveInboundAlias(connection, session, original);
+        MqttMessage effective = MqttReceiveContext.resolveInboundAlias(connection, session, original,
+                new MqttConfiguration());
 
         assertNull(effective);
         // 编排层不得释放原报文；入站框架负责在 onNext 返回后释放
@@ -150,16 +154,29 @@ class MqttReceiveContextTest {
         connection.currentSession().setProtocolVersion(MqttVersion.MQTT_5.protocolLevel());
 
         assertFalse(MqttReceiveContext.handleDecoded(connection,
-                failedMessage(new TooLongFrameException("large"))));
+                failedMessage(new TooLongFrameException("large")), new MqttConfiguration()));
         assertFalse(connection.closed);
         assertEquals(MqttReasonCodes.Disconnect.PACKET_TOO_LARGE.byteValue(),
                 connection.disconnectReason);
 
         assertFalse(MqttReceiveContext.handleDecoded(connection,
-                failedMessage(new IllegalArgumentException("bad"))));
+                failedMessage(new IllegalArgumentException("bad")), new MqttConfiguration()));
         assertFalse(connection.closed);
         assertEquals(MqttReasonCodes.Disconnect.MALFORMED_PACKET.byteValue(),
                 connection.disconnectReason);
+    }
+
+    @Test
+    void handleDecodedCarriesReasonStringDiagnostics() {
+        RecordingConnection connection = new RecordingConnection();
+        connection.currentSession().setProtocolVersion(MqttVersion.MQTT_5.protocolLevel());
+
+        assertFalse(MqttReceiveContext.handleDecoded(connection,
+                failedMessage(new TooLongFrameException("large")), new MqttConfiguration()));
+
+        assertNotNull(connection.disconnectProperties);
+        assertEquals("Packet too large", ((MqttProperties.StringProperty)
+                connection.disconnectProperties.getProperty(REASON_STRING.value())).value());
     }
 
     @Test
@@ -167,7 +184,7 @@ class MqttReceiveContextTest {
         RecordingConnection connection = new RecordingConnection();
 
         assertFalse(MqttReceiveContext.handleDecoded(connection,
-                failedMessage(new TooLongFrameException("large"))));
+                failedMessage(new TooLongFrameException("large")), new MqttConfiguration()));
         assertTrue(connection.closed);
         assertEquals((byte) 0, connection.disconnectReason);
     }
@@ -192,6 +209,7 @@ class MqttReceiveContextTest {
         private final MqttSession session = new MqttSession();
         private boolean closed;
         private byte disconnectReason;
+        private MqttProperties disconnectProperties;
 
         private RecordingConnection() {
             super(null, null);
@@ -213,8 +231,9 @@ class MqttReceiveContextTest {
         }
 
         @Override
-        public void closeWithDisconnect(byte reasonCode) {
+        public void closeWithDisconnect(byte reasonCode, MqttProperties properties) {
             disconnectReason = reasonCode;
+            disconnectProperties = properties;
         }
     }
 

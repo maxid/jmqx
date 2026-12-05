@@ -101,7 +101,9 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
                 // Subscription Identifier 只允许服务端下发，客户端 PUBLISH 携带即为协议错误
                 if (source.isV5() && hasSubscriptionIdentifier(message)) {
                     MetricsManagerHolder.get().recordDroppedMessage("protocol_error");
-                    source.closeWithDisconnect(MqttReasonCodes.Disconnect.PROTOCOL_ERROR.byteValue());
+                    closeWithDiagnostics(source, session,
+                            MqttReasonCodes.Disconnect.PROTOCOL_ERROR.byteValue(),
+                            context.getConfiguration());
                     return;
                 }
                 // Response Topic 不得为空或包含通配符；非法时按 Topic Name Invalid 处理
@@ -111,7 +113,9 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
                 int qos = message.fixedHeader().qosLevel().value();
                 if (qos > source.getMaximumQos()) {
                     MetricsManagerHolder.get().recordDroppedMessage("qos_not_supported");
-                    source.closeWithDisconnect(MqttReasonCodes.Disconnect.QOS_NOT_SUPPORTED.byteValue());
+                    closeWithDiagnostics(source, session,
+                            MqttReasonCodes.Disconnect.QOS_NOT_SUPPORTED.byteValue(),
+                            context.getConfiguration());
                     return;
                 }
                 int packetId = header.packetId();
@@ -128,8 +132,9 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
                 }
                 if (quota == MqttConnection.InboundQuota.EXCEEDED) {
                     MetricsManagerHolder.get().recordDroppedMessage("receive_maximum_exceeded");
-                    source.closeWithDisconnect(
-                            MqttReasonCodes.Disconnect.RECEIVE_MAXIMUM_EXCEEDED.byteValue());
+                    closeWithDiagnostics(source, session,
+                            MqttReasonCodes.Disconnect.RECEIVE_MAXIMUM_EXCEEDED.byteValue(),
+                            context.getConfiguration());
                     return;
                 }
             }
@@ -180,6 +185,24 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
     }
 
     /**
+     * 主动 DISCONNECT 关闭连接并附带诊断属性（不受 Request Problem Information 抑制）
+     *
+     * @param source     来源连接
+     * @param session    会话
+     * @param reasonCode DISCONNECT reason code
+     * @param config     配置
+     */
+    private static void closeWithDiagnostics(MqttConnection source, MqttSession session,
+                                             byte reasonCode, Configuration config) {
+        if (source == null) {
+            return;
+        }
+        MqttProperties diagnostics = ReasonProperties.buildAlways(
+                session.getProtocolVersion(), reasonCode & 0xFF, config);
+        source.closeWithDisconnect(reasonCode, diagnostics);
+    }
+
+    /**
      * 拒绝非法 Response Topic：v5 QoS0 断开连接，QoS1/2 回 Topic Name Invalid
      *
      * @param source  来源连接
@@ -197,7 +220,8 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
         int qos = message.fixedHeader().qosLevel().value();
         int packetId = message.variableHeader().packetId();
         if (qos == 0) {
-            source.closeWithDisconnect(MqttReasonCodes.Disconnect.PROTOCOL_ERROR.byteValue());
+            closeWithDiagnostics(source, session,
+                    MqttReasonCodes.Disconnect.PROTOCOL_ERROR.byteValue(), config);
         } else {
             byte reasonCode = MqttReasonCodes.PubAck.TOPIC_NAME_INVALID.byteValue();
             MqttProperties diagnostics = ReasonProperties.build(source, session.getProtocolVersion(),

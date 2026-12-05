@@ -3,9 +3,11 @@ package plus.jmqx.broker.mqtt.session;
 import io.netty.buffer.Unpooled;
 import io.netty.handler.codec.mqtt.MqttConnectReturnCode;
 import io.netty.handler.codec.mqtt.MqttMessage;
+import io.netty.handler.codec.mqtt.MqttMessageType;
 import io.netty.handler.codec.mqtt.MqttProperties;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import io.netty.handler.codec.mqtt.MqttQoS;
+import io.netty.handler.codec.mqtt.MqttReasonCodeAndPropertiesVariableHeader;
 import io.netty.handler.codec.mqtt.MqttSubscriptionOption;
 import io.netty.handler.codec.mqtt.MqttVersion;
 import org.junit.jupiter.api.Test;
@@ -32,10 +34,13 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
+import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.REASON_STRING;
+import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.USER_PROPERTY;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -276,6 +281,33 @@ class DefaultSessionManagerTest {
             assertFalse(first.isCurrent(session));
             assertSame(session, second.currentSession());
             assertSame(second, session.getMqttConnection());
+        } finally {
+            manager.shutdown();
+        }
+    }
+
+    @Test
+    void takeoverSendsV5DisconnectWithDiagnostics() {
+        MqttConfiguration config = config();
+        config.setReasonStringEnabled(true);
+        config.setServerUserProperties(Map.of("server", "jmqx"));
+        DefaultSessionManager manager = manager(config);
+        try {
+            CapturingConnection first = new CapturingConnection();
+            MqttSession session = manager.connect(first, request("c-takeover-diag", false, 30)).session();
+            session.setStatus(SessionStatus.ONLINE);
+
+            MqttConnection second = MqttConnection.init(null, null);
+            manager.connect(second, request("c-takeover-diag", false, 30));
+
+            assertNotNull(first.outbound);
+            assertEquals(MqttMessageType.DISCONNECT, first.outbound.fixedHeader().messageType());
+            MqttReasonCodeAndPropertiesVariableHeader header =
+                    (MqttReasonCodeAndPropertiesVariableHeader) first.outbound.variableHeader();
+            assertEquals(0x8E, header.reasonCode() & 0xFF);
+            assertNotNull(header.properties().getProperty(REASON_STRING.value()));
+            assertEquals("jmqx", ((MqttProperties.UserProperty) header.properties()
+                    .getProperties(USER_PROPERTY.value()).get(0)).value().value);
         } finally {
             manager.shutdown();
         }
@@ -957,6 +989,30 @@ class DefaultSessionManagerTest {
             assertEquals("r/will", message.getProperties().getResponseTopic());
         } finally {
             manager.shutdown();
+        }
+    }
+
+    /**
+     * 捕获 writeAndClose 报文的假连接，用于断言 takeover 发出的 DISCONNECT
+     */
+    private static final class CapturingConnection extends MqttConnection {
+
+        private final MqttSession session = new MqttSession();
+        private MqttMessage outbound;
+
+        private CapturingConnection() {
+            super(null, null);
+            session.setStatus(SessionStatus.INIT);
+        }
+
+        @Override
+        public MqttSession currentSession() {
+            return session;
+        }
+
+        @Override
+        public void writeAndClose(MqttMessage mqttMessage) {
+            this.outbound = mqttMessage;
         }
     }
 

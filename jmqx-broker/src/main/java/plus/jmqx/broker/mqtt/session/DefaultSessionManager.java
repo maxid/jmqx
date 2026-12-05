@@ -2,6 +2,7 @@ package plus.jmqx.broker.mqtt.session;
 
 import io.netty.buffer.Unpooled;
 import io.netty.handler.codec.mqtt.MqttConnectReturnCode;
+import io.netty.handler.codec.mqtt.MqttProperties;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import io.netty.handler.codec.mqtt.MqttQoS;
 import io.netty.handler.codec.mqtt.MqttReasonCodes;
@@ -21,6 +22,7 @@ import plus.jmqx.broker.mqtt.context.ContextHolder;
 import plus.jmqx.broker.mqtt.context.NamespaceContextHolder;
 import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
 import plus.jmqx.broker.mqtt.message.PublishProperties;
+import plus.jmqx.broker.mqtt.message.ReasonProperties;
 import plus.jmqx.broker.mqtt.message.RetainMessage;
 import plus.jmqx.broker.mqtt.message.SessionMessage;
 import plus.jmqx.broker.mqtt.message.SubscribeTopicMessage;
@@ -509,8 +511,10 @@ public class DefaultSessionManager implements SessionManager {
         session.setWill(null);
         session.setWillAt(0);
         if (session.getProtocolVersion() == MqttVersion.MQTT_5.protocolLevel()) {
-            old.writeAndClose(MqttMessageBuilder.disconnectMessage(
-                    MqttReasonCodes.Disconnect.SESSION_TAKEN_OVER.byteValue()));
+            byte reasonCode = MqttReasonCodes.Disconnect.SESSION_TAKEN_OVER.byteValue();
+            MqttProperties diagnostics = ReasonProperties.buildAlways(
+                    session.getProtocolVersion(), reasonCode & 0xFF, config);
+            old.writeAndClose(MqttMessageBuilder.disconnectMessage(reasonCode, diagnostics));
         } else {
             old.close();
         }

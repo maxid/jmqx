@@ -8,12 +8,14 @@ import io.netty.handler.codec.mqtt.MqttProperties;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import io.netty.handler.codec.mqtt.MqttQoS;
 import io.netty.handler.codec.mqtt.MqttSubscribeMessage;
+import io.netty.handler.codec.mqtt.MqttSubAckMessage;
 import io.netty.handler.codec.mqtt.MqttSubscribePayload;
 import io.netty.handler.codec.mqtt.MqttSubscriptionOption;
 import io.netty.handler.codec.mqtt.MqttTopicSubscription;
 import io.netty.handler.codec.mqtt.MqttVersion;
 import org.junit.jupiter.api.Test;
 import plus.jmqx.broker.acl.AclManager;
+import plus.jmqx.broker.mqtt.MqttConfiguration;
 import plus.jmqx.broker.mqtt.channel.MqttConnection;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
 import plus.jmqx.broker.mqtt.channel.SessionStatus;
@@ -30,8 +32,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.REASON_STRING;
+import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.USER_PROPERTY;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -217,6 +222,57 @@ class SubscribeProcessorTest {
                 MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value(), 268_435_456));
         assertFalse(SubscribeProcessor.parseSubscriptionIdentifier(
                 subscribeMessage(aboveMaximum), MqttVersion.MQTT_5.protocolLevel()).valid());
+    }
+
+    @Test
+    void aclDeniedSubAckCarriesDiagnostics() {
+        MqttSession session = MqttConnection.init(null, null).currentSession();
+        session.setProtocolVersion(MqttVersion.MQTT_5.protocolLevel());
+        MqttConfiguration config = new MqttConfiguration();
+        config.setReasonStringEnabled(true);
+        config.setReasonStrings(Map.of(0x87, "denied by policy"));
+        config.setServerUserProperties(Map.of("server", "jmqx"));
+
+        MqttSubAckMessage subAck = SubscribeProcessor.buildSubAckMessage(
+                session, 7, List.of(0, -121), config);
+
+        MqttMessageIdAndPropertiesVariableHeader header =
+                (MqttMessageIdAndPropertiesVariableHeader) subAck.variableHeader();
+        assertEquals("denied by policy", ((MqttProperties.StringProperty)
+                header.properties().getProperty(REASON_STRING.value())).value());
+        assertEquals("jmqx", ((MqttProperties.UserProperty) header.properties()
+                .getProperties(USER_PROPERTY.value()).get(0)).value().value);
+        assertEquals(List.of(0, 135), subAck.payload().reasonCodes());
+    }
+
+    @Test
+    void subAckDiagnosticsSuppressedWhenProblemInformationDisabled() {
+        MqttSession session = MqttConnection.init(null, null).currentSession();
+        session.setProtocolVersion(MqttVersion.MQTT_5.protocolLevel());
+        session.getMqttConnection().setRequestProblemInformation(false);
+        MqttConfiguration config = new MqttConfiguration();
+        config.setReasonStringEnabled(true);
+        config.setServerUserProperties(Map.of("server", "jmqx"));
+
+        MqttSubAckMessage subAck = SubscribeProcessor.buildSubAckMessage(
+                session, 7, List.of(-121), config);
+
+        // RPI=0 -> 无诊断，回退到无属性旧形态
+        assertTrue(subAck.idAndPropertiesVariableHeader().properties().listAll().isEmpty());
+        assertEquals(List.of(135), subAck.payload().reasonCodes());
+    }
+
+    @Test
+    void successfulSubAckKeepsLegacyShape() {
+        MqttSession session = MqttConnection.init(null, null).currentSession();
+        session.setProtocolVersion(MqttVersion.MQTT_5.protocolLevel());
+        MqttConfiguration config = new MqttConfiguration();
+        config.setReasonStringEnabled(true);
+
+        MqttSubAckMessage subAck = SubscribeProcessor.buildSubAckMessage(
+                session, 7, List.of(0, 1), config);
+
+        assertTrue(subAck.idAndPropertiesVariableHeader().properties().listAll().isEmpty());
     }
 
     private static MqttSubscribeMessage subscribeMessage(MqttProperties properties) {
