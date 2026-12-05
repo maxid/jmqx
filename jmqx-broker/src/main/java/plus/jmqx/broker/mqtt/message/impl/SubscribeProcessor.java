@@ -34,6 +34,7 @@ import reactor.util.context.ContextView;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -51,6 +52,8 @@ import static io.netty.handler.codec.mqtt.MqttConnectReturnCode.CONNECTION_REFUS
 public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMessage> {
 
     private static final List<MqttMessageType> MESSAGE_TYPES = new ArrayList<>();
+
+    private static final int MAX_SUBSCRIPTION_IDENTIFIER = 268_435_455;
 
     static {
         MESSAGE_TYPES.add(MqttMessageType.SUBSCRIBE);
@@ -113,7 +116,8 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
             if (source != null) {
                 source.closeWithDisconnect(MqttReasonCodes.Disconnect.PROTOCOL_ERROR.byteValue());
             }
-            log.warn("invalid SUBSCRIBE subscription identifier from [{}]", session.getClientId());
+            log.warn("invalid SUBSCRIBE subscription identifier from [{}], messageId={}",
+                    session.getClientId(), messageId);
             return;
         }
         Set<String> existingFilters = session.subscriptionFilters();
@@ -156,11 +160,14 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
                                              Integer subscriptionIdentifier) {
         List<GrantedSubscription> grantedSubscriptions = new ArrayList<>();
         List<Integer> reasonCodes = new ArrayList<>(subscriptions.size());
+        Set<String> admittedThisPacket = new HashSet<>();
         int addedCount = 0;
+        boolean mqtt5 = session.getProtocolVersion() == MqttVersion.MQTT_5.protocolLevel();
         for (MqttTopicSubscription subscription : subscriptions) {
             String filter = subscription.topicFilter();
-            boolean existed = existingFilters.contains(filter);
-            if (!existed && subscriptionLimit > 0 && existingTopicCount + addedCount >= subscriptionLimit) {
+            // 同一报文内重复 filter 只按一次计入配额，但仍需处理后续替换
+            boolean newForQuota = !existingFilters.contains(filter) && !admittedThisPacket.contains(filter);
+            if (newForQuota && subscriptionLimit > 0 && existingTopicCount + addedCount >= subscriptionLimit) {
                 log.warn("max subscriptions ({}) reached for [{}]", subscriptionLimit, session.getClientId());
                 reasonCodes.add(denyReasonCode);
                 continue;
@@ -168,13 +175,17 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
             int granted = grantedQos(subscription.qualityOfService().value(), maximumQos);
             SubscribeTopic topic = new SubscribeTopic(filter, MqttQoS.valueOf(granted), session);
             if (aclManager.check(session, filter, AclAction.SUBSCRIBE)) {
-                MqttSubscriptionOption option = subscription.option();
+                // v3 不解析订阅选项，强制使用协议默认值，避免继承 option 中的 v5 位
+                MqttSubscriptionOption option = mqtt5
+                        ? subscription.option()
+                        : MqttSubscriptionOption.onlyFromQos(MqttQoS.valueOf(granted));
                 Subscription entry = new Subscription(filter, MqttQoS.valueOf(granted),
                         option.isNoLocal(), option.isRetainAsPublished(), option.retainHandling(),
                         subscriptionIdentifier);
-                grantedSubscriptions.add(new GrantedSubscription(topic, entry, existed));
-                if (!existed) {
+                grantedSubscriptions.add(new GrantedSubscription(topic, entry, newForQuota));
+                if (newForQuota) {
                     addedCount++;
+                    admittedThisPacket.add(filter);
                 }
                 reasonCodes.add(granted);
             } else {
@@ -198,25 +209,32 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
         }
         List<GrantedSubscription> granted = result.granted();
         Map<String, Subscription> previous = new HashMap<>();
+        Set<String> newFilters = new HashSet<>();
         if (!granted.isEmpty()) {
             for (GrantedSubscription entry : granted) {
                 String filter = entry.topic().getTopicFilter();
-                if (entry.existed()) {
+                // 替换判断以应用时的会话索引为准：同一报文内重复 filter 的后者覆盖前者
+                boolean existed = session.getSubscription(filter) != null;
+                if (existed) {
                     topicRegistry.removeSubscribeTopic(new SubscribeTopic(filter, MqttQoS.AT_MOST_ONCE, session));
                 }
                 // 索引先写、registry 后写：保证 registry 永远是索引的子集
-                previous.put(filter, session.putSubscription(entry.subscription()));
+                Subscription old = session.putSubscription(entry.subscription());
+                if (!previous.containsKey(filter)) {
+                    previous.put(filter, old);
+                }
                 topicRegistry.registrySubscribeTopic(entry.topic());
+                if (!existed) {
+                    newFilters.add(filter);
+                }
             }
             // 注册表写入后再次校验；失败则补偿回滚，避免已销毁会话的 registry 项泄漏
             if (!canApplySubscribe(session, expectedGeneration)) {
                 rollbackSubscribe(session, topicRegistry, granted, previous);
                 return;
             }
-            for (GrantedSubscription entry : granted) {
-                if (!entry.existed()) {
-                    clusterSubscribe(context, entry.topic().getTopicFilter());
-                }
+            for (String filter : newFilters) {
+                clusterSubscribe(context, filter);
             }
             for (int i = 0; i < subscriptions.size(); i++) {
                 if (i < result.reasonCodes().size()) {
@@ -313,17 +331,32 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
         });
     }
 
-    static final int MAX_SUBSCRIPTION_IDENTIFIER = 268_435_455;
-
+    /**
+     * SUBSCRIBE 包级 Subscription Identifier 解析结果。
+     *
+     * @param value 合法的订阅标识；未设置或非法时为 null
+     * @param valid 是否合法；false 时调用方应以协议错误断开连接
+     */
     record ParsedIdentifier(Integer value, boolean valid) {
     }
 
+    /**
+     * 解析 SUBSCRIBE 报文中的 Subscription Identifier。
+     * <p>
+     * 仅 MQTT 5 支持该属性：至多出现一次，取值范围 1..268435455；
+     * v3 或属性缺省时返回合法且 value 为 null。
+     *
+     * @param message     SUBSCRIBE 报文
+     * @param mqttVersion 会话协议版本
+     * @return 解析结果
+     */
     static ParsedIdentifier parseSubscriptionIdentifier(MqttSubscribeMessage message, byte mqttVersion) {
         if (mqttVersion != MqttVersion.MQTT_5.protocolLevel()
                 || !(message.variableHeader() instanceof MqttMessageIdAndPropertiesVariableHeader header)
                 || header.properties() == null) {
             return new ParsedIdentifier(null, true);
         }
+        // Netty 4.1.119 的 getProperties 返回原始 MqttProperty，无法参数化为 MqttProperty<?>
         List<? extends MqttProperties.MqttProperty> identifiers = header.properties()
                 .getProperties(MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value());
         if (identifiers.size() > 1) {
@@ -337,9 +370,23 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
                 ? new ParsedIdentifier(value, true) : new ParsedIdentifier(null, false);
     }
 
-    record GrantedSubscription(SubscribeTopic topic, Subscription subscription, boolean existed) {
+    /**
+     * 评估阶段生成的授予订阅。
+     *
+     * @param topic       主题与授予 QoS
+     * @param subscription 待写入会话索引的订阅
+     * @param newForQuota 评估期配额提示：为本报文内首次出现且报文前不存在的 filter；
+     *                    仅用于配额计数，不代表应用时会话中仍不存在该 filter
+     */
+    record GrantedSubscription(SubscribeTopic topic, Subscription subscription, boolean newForQuota) {
     }
 
+    /**
+     * SUBSCRIBE 评估结果。
+     *
+     * @param granted     通过 ACL 的订阅
+     * @param reasonCodes 与请求顺序一致的 SUBACK reason code
+     */
     record SubscribeAclResult(List<GrantedSubscription> granted, List<Integer> reasonCodes) {
     }
 
