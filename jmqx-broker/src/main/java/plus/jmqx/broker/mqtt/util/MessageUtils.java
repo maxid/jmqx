@@ -125,6 +125,9 @@ public class MessageUtils {
 
     /**
      * 按目标协议版本包装发布消息，并按绝对过期时间回填剩余 Publication Expiry Interval
+     * <p>
+     * {@code rewriteExpiry=true} 时无论 {@code expiryAtMillis} 是否为 null，源消息的
+     * {@code PUBLICATION_EXPIRY_INTERVAL} 都会被丢弃，仅按传入 deadline 回填。
      *
      * @param message         源发布消息
      * @param mqttQoS         下发 QoS

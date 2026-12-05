@@ -430,9 +430,9 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
             if (status == SessionStatus.DESTROYED) {
                 continue;
             }
-            PublishProperties targetProperties = publishProperties.withSubscriptionIdentifiers(
-                    new ArrayList<>(delivery.identifiers()));
             if (status != SessionStatus.ONLINE) {
+                PublishProperties targetProperties = publishProperties.withSubscriptionIdentifiers(
+                        new ArrayList<>(delivery.identifiers()));
                 MqttPublishMessage offline = MessageUtils.wrapPublishMessage(message, delivery.qos(), 0,
                         target.getProtocolVersion(), delivery.retain(), delivery.extraProperties(),
                         expiryAtMillis, now);
