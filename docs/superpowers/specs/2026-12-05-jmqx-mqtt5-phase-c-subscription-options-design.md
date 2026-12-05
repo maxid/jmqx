@@ -89,7 +89,7 @@ public final class Subscription {
 4. 应用结果（在 control 线程）：
    - `boolean existed = session.getSubscription(filter) != null`（RH=1 判定用，必须在 put 之前记录）；
    - `session.putSubscription(new Subscription(...))`；重订阅整体替换旧值：未携带标识符时清除旧标识符，未声明的选项按本次报文默认值生效；
-   - registry：若 existed，先移除旧 `SubscribeTopic` 再加入新项（`SubscribeTopic.equals` 仅含 filter+session，直接 add 不会替换）；
+   - registry：直接覆盖写入新项，**不再先移除旧项**，避免重订阅过程中出现 registry 可见空窗；由于 `SubscribeTopic.equals` 仅含 filter+session，`Set.add` 不替换已存在项，registry 中的 QoS 可能保留旧值。该 QoS 非权威，投递以会话索引授予 QoS 为准（见 §5）；
    - 集群订阅广播仅对真正新增的 filter 发送（重订阅不发）。
 5. SUBACK 原因码保持现有格式：授予 QoS 0/1/2 或拒绝码。
 
@@ -129,16 +129,18 @@ record Delivery(
         MqttSession session,
         MqttQoS qos,
         boolean retain,
-        int packetId,          // 由调用方/本类生成；QoS0 为 0
-        MqttProperties properties) {
+        int packetId,                 // 在线 QoS>0 时由 plan 分配；离线或 QoS0 为 0
+        MqttProperties extraProperties, // 仅 broker 构造的订阅标识属性；可能为 NO_PROPERTIES
+        Set<Integer> identifiers) {   // 合并后的订阅标识集合（不可修改）
 }
 
 static List<Delivery> plan(Set<SubscribeTopic> matches,
                            String publisherClientId,
                            MqttQoS publishQos,
-                           boolean publishRetain,
-                           MqttProperties sourceProperties);
+                           boolean publishRetain);
 ```
+
+`Delivery` 不携带源消息属性；源属性复制与清理由 `MessageUtils.wrapPublishMessage` 负责（见 §5.2 第 4 步），避免 plan 与包装阶段重复追加。
 
 ### 5.2 算法
 
@@ -149,8 +151,8 @@ static List<Delivery> plan(Set<SubscribeTopic> matches,
    - `deliveryQos = min(publishQos, maxGranted)`；
    - `retain = any(subscription.retainAsPublished) ? publishRetain : false`；
    - `identifiers = LinkedHashSet` 收集非空 `subscriptionIdentifier`。
-4. v5 会话：复制 `sourceProperties`，为每个 identifier 追加 `SUBSCRIPTION_IDENTIFIER` 整数属性；v3 会话：`NO_PROPERTIES`。
-5. 生成 packetId：QoS0 = 0；QoS>0 调用 `session.generateMessageId()`，失败（-1）则跳过该会话并告警。
+4. `plan` 生成每会话合并结果与标识集合；`MessageUtils.wrapPublishMessage` 负责复制源属性、剥离 `SUBSCRIPTION_IDENTIFIER`/`TOPIC_ALIAS` 并追加 broker 构造的标识属性。v3 会话输出 `NO_PROPERTIES`。
+5. 生成 packetId：QoS0 或离线会话 = 0；在线 QoS>0 调用 `session.generateMessageId()`，失败（-1）则跳过该会话并告警。
 6. 调用方决定在线发送或离线入队。
 
 ### 5.3 接入点
@@ -192,31 +194,33 @@ static List<Delivery> plan(Set<SubscribeTopic> matches,
 
 ## 8. 并发与一致性
 
-- SUBSCRIBE/UNSUBSCRIBE 在同一连接的控制通道串行执行；会话索引使用 `ConcurrentHashMap`，fan-out 读无锁。
-- 重订阅替换顺序：先更新会话索引，再替换 registry 项；fan-out 若在两步之间读到旧 registry 项，会因索引已更新为新订阅而使用新选项（filter 相同，语义可接受）。
+- 默认内联 ACL 下，SUBSCRIBE/UNSUBSCRIBE 的 apply 在同一连接的控制通道串行执行。`AclExecutor.requiresOffload()==true` 时 ACL 回调经 `scheduleOnControl` 重新入队，同一连接报文之间的 apply 顺序不作为契约，需依赖 generation 栅栏与回滚（见 §13）。会话索引使用 `ConcurrentHashMap`，fan-out 读无锁。
+- 重订阅直接覆盖写入 registry，不再先移除旧项，避免并发 PUBLISH 在移除与重加之间漏投；registry 中该 filter 的 QoS 可能保留旧值（`SubscribeTopic.equals` 仅含 filter+session），fan-out 以会话索引授予 QoS 为准，忽略匹配项 QoS。fan-out 若在索引与 registry 两次写入之间读到旧 registry 项，会因索引已更新为新订阅而使用新选项（filter 相同，语义可接受）。
 - registry 与索引可能短暂不一致（陈旧项/缺失项）：fan-out 以会话索引为准，取不到订阅即跳过；注销时两处都清理。
 - 会话被接管时订阅属于会话，不随连接清理；destroy 统一清理索引与 registry。
 
 ## 9. 性能
 
-- 合并按 `Set<SubscribeTopic>` 分组，典型订阅数下 O(matches)；分组使用 `LinkedHashMap` 保持稳定顺序。
+- 合并按 `Set<SubscribeTopic>` 分组，典型订阅数下 O(matches)。
 - 每会话最多一条 PUBLISH，重叠订阅场景减少复制与网络开销。
-- 标识符并集只在该会话有 Subscription Identifier 时分配集合；无标识符走无额外分配快路径。
+- 当前每会话分配一个小集合收集标识符；无标识符时构造出的属性为 `NO_PROPERTIES`，不产生额外网络属性。
 - 基准验收：`MqttLoadBenchmarkTest` ≥ Phase C 前基线 90%。
 
 ## 10. 测试与验收
 
 ### 10.1 单元测试
 
-- `SubscriptionTest` / `SubscribeProcessorTest`：v5 选项解析、v3 默认值、标识符唯一性与边界、0x82 分支、重订阅替换与配额、SUBACK 授予。
+- `SubscriptionTest` / `SubscribeProcessorTest`：v5 选项解析、v3 默认值、标识符唯一性与边界、0x82 分支、重订阅替换与配额、SUBACK 授予、回滚不得覆盖更新的订阅。
 - `SubscribeRetainHandlingTest`：RH 0/1/2；同报文重叠 filter 的保留消息去重、QoS/ID 合并、RETAIN=1。
-- `SubscriptionDeliveryTest`：No Local 过滤、max QoS、RAP 任一、ID 并集与顺序、陈旧索引跳过、v3 无属性、packetId 耗尽跳过。
+- `SubscriptionDeliveryTest`：No Local 过滤、max QoS、RAP 任一、ID 并集、陈旧索引跳过、v3 无属性、在线 QoS>0 packetId 耗尽跳过、`wrapPublishMessage` 与 plan 组合不重复/不泄漏客户端标识。
+- `RetainMessageTest`：属性头为 null 时保留消息构建不抛异常。
+- `DefaultSessionManagerTest`：Will 路径复用重叠订阅合并（单条 PUBLISH、QoS、RETAIN 与标识集合）。
 - `MqttSession` 索引单测：put/remove/count/filters。
 - 既有 `ServerCapabilitiesTest` / `MqttMessageBuilderTest` 更新新属性断言。
 
 ### 10.2 网络测试（`jmqx.network.tests`）
 
-新增 `Mqtt5SubscriptionOptionsTest`：
+新增 `Mqtt5SubscriptionOptionsTest`（共 12 条用例）：
 - 重叠订阅 `a/#` QoS0 + `a/b` QoS1，携带不同 ID：只收到一条 QoS1，包含两个 Subscription Identifier。
 - No Local=1：客户端收不到自己发布的消息，另一客户端正常收到。
 - RAP=1 与 RAP=0 对 RETAIN 标志的影响（保留发布 + 在线扇出）。
@@ -224,6 +228,9 @@ static List<Delivery> plan(Set<SubscribeTopic> matches,
 - Subscription Identifier 出现在下发 PUBLISH 中；CONNACK Wildcard/Subscription Identifier Available=1。
 - v3：无新属性，重叠订阅合并后只收一条。
 - 离线重连：合并后每会话一条；离线队列在内存中保留 Subscription Identifier，网络测试断言重连回放消息携带 `{1,2}`。
+- 非法 Subscription Identifier（0）触发 DISCONNECT `0x82`。
+- 重订阅同一 filter 不带标识符时清除旧标识符，后续 PUBLISH 不再携带。
+- 单个 SUBSCRIBE 报文内重复 filter 按最后一条选项生效，只下发一条。
 
 ### 10.3 回归与验收
 
@@ -244,15 +251,25 @@ static List<Delivery> plan(Set<SubscribeTopic> matches,
 
 ### 10.4 回归执行记录（2026-12-05）
 
+加固后复跑（含 4 个新增单元用例与 3 个新增网络用例）：
+
 | 命令 | Tests run | Failures | Errors | Skipped | 结果 |
 | --- | --- | --- | --- | --- | --- |
-| `mvn -pl jmqx-broker test` | 295 | 0 | 0 | 56 | SUCCESS |
-| `mvn -pl jmqx-broker -Djmqx.network.tests=true test` | 295 | 0 | 0 | 7 | SUCCESS（复跑） |
+| `mvn -pl jmqx-broker test` | 302 | 0 | 0 | 59 | SUCCESS |
+| `mvn -pl jmqx-broker -Dtest=Mqtt5SubscriptionOptionsTest -Djmqx.network.tests=true test` | 12 | 0 | 0 | 0 | SUCCESS |
+| `mvn -pl jmqx-broker -Djmqx.network.tests=true test` | 302 | 0 | 0 | 7 | SUCCESS（复跑） |
+
+`Mqtt5SubscriptionOptionsTest` 共 12 个用例，加固后 12/12 通过。
+
+加固前的集成与 client 记录（本次未复跑，保留供追溯）：
+
+| 命令 | Tests run | Failures | Errors | Skipped | 结果 |
+| --- | --- | --- | --- | --- | --- |
 | `mvn -pl jmqx-broker -Djmqx.integration.tests=true test` | 295 | 0 | 0 | 50 | SUCCESS；BootstrapTest 4、MassiveConnectionTest 1、BrokerStressTest 1 通过 |
 | `mvn -pl jmqx-client -am -Djmqx.integration.tests=true test` | broker 295（50 skipped）+ client 41（单元测试；client IT 单独见下） | 0 | 0 | 50 + 0 | SUCCESS |
 | `mvn -pl jmqx-client -Dtest='*IT' test` | 39 | 0 | 0 | 4 | SUCCESS；Mqtt3/5 ClientIT 与 TransportIT 共 35 个通过，Mqtt3/5 ThirdPartyIT 4 个跳过 |
 
-网络套件首跑 `Mqtt5SubscriptionOptionsTest.retainHandlingControlsRetainedDelivery` 出现 1 个 `ChannelBindException`（`randomPort()` 端口探测与绑定之间的 TOCTOU 竞争）；单独复跑该类 9/9、全量复跑全绿。属既有测试模式的环境性竞争，非本阶段产品缺陷，未改代码。
+网络套件首跑 `Mqtt5SubscriptionOptionsTest.retainHandlingControlsRetainedDelivery` 出现 1 个 `ChannelBindException`（`randomPort()` 端口探测与绑定之间的 TOCTOU 竞争）；单独复跑该类、全量复跑均全绿。属既有测试模式的环境性竞争，非本阶段产品缺陷，未改代码。
 
 ## 11. 文件影响（预估）
 
@@ -274,3 +291,4 @@ static List<Delivery> plan(Set<SubscribeTopic> matches,
 - 重叠订阅合并后，若标识符并集导致 PUBLISH 超过客户端 Maximum Packet Size，按 Phase B 出站规则丢弃并记 `outbound_packet_too_large`（不截断标识符）。
 - 同一客户端分多个 SUBSCRIBE 报文订阅重叠 filter 时，保留消息按每次订阅分别下发；只有同一报文内的保留消息去重。
 - Subscription Identifier Available / Wildcard Available 固定宣告为 1，不提供关闭配置。
+- 异步 ACL（`requiresOffload()==true`）下同一连接的 SUBSCRIBE/UNSUBSCRIBE apply 顺序不保证；默认内联 ACL 不受影响。实现依赖 generation 栅栏与回滚保证状态不被过期结果覆盖。

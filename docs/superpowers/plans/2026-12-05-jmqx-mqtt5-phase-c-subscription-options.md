@@ -2090,3 +2090,42 @@ git commit -m "docs(v5): Phase C 订阅选项验收完成"
 - **Spec coverage:** §3 状态模型 → Task 1/2/3；§4 RH → Task 5；§5 合并 → Task 6/7/8/9；§6 CONNACK → Task 4；§7 错误 → Task 3；§10 测试 → Task 10/11。
 - **Placeholder scan:** 无 `TBD`/`TODO`/占位测试；Task 7/8 的扇出接线明确由 Task 10 的具体网络用例覆盖，Task 10 提供 9 个完整测试方法。
 - **Type consistency:** `Subscription`、`SubscriptionDelivery.Delivery`、`GrantedSubscription`、`RetainedDelivery`、`MqttSession.putSubscription/removeSubscription/subscriptionFilters` 在任务间一致。
+
+---
+
+## 验收后加固（2026-12-05）
+
+最终审查发现 2 个生产正确性缺陷、若干测试缺口与设计文档漂移，按下列方式修复；历史任务片段保持不变。
+
+### 生产修复
+
+- **A. 重订阅不再制造 registry 可见空窗**（`SubscribeProcessor.applySubscribeResult`）：删除重订阅时先 `removeSubscribeTopic` 再重加的分支，改为直接 `putSubscription` + `registrySubscribeTopic`。会话索引与最终下发 QoS 仍取最后一条授予结果；registry 中旧 QoS 可能保留（`SubscribeTopic.equals` 仅含 filter+session），代码注释已注明 registry QoS 非权威，投递以会话索引为准。
+- **B. 补偿回滚不覆盖更新订阅**（`SubscribeProcessor.rollbackSubscribe`）：遍历 `granted` 时先比较 `session.getSubscription(filter)` 与本次 entry 的实例，不一致说明已被更新的 apply 或接管连接改写，直接跳过。同一报文重复 filter 时仅最后一条参与回滚。
+- **C. `RetainMessage.of` 空属性保护**：用 `Optional.ofNullable(header.properties())` 包装后再读取 USER_PROPERTY，避免集群/API/Jackson 路径的空属性头导致 NPE 与保留消息丢失。
+
+代码修复提交：`ed38e90`（`fix(v5): 消除重订阅注册表空窗并加固回滚`）。
+
+### 测试补齐
+
+- 单元测试（1 处更新 + 4 个新增）：
+  - `SubscribeProcessorTest.duplicateFilterLastWriteWinsInIndexAndRegistry` 改为真实覆盖语义：registry 仅 1 项，会话索引 QoS 为最后一条，registry QoS 非权威。
+  - 新增 `SubscribeProcessorTest.rollbackDoesNotOverwriteNewerSubscription`。
+  - 新增 `SubscriptionDeliveryTest.packetIdExhaustionSkipsDelivery`。
+  - 新增 `DefaultSessionManagerTest.publishWillMergesOverlappingSubscriptions`。
+  - 新增 `RetainMessageTest.ofHandlesNullProperties`。
+- 网络测试 3 个（追加到 `Mqtt5SubscriptionOptionsTest`，原 9 条不变）：
+  - `invalidSubscriptionIdentifierDisconnectsWithProtocolError`（DISCONNECT 0x82）。
+  - `resubscribeWithoutIdentifierClearsOldIdentifier`。
+  - `duplicateFilterInSingleSubscribePacketUsesLastOption`。
+
+网络用例提交：`f1a041b`（`test(v5): 补齐订阅选项边界网络用例`）。
+
+### 验证结果
+
+| 命令 | Tests run | Failures | Errors | Skipped | 结果 |
+| --- | --- | --- | --- | --- | --- |
+| `mvn -pl jmqx-broker test` | 302 | 0 | 0 | 59 | SUCCESS |
+| `mvn -pl jmqx-broker -Dtest=Mqtt5SubscriptionOptionsTest -Djmqx.network.tests=true test` | 12 | 0 | 0 | 0 | SUCCESS |
+| `mvn -pl jmqx-broker -Djmqx.network.tests=true test` | 302 | 0 | 0 | 7 | SUCCESS |
+
+设计文档已同步 §3.3、§5.1/§5.2、§8、§9、§10.1、§10.2、§10.4、§13；文档对齐随本次 `docs(v5)` 提交。
