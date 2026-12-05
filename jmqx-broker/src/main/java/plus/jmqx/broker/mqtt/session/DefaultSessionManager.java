@@ -23,10 +23,12 @@ import plus.jmqx.broker.mqtt.context.NamespaceContextHolder;
 import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
 import plus.jmqx.broker.mqtt.message.SessionMessage;
 import plus.jmqx.broker.mqtt.message.SubscribeTopicMessage;
+import plus.jmqx.broker.mqtt.message.SubscriptionDelivery;
 import plus.jmqx.broker.mqtt.registry.MessageRegistry;
 import plus.jmqx.broker.mqtt.registry.SessionRegistry;
 import plus.jmqx.broker.mqtt.registry.TopicRegistry;
 import plus.jmqx.broker.mqtt.topic.SubscribeTopic;
+import plus.jmqx.broker.mqtt.util.MessageUtils;
 
 import java.util.List;
 import java.util.Map;
@@ -448,21 +450,55 @@ public class DefaultSessionManager implements SessionManager {
             return;
         }
         byte[] payload = will.getWillMessage() == null ? new byte[0] : will.getWillMessage();
-        for (SubscribeTopic target : targets) {
-            MqttSession subscriber = target.getSession();
-            if (subscriber.getStatus() != SessionStatus.ONLINE) {
-                continue;
+        MqttProperties sourceProperties = new MqttProperties();
+        if (session.getProtocolVersion() == MqttVersion.MQTT_5.protocolLevel()) {
+            sourceProperties = willProperties(will);
+        }
+        MqttPublishMessage source = MqttMessageBuilder.publishMessage(false, willQoS, will.isRetain(),
+                0, will.getWillTopic(), Unpooled.wrappedBuffer(payload), sourceProperties);
+        try {
+            List<SubscriptionDelivery.Delivery> deliveries = SubscriptionDelivery.plan(
+                    targets, session.getClientId(), willQoS, will.isRetain());
+            for (SubscriptionDelivery.Delivery delivery : deliveries) {
+                MqttSession subscriber = delivery.session();
+                SessionStatus status = subscriber.getStatus();
+                if (status == SessionStatus.DESTROYED || status != SessionStatus.ONLINE) {
+                    continue;
+                }
+                // plan 时离线、随后恢复 ONLINE 的会话 packetId 为 0，需要补分配
+                int packetId = delivery.packetId();
+                if (delivery.qos().value() > 0 && packetId <= 0) {
+                    packetId = subscriber.generateMessageId();
+                    if (packetId < 0) {
+                        continue;
+                    }
+                }
+                MqttPublishMessage message = MessageUtils.wrapPublishMessage(source, delivery.qos(),
+                        packetId, subscriber.getProtocolVersion(), delivery.retain(),
+                        delivery.extraProperties());
+                subscriber.write(message, delivery.qos().value() > 0);
             }
-            int packetId = target.getQoS() == MqttQoS.AT_MOST_ONCE ? 0 : subscriber.generateMessageId();
-            if (packetId < 0) {
-                continue;
+            // 兼容仅有 registry 索引、缺少会话订阅元数据的条目：plan 会忽略这类条目，
+            // 而旧实现直接按索引投递，这里保持既有 Will 投递行为。
+            for (SubscribeTopic target : targets) {
+                MqttSession subscriber = target.getSession();
+                if (subscriber.getSubscription(target.getTopicFilter()) != null) {
+                    continue;
+                }
+                if (subscriber.getStatus() != SessionStatus.ONLINE) {
+                    continue;
+                }
+                int packetId = target.getQoS() == MqttQoS.AT_MOST_ONCE ? 0 : subscriber.generateMessageId();
+                if (packetId < 0) {
+                    continue;
+                }
+                MqttPublishMessage message = MessageUtils.wrapPublishMessage(source, target.getQoS(),
+                        packetId, subscriber.getProtocolVersion(), will.isRetain(),
+                        MqttProperties.NO_PROPERTIES);
+                subscriber.write(message, target.getQoS().value() > 0);
             }
-            MqttProperties properties = subscriber.getProtocolVersion() == MqttVersion.MQTT_5.protocolLevel()
-                    ? willProperties(will) : MqttProperties.NO_PROPERTIES;
-            MqttPublishMessage message = MqttMessageBuilder.publishMessage(false, target.getQoS(),
-                    will.isRetain(), packetId, will.getWillTopic(),
-                    Unpooled.wrappedBuffer(payload), properties);
-            subscriber.write(message, target.getQoS().value() > 0);
+        } finally {
+            MessageUtils.safeRelease(source);
         }
         MetricsManagerHolder.get().recordWillPublished();
     }
