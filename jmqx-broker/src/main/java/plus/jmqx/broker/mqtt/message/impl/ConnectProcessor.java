@@ -7,6 +7,7 @@ import io.netty.handler.codec.mqtt.MqttConnectReturnCode;
 import io.netty.handler.codec.mqtt.MqttConnectVariableHeader;
 import io.netty.handler.codec.mqtt.MqttMessageType;
 import io.netty.handler.codec.mqtt.MqttProperties;
+import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import io.netty.handler.codec.mqtt.MqttQoS;
 import io.netty.handler.codec.mqtt.MqttVersion;
 import lombok.extern.slf4j.Slf4j;
@@ -510,7 +511,11 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
                 break;
             }
             SessionMessage message = messages.get(index);
-            PublishResult result = session.sendPublish(message.toPublishMessage(session), connection);
+            MqttPublishMessage publish = message.toPublishMessage(session);
+            if (publish == null) {
+                continue;
+            }
+            PublishResult result = session.sendPublish(publish, connection);
             if (result == PublishResult.SUBMITTED || result == PublishResult.TOO_LARGE) {
                 continue;
             }

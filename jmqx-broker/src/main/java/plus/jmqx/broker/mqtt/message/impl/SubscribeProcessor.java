@@ -249,6 +249,9 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
                         session, delivery.identifiers());
                 MqttPublishMessage publish = delivery.message().toPublishMessage(
                         session, delivery.qos().value(), extras);
+                if (publish == null) {
+                    continue;
+                }
                 session.write(publish, delivery.qos().value() > 0);
             }
         }

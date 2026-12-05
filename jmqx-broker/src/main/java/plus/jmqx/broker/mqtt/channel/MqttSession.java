@@ -511,6 +511,11 @@ public class MqttSession {
                 return;
             }
             MqttPublishMessage message = next.toPublishMessage(this);
+            if (message == null) {
+                outboundPending.pollFirst();
+                MetricsManagerHolder.get().recordDroppedMessage("message_expired");
+                continue;
+            }
             int packetId = message.variableHeader().packetId();
             PublishResult result = current.sendPublish(message);
             if (result == PublishResult.SUBMITTED) {

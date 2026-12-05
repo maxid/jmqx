@@ -10,11 +10,9 @@ import lombok.Builder;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
-import plus.jmqx.broker.mqtt.util.JacksonUtil;
 import plus.jmqx.broker.mqtt.util.MessageUtils;
 
-import java.util.HashMap;
-import java.util.Optional;
+import java.util.List;
 
 /**
  * MQTT 保留消息
@@ -35,32 +33,59 @@ public class RetainMessage {
 
     private boolean retain;
 
+    /**
+     * 旧版用户属性 JSON
+     * <p>
+     * 有损（重复 key 会被覆盖），仅供旧构造路径/自定义持久化兼容；
+     * 新路径以 {@link #properties} 为属性事实源。
+     */
     private String userProperties;
 
     /**
-     * 根据 MQTT 发布消息构建保留消息
+     * 可持久化 PUBLISH 属性
+     */
+    private PublishProperties properties;
+
+    /**
+     * 根据 MQTT 发布消息构建保留消息（接收时刻取当前时间）
      *
      * @param message MQTT 发布消息
      * @return 保留消息
      */
     public static RetainMessage of(MqttPublishMessage message) {
+        return of(message, System.currentTimeMillis());
+    }
+
+    /**
+     * 根据 MQTT 发布消息与接收时刻构建保留消息
+     *
+     * @param message          MQTT 发布消息
+     * @param receivedAtMillis 接收时刻（用于计算过期时间）
+     * @return 保留消息
+     */
+    public static RetainMessage of(MqttPublishMessage message, long receivedAtMillis) {
+        return of(message, PublishProperties.fromPublish(message, receivedAtMillis));
+    }
+
+    /**
+     * 使用已解析属性构建保留消息
+     *
+     * @param message    MQTT 发布消息
+     * @param properties 属性（调用方负责过期时间语义）
+     * @return 保留消息
+     */
+    @SuppressWarnings("deprecation")
+    public static RetainMessage of(MqttPublishMessage message, PublishProperties properties) {
         MqttPublishVariableHeader header = message.variableHeader();
+        // 保留消息是主题级数据，不携带发布者侧的 Subscription Identifier
+        PublishProperties retained = properties.withSubscriptionIdentifiers(List.of());
         return RetainMessage.builder()
                 .topic(header.topicName())
                 .qos(message.fixedHeader().qosLevel().value())
                 .retain(message.fixedHeader().isRetain())
                 .body(MessageUtils.copyByteBuf(message.payload()))
-                .userProperties(JacksonUtil.map2Json(Optional.ofNullable(header.properties())
-                        .map(properties -> properties.getProperties(
-                                MqttProperties.MqttPropertyType.USER_PROPERTY.value()))
-                        .map(list -> {
-                            HashMap<String, String> propertiesMap = new HashMap<>(list.size());
-                            list.forEach(property -> {
-                                MqttProperties.StringPair pair = (MqttProperties.StringPair) property.value();
-                                propertiesMap.put(pair.key, pair.value);
-                            });
-                            return propertiesMap;
-                        }).orElseGet(HashMap::new)))
+                .properties(retained)
+                .userProperties(retained.userPropertiesAsJson())
                 .build();
     }
 
@@ -71,7 +96,7 @@ public class RetainMessage {
      *
      * @param session  会话
      * @param topicQos 订阅授予 QoS
-     * @return PUBLISH 消息；RETAIN 标志恒为 1
+     * @return PUBLISH 消息；RETAIN 标志恒为 1；已过期返回 {@code null}
      */
     public MqttPublishMessage toPublishMessage(MqttSession session, int topicQos) {
         return toPublishMessage(session, topicQos, null);
@@ -81,15 +106,24 @@ public class RetainMessage {
      * 根据保留消息构建 PUBLISH（支持附加属性）
      * <p>
      * 投递 QoS 取订阅授予 QoS 与保留消息 QoS 的较小值；报文 ID 耗尽时降级为 QoS0。
-     * RETAIN 标志恒为 1（保留消息下发语义），v5 在存储的用户属性之后合并附加属性。
+     * RETAIN 标志恒为 1（保留消息下发语义），v5 写出全部可持久化属性与剩余过期时间，
+     * 最后合并附加属性。消息已过期时返回 {@code null}，调用方必须跳过该消息。
      *
      * @param session         会话
      * @param topicQos        订阅授予 QoS
      * @param extraProperties 附加属性（如 Subscription Identifier）；v3 忽略，可空
-     * @return PUBLISH 消息；RETAIN 标志恒为 1
+     * @return PUBLISH 消息；RETAIN 标志恒为 1；已过期返回 {@code null}
      */
     public MqttPublishMessage toPublishMessage(MqttSession session, int topicQos,
                                                MqttProperties extraProperties) {
+        long now = System.currentTimeMillis();
+        PublishProperties effective = properties != null
+                ? properties
+                : PublishProperties.ofLegacy(userProperties, null);
+        if (effective.expired(now)) {
+            log.debug("retained message expired for [{}], topic={}", session.getClientId(), topic);
+            return null;
+        }
         MqttQoS deliveryQos = MqttQoS.valueOf(Math.min(topicQos, this.qos));
         int packetId = deliveryQos.value() > 0 ? session.generateMessageId() : 0;
         if (packetId < 0) {
@@ -98,14 +132,9 @@ public class RetainMessage {
             deliveryQos = MqttQoS.AT_MOST_ONCE;
         }
         if (session.getProtocolVersion() == MqttVersion.MQTT_5.protocolLevel()) {
-            MqttProperties properties = new MqttProperties();
-            JacksonUtil.json2Map(userProperties, String.class, String.class)
-                    .forEach((key, value) -> properties.add(new MqttProperties.UserProperty(key, value)));
-            if (extraProperties != null) {
-                extraProperties.listAll().forEach(properties::add);
-            }
             return MqttMessageBuilder.publishMessage(false, deliveryQos, true, packetId, topic,
-                    PooledByteBufAllocator.DEFAULT.directBuffer().writeBytes(body), properties);
+                    PooledByteBufAllocator.DEFAULT.directBuffer().writeBytes(body),
+                    effective.toDeliveryProperties(now, extraProperties));
         }
         return MqttMessageBuilder.publishMessage(false, deliveryQos, true, packetId, topic,
                 PooledByteBufAllocator.DEFAULT.directBuffer().writeBytes(body));

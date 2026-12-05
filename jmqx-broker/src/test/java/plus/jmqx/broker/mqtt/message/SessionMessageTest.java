@@ -12,8 +12,10 @@ import plus.jmqx.broker.mqtt.util.MessageUtils;
 
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -74,6 +76,75 @@ class SessionMessageTest {
             } finally {
                 MessageUtils.safeRelease(delivery);
             }
+        } finally {
+            MessageUtils.safeRelease(source);
+        }
+    }
+
+    @Test
+    void roundTripsAllPublishPropertiesAndExpiry() {
+        MqttProperties properties = new MqttProperties();
+        properties.add(new MqttProperties.IntegerProperty(
+                MqttProperties.MqttPropertyType.PAYLOAD_FORMAT_INDICATOR.value(), 1));
+        properties.add(new MqttProperties.StringProperty(
+                MqttProperties.MqttPropertyType.CONTENT_TYPE.value(), "application/json"));
+        properties.add(new MqttProperties.StringProperty(
+                MqttProperties.MqttPropertyType.RESPONSE_TOPIC.value(), "r/t"));
+        properties.add(new MqttProperties.BinaryProperty(
+                MqttProperties.MqttPropertyType.CORRELATION_DATA.value(), new byte[]{1, 2}));
+        properties.add(new MqttProperties.UserProperty("k", "v1"));
+        properties.add(new MqttProperties.UserProperty("k", "v2"));
+        properties.add(new MqttProperties.IntegerProperty(
+                MqttProperties.MqttPropertyType.PUBLICATION_EXPIRY_INTERVAL.value(), 30));
+        properties.add(new MqttProperties.IntegerProperty(
+                MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value(), 7));
+        MqttPublishMessage source = MqttMessageBuilder.publishMessage(false, MqttQoS.AT_LEAST_ONCE,
+                false, 1, "s/t", Unpooled.wrappedBuffer(new byte[]{9}), properties);
+
+        try {
+            SessionMessage stored = SessionMessage.of("c1", source, System.currentTimeMillis());
+            MqttSession session = MqttConnection.init(null, null).currentSession();
+            session.setClientId("c1");
+            session.setProtocolVersion(MqttVersion.MQTT_5.protocolLevel());
+            MqttPublishMessage delivery = stored.toPublishMessage(session);
+            try {
+                MqttProperties delivered = delivery.variableHeader().properties();
+                assertEquals(1, ((MqttProperties.IntegerProperty) delivered.getProperty(
+                        MqttProperties.MqttPropertyType.PAYLOAD_FORMAT_INDICATOR.value())).value().intValue());
+                assertEquals("application/json", ((MqttProperties.StringProperty) delivered.getProperty(
+                        MqttProperties.MqttPropertyType.CONTENT_TYPE.value())).value());
+                assertEquals("r/t", ((MqttProperties.StringProperty) delivered.getProperty(
+                        MqttProperties.MqttPropertyType.RESPONSE_TOPIC.value())).value());
+                assertArrayEquals(new byte[]{1, 2}, ((MqttProperties.BinaryProperty) delivered.getProperty(
+                        MqttProperties.MqttPropertyType.CORRELATION_DATA.value())).value());
+                assertEquals(2, delivered.getProperties(
+                        MqttProperties.MqttPropertyType.USER_PROPERTY.value()).size());
+                assertEquals(7, ((MqttProperties.IntegerProperty) delivered.getProperty(
+                        MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value())).value().intValue());
+                long remaining = ((MqttProperties.IntegerProperty) delivered.getProperty(
+                        MqttProperties.MqttPropertyType.PUBLICATION_EXPIRY_INTERVAL.value())).value().longValue();
+                assertTrue(remaining >= 29L && remaining <= 30L);
+            } finally {
+                MessageUtils.safeRelease(delivery);
+            }
+        } finally {
+            MessageUtils.safeRelease(source);
+        }
+    }
+
+    @Test
+    void expiredMessageReturnsNull() {
+        MqttProperties properties = new MqttProperties();
+        properties.add(new MqttProperties.IntegerProperty(
+                MqttProperties.MqttPropertyType.PUBLICATION_EXPIRY_INTERVAL.value(), 1));
+        MqttPublishMessage source = MqttMessageBuilder.publishMessage(false, MqttQoS.AT_LEAST_ONCE,
+                false, 1, "s/t", Unpooled.wrappedBuffer(new byte[]{1}), properties);
+        try {
+            SessionMessage stored = SessionMessage.of("c1", source, 1000L);
+            MqttSession session = MqttConnection.init(null, null).currentSession();
+            session.setClientId("c1");
+            session.setProtocolVersion(MqttVersion.MQTT_5.protocolLevel());
+            assertNull(stored.toPublishMessage(session));
         } finally {
             MessageUtils.safeRelease(source);
         }
