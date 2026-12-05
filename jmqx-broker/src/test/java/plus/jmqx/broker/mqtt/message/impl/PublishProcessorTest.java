@@ -17,22 +17,47 @@ import io.netty.handler.codec.mqtt.MqttReasonCodes;
 import io.netty.handler.codec.mqtt.MqttVersion;
 import org.junit.jupiter.api.Test;
 import org.reactivestreams.Publisher;
+import plus.jmqx.broker.acl.AclAction;
+import plus.jmqx.broker.acl.AclExecutor;
+import plus.jmqx.broker.acl.AclManager;
+import plus.jmqx.broker.cluster.ClusterMessage;
+import plus.jmqx.broker.cluster.ClusterNode;
+import plus.jmqx.broker.cluster.ClusterRegistry;
+import plus.jmqx.broker.cluster.ClusterStatus;
 import plus.jmqx.broker.mqtt.MqttConfiguration;
 import plus.jmqx.broker.mqtt.channel.MqttConnection;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
+import plus.jmqx.broker.mqtt.context.ContextHolder;
+import plus.jmqx.broker.mqtt.context.NamespaceContextHolder;
 import plus.jmqx.broker.mqtt.context.ReceiveContext;
+import plus.jmqx.broker.mqtt.message.HeapMqttMessage;
 import plus.jmqx.broker.mqtt.message.MessageWrapper;
 import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
+import plus.jmqx.broker.mqtt.message.dispatch.ConnectMessage;
+import plus.jmqx.broker.mqtt.message.dispatch.ConnectionLostMessage;
+import plus.jmqx.broker.mqtt.message.dispatch.DisconnectMessage;
+import plus.jmqx.broker.mqtt.message.dispatch.PlatformDispatcher;
+import plus.jmqx.broker.mqtt.message.dispatch.PublishMessage;
+import plus.jmqx.broker.mqtt.registry.MessageRegistry;
+import plus.jmqx.broker.mqtt.registry.SessionRegistry;
+import plus.jmqx.broker.mqtt.registry.TopicRegistry;
+import plus.jmqx.broker.mqtt.registry.impl.DefaultMessageRegistry;
+import plus.jmqx.broker.mqtt.registry.impl.DefaultTopicRegistry;
 import plus.jmqx.broker.mqtt.session.ServerCapabilities;
+import plus.jmqx.broker.mqtt.topic.SubscribeTopic;
 import plus.jmqx.broker.mqtt.util.MessageUtils;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 import reactor.netty.Connection;
 import reactor.netty.NettyOutbound;
 import reactor.util.context.Context;
 import reactor.util.context.ContextView;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
@@ -347,6 +372,186 @@ class PublishProcessorTest {
         }
     }
 
+    @Test
+    void invalidResponseTopicDoesNotSpreadToCluster() {
+        EmbeddedChannel channel = new EmbeddedChannel();
+        MqttConnection connection = v5Connection(channel);
+        TestContext context = new TestContext(true);
+        MqttPublishMessage message = responseTopicMessage(MqttQoS.AT_LEAST_ONCE, "bad/+");
+        MessageWrapper<MqttPublishMessage> wrapper = new MessageWrapper<>(
+                message, System.currentTimeMillis(), false);
+        wrapper.setConnection(connection);
+        try {
+            context.processor().process(wrapper, connection.currentSession(), view(context));
+            assertTrue(context.clusterRegistry().spread.isEmpty());
+            MqttPubReplyMessageVariableHeader header = pubReply(outbound(channel), MqttMessageType.PUBACK);
+            assertEquals(MqttReasonCodes.PubAck.TOPIC_NAME_INVALID.byteValue() & 0xFF,
+                    header.reasonCode() & 0xFF);
+        } finally {
+            MessageUtils.safeRelease(message);
+            channel.finishAndReleaseAll();
+            context.close();
+        }
+    }
+
+    @Test
+    void aclRejectionDoesNotSpreadToCluster() {
+        EmbeddedChannel channel = new EmbeddedChannel();
+        MqttConnection connection = v5Connection(channel);
+        TestContext context = new TestContext(false);
+        MqttPublishMessage message = publish(MqttQoS.AT_LEAST_ONCE, 7, "t/deny", false);
+        MessageWrapper<MqttPublishMessage> wrapper = new MessageWrapper<>(
+                message, System.currentTimeMillis(), false);
+        wrapper.setConnection(connection);
+        try {
+            context.processor().process(wrapper, connection.currentSession(), view(context));
+            assertTrue(context.clusterRegistry().spread.isEmpty());
+            MqttPubReplyMessageVariableHeader header = pubReply(outbound(channel), MqttMessageType.PUBACK);
+            assertEquals(MqttReasonCodes.PubAck.NOT_AUTHORIZED.byteValue() & 0xFF,
+                    header.reasonCode() & 0xFF);
+        } finally {
+            MessageUtils.safeRelease(message);
+            channel.finishAndReleaseAll();
+            context.close();
+        }
+    }
+
+    @Test
+    void validPublishSpreadsExactlyOnceWithOriginalProperties() {
+        EmbeddedChannel channel = new EmbeddedChannel();
+        MqttConnection connection = v5Connection(channel);
+        TestContext context = new TestContext(true);
+        MqttProperties properties = new MqttProperties();
+        properties.add(new MqttProperties.StringProperty(
+                MqttProperties.MqttPropertyType.CONTENT_TYPE.value(), "text/plain"));
+        properties.add(new MqttProperties.UserProperty("k", "v"));
+        MqttPublishMessage message = MqttMessageBuilder.publishMessage(false,
+                MqttQoS.AT_LEAST_ONCE, false, 7, "t/ok",
+                Unpooled.wrappedBuffer(new byte[]{1, 2}), properties);
+        MessageWrapper<MqttPublishMessage> wrapper = new MessageWrapper<>(
+                message, System.currentTimeMillis(), false);
+        wrapper.setConnection(connection);
+        try {
+            context.processor().process(wrapper, connection.currentSession(), view(context));
+            assertEquals(1, context.clusterRegistry().spread.size());
+            ClusterMessage clusterMessage = context.clusterRegistry().spread.get(0);
+            assertEquals(ClusterMessage.ClusterEvent.PUBLISH, clusterMessage.getClusterEvent());
+            HeapMqttMessage heap = (HeapMqttMessage) clusterMessage.getMessage();
+            assertEquals("t/ok", heap.getTopic());
+            assertEquals("text/plain", heap.getProperties().getContentType());
+            assertEquals(1, heap.getProperties().getUserProperties().size());
+            assertTrue(heap.getProperties().getSubscriptionIdentifiers().isEmpty());
+        } finally {
+            MessageUtils.safeRelease(message);
+            channel.finishAndReleaseAll();
+            context.close();
+        }
+    }
+
+    @Test
+    void directedPublishSpreadsAsTargetEvent() {
+        TestContext context = new TestContext(true);
+        MqttConnection connection = MqttConnection.init(null, null);
+        MqttPublishMessage message = publish(MqttQoS.AT_LEAST_ONCE, 7, "t/target", false);
+        MessageWrapper<MqttPublishMessage> wrapper = new MessageWrapper<>(
+                message, System.currentTimeMillis(), false);
+        wrapper.setClientId("target-device");
+        try {
+            context.processor().process(wrapper, connection.currentSession(), view(context));
+            assertEquals(1, context.clusterRegistry().spread.size());
+            ClusterMessage clusterMessage = context.clusterRegistry().spread.get(0);
+            assertEquals(ClusterMessage.ClusterEvent.PUBLISH_TARGET, clusterMessage.getClusterEvent());
+            HeapMqttMessage heap = (HeapMqttMessage) clusterMessage.getMessage();
+            assertEquals("target-device", heap.getClientId());
+        } finally {
+            MessageUtils.safeRelease(message);
+            context.close();
+        }
+    }
+
+    @Test
+    void qos2QuotaRejectionSkipsRetainPublishCallbackAndSpread() {
+        EmbeddedChannel channel = new EmbeddedChannel();
+        MqttConnection connection = v5Connection(channel);
+        TestContext context = new TestContext(true);
+        MqttSession session = connection.currentSession();
+        session.setMaxInflightQos2(1);
+        MqttPublishMessage cached = publish(MqttQoS.EXACTLY_ONCE, 9, "t/q2drop", false);
+        session.cacheQos2Msg(9, MessageUtils.wrapPublishMessage(cached, MqttQoS.EXACTLY_ONCE, 0));
+        MqttPublishMessage message = publish(MqttQoS.EXACTLY_ONCE, 7, "t/q2drop", true);
+        MessageWrapper<MqttPublishMessage> wrapper = new MessageWrapper<>(
+                message, System.currentTimeMillis(), false);
+        wrapper.setConnection(connection);
+        try {
+            context.processor().process(wrapper, connection.currentSession(), view(context));
+            assertTrue(context.clusterRegistry().spread.isEmpty());
+            assertTrue(context.messageRegistry().getRetainMessage("t/q2drop").isEmpty());
+            assertEquals(0, context.publishedCount());
+            MqttPubReplyMessageVariableHeader header = pubReply(outbound(channel), MqttMessageType.PUBREC);
+            assertEquals(MqttReasonCodes.PubRec.QUOTA_EXCEEDED.byteValue() & 0xFF,
+                    header.reasonCode() & 0xFF);
+            assertFalse(session.existQos2Msg(7));
+        } finally {
+            MessageUtils.safeRelease(message);
+            MessageUtils.safeRelease(cached);
+            MessageUtils.safeRelease(session.removeQos2Msg(9));
+            connection.releaseInbound(7);
+            channel.finishAndReleaseAll();
+            context.close();
+        }
+    }
+
+    @Test
+    void qos2SuccessRetainsPublishesAndSpreads() {
+        EmbeddedChannel channel = new EmbeddedChannel();
+        MqttConnection connection = v5Connection(channel);
+        TestContext context = new TestContext(true);
+        MqttSession session = connection.currentSession();
+        // 有匹配订阅时 PUBREC 成功原因码为 0x00（无订阅为 0x10）
+        context.topicRegistry().registrySubscribeTopic(
+                new SubscribeTopic("t/q2ok", MqttQoS.AT_LEAST_ONCE, session));
+        MqttPublishMessage message = publish(MqttQoS.EXACTLY_ONCE, 7, "t/q2ok", true);
+        MessageWrapper<MqttPublishMessage> wrapper = new MessageWrapper<>(
+                message, System.currentTimeMillis(), false);
+        wrapper.setConnection(connection);
+        try {
+            context.processor().process(wrapper, connection.currentSession(), view(context));
+            assertEquals(1, context.clusterRegistry().spread.size());
+            assertEquals(ClusterMessage.ClusterEvent.PUBLISH,
+                    context.clusterRegistry().spread.get(0).getClusterEvent());
+            assertEquals(1, context.messageRegistry().getRetainMessage("t/q2ok").size());
+            assertEquals(1, context.publishedCount());
+            MqttPubReplyMessageVariableHeader header = pubReply(outbound(channel), MqttMessageType.PUBREC);
+            assertEquals(MqttReasonCodes.PubRec.SUCCESS.byteValue() & 0xFF,
+                    header.reasonCode() & 0xFF);
+            assertTrue(session.existQos2Msg(7));
+        } finally {
+            MessageUtils.safeRelease(message);
+            MessageUtils.safeRelease(session.removeQos2Msg(7));
+            connection.releaseInbound(7);
+            channel.finishAndReleaseAll();
+            context.close();
+        }
+    }
+
+    private static MqttPublishMessage publish(MqttQoS qos, int packetId, String topic, boolean retain) {
+        return MqttMessageBuilder.publishMessage(false, qos, retain, packetId, topic,
+                Unpooled.wrappedBuffer(new byte[]{1, 2, 3}), new MqttProperties());
+    }
+
+    private static MqttPubReplyMessageVariableHeader pubReply(List<MqttMessage> outbound,
+                                                              MqttMessageType type) {
+        return outbound.stream()
+                .filter(message -> message.fixedHeader().messageType() == type)
+                .map(message -> (MqttPubReplyMessageVariableHeader) message.variableHeader())
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("missing " + type));
+    }
+
+    private static ContextView view(ReceiveContext<MqttConfiguration> context) {
+        return Context.of(ReceiveContext.class, context);
+    }
+
     private static MqttConnection v5Connection(EmbeddedChannel channel) {
         return connection(channel, MqttVersion.MQTT_5.protocolLevel());
     }
@@ -507,6 +712,235 @@ class PublishProcessorTest {
 
         @Override
         public void accept(MqttSession session, MessageWrapper<MqttMessage> wrapper) {
+        }
+    }
+
+    /**
+     * 可配置的接收上下文：真实注册中心 + 假集群注册中心 + 可切换 ACL 结果，
+     * 调度器使用 immediate 以便同步断言扩散与回调副作用。
+     */
+    private static final class TestContext implements ReceiveContext<MqttConfiguration> {
+
+        private final MqttConfiguration  config;
+        private final FakeClusterRegistry clusterRegistry = new FakeClusterRegistry();
+        private final TopicRegistry      topicRegistry   = new DefaultTopicRegistry();
+        private final MessageRegistry    messageRegistry = new DefaultMessageRegistry();
+        private final FakeSessionRegistry sessionRegistry = new FakeSessionRegistry();
+        private final AclExecutor        aclExecutor;
+        private final String             namespace;
+        private final String             node;
+        private       int                publishedCount;
+
+        private TestContext(boolean aclAllowed) {
+            this.namespace = "test-ns-" + UUID.randomUUID();
+            this.node = "test-node-" + UUID.randomUUID();
+            this.config = new MqttConfiguration();
+            config.getClusterConfig().setEnabled(true);
+            config.getClusterConfig().setNamespace(namespace);
+            config.getClusterConfig().setNode(node);
+            this.aclExecutor = new AclExecutor(new AclManager() {
+                @Override
+                public boolean check(MqttSession session, String topic, AclAction action) {
+                    return aclAllowed;
+                }
+
+                @Override
+                public boolean requiresOffload() {
+                    return false;
+                }
+            }, config);
+            ContextHolder holder = NamespaceContextHolder.get(namespace, node);
+            holder.setDispatchScheduler(Schedulers.immediate());
+            holder.setClusterScheduler(Schedulers.immediate());
+        }
+
+        private PublishProcessor processor() {
+            PublishProcessor processor = new PublishProcessor();
+            processor.setNamespace(namespace);
+            processor.setNode(node);
+            return processor;
+        }
+
+        private FakeClusterRegistry clusterRegistry() {
+            return clusterRegistry;
+        }
+
+        private TopicRegistry topicRegistry() {
+            return topicRegistry;
+        }
+
+        private MessageRegistry messageRegistry() {
+            return messageRegistry;
+        }
+
+        private int publishedCount() {
+            return publishedCount;
+        }
+
+        private void close() {
+            aclExecutor.shutdown();
+        }
+
+        @Override
+        public MqttConfiguration getConfiguration() {
+            return config;
+        }
+
+        @Override
+        public plus.jmqx.broker.mqtt.retry.TimeAckManager getTimeAckManager() {
+            return null;
+        }
+
+        @Override
+        public ClusterRegistry getClusterRegistry() {
+            return clusterRegistry;
+        }
+
+        @Override
+        public plus.jmqx.broker.mqtt.registry.EventRegistry getEventRegistry() {
+            return null;
+        }
+
+        @Override
+        public SessionRegistry getSessionRegistry() {
+            return sessionRegistry;
+        }
+
+        @Override
+        public TopicRegistry getTopicRegistry() {
+            return topicRegistry;
+        }
+
+        @Override
+        public MessageRegistry getMessageRegistry() {
+            return messageRegistry;
+        }
+
+        @Override
+        public plus.jmqx.broker.mqtt.message.MessageDispatcher getMessageDispatcher() {
+            return null;
+        }
+
+        @Override
+        public AclManager getAclManager() {
+            return null;
+        }
+
+        @Override
+        public AclExecutor getAclExecutor() {
+            return aclExecutor;
+        }
+
+        @Override
+        public plus.jmqx.broker.auth.AuthManager getAuthManager() {
+            return null;
+        }
+
+        @Override
+        public plus.jmqx.broker.auth.AuthExecutor getAuthExecutor() {
+            return null;
+        }
+
+        @Override
+        public void dispatch(Consumer<PlatformDispatcher> consumer) {
+            consumer.accept(new PlatformDispatcher() {
+                @Override
+                public Mono<Void> onConnect(ConnectMessage message) {
+                    return Mono.empty();
+                }
+
+                @Override
+                public Mono<Void> onDisconnect(DisconnectMessage message) {
+                    return Mono.empty();
+                }
+
+                @Override
+                public Mono<Void> onConnectionLost(ConnectionLostMessage message) {
+                    return Mono.empty();
+                }
+
+                @Override
+                public Mono<Void> onPublish(PublishMessage message) {
+                    publishedCount++;
+                    return Mono.empty();
+                }
+            });
+        }
+
+        @Override
+        public void accept(MqttSession session, MessageWrapper<MqttMessage> wrapper) {
+        }
+    }
+
+    /**
+     * 记录集群扩散消息的假注册中心。
+     */
+    private static final class FakeClusterRegistry implements ClusterRegistry {
+
+        private final List<ClusterMessage> spread = new ArrayList<>();
+
+        @Override
+        public void registry(MqttConfiguration.ClusterConfig config) {
+        }
+
+        @Override
+        public Flux<ClusterMessage> handlerClusterMessage() {
+            return Flux.empty();
+        }
+
+        @Override
+        public Flux<ClusterStatus> clusterEvent() {
+            return Flux.empty();
+        }
+
+        @Override
+        public List<ClusterNode> getClusterNode() {
+            return List.of();
+        }
+
+        @Override
+        public Mono<Void> spreadMessage(ClusterMessage clusterMessage) {
+            spread.add(clusterMessage);
+            return Mono.empty();
+        }
+
+        @Override
+        public Mono<Void> shutdown() {
+            return Mono.empty();
+        }
+    }
+
+    /**
+     * 最小会话注册中心替身：定向投递找不到目标会话。
+     */
+    private static final class FakeSessionRegistry implements SessionRegistry {
+
+        @Override
+        public void close(MqttSession session) {
+        }
+
+        @Override
+        public void registry(String clientId, MqttSession session) {
+        }
+
+        @Override
+        public boolean exists(String clientId) {
+            return false;
+        }
+
+        @Override
+        public MqttSession get(String clientId) {
+            return null;
+        }
+
+        @Override
+        public Integer counts() {
+            return 0;
+        }
+
+        @Override
+        public Collection<MqttSession> getChannels() {
+            return List.of();
         }
     }
 }

@@ -11,12 +11,16 @@ import io.netty.handler.codec.mqtt.MqttReasonCodes;
 import io.netty.handler.codec.mqtt.MqttVersion;
 import lombok.extern.slf4j.Slf4j;
 import plus.jmqx.broker.acl.AclAction;
+import plus.jmqx.broker.cluster.ClusterMessage;
+import plus.jmqx.broker.concurrent.SchedulerTasks;
 import plus.jmqx.broker.config.Configuration;
 import plus.jmqx.broker.metrics.MetricsManagerHolder;
 import plus.jmqx.broker.mqtt.channel.MqttConnection;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
 import plus.jmqx.broker.mqtt.channel.SessionStatus;
+import plus.jmqx.broker.mqtt.context.NamespaceContextHolder;
 import plus.jmqx.broker.mqtt.context.ReceiveContext;
+import plus.jmqx.broker.mqtt.message.HeapMqttMessage;
 import plus.jmqx.broker.mqtt.message.MessageWrapper;
 import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
 import plus.jmqx.broker.mqtt.message.NamespceMessageProcessor;
@@ -30,10 +34,12 @@ import plus.jmqx.broker.mqtt.registry.MessageRegistry;
 import plus.jmqx.broker.mqtt.registry.TopicRegistry;
 import plus.jmqx.broker.mqtt.registry.impl.Event;
 import plus.jmqx.broker.mqtt.topic.SubscribeTopic;
+import plus.jmqx.broker.mqtt.util.JacksonUtil;
 import plus.jmqx.broker.mqtt.util.MessageUtils;
 import plus.jmqx.broker.mqtt.util.MqttPropertiesUtils;
 import reactor.util.context.ContextView;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -372,6 +378,7 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
         // === 定向投递分支：平台向指定 clientId 设备下发消息 ===
         String clientId = wrapper.getClientId();
         if (clientId != null) {
+            spreadCluster(wrapper, message, session, context, publishProperties);
             send(clientId, Boolean.TRUE.equals(session.getIsCluster()) ? null : session.getClientId(),
                     message, context, publishProperties, expiryAtMillis);
             return;
@@ -380,35 +387,21 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
         TopicRegistry topicRegistry = context.getTopicRegistry();
         MessageRegistry messageRegistry = context.getMessageRegistry();
         Set<SubscribeTopic> topics = topicRegistry.getSubscribesByTopic(header.topicName(), message.fixedHeader().qosLevel());
-        // 分发设备上报消息
-        String topicName = header.topicName();
-        if (!wrapper.getClustered() && !Event.CONNECT.topicName().equals(topicName) && !Event.CLOSE.topicName().equals(topicName)) {
-            context.dispatch(d -> d.onPublish(PublishMessage.builder()
-                            .clientId(session.getClientId())
-                            .username(session.getUsername())
-                            .topic(header.topicName())
-                            .payload(MessageUtils.copyReleaseByteBuf(message.payload()))
-                            .build())
-                    .subscribeOn(contextHolder().getDispatchScheduler())
-                    .subscribe());
-        }
-        // 缓存 Retain 消息
-        if (message.fixedHeader().isRetain()) {
-            messageRegistry.saveRetainMessage(RetainMessage.of(message, publishProperties));
-        }
-        // 集群节点消息广播
-        if (session.getIsCluster()) {
-            send(topics, Boolean.TRUE.equals(session.getIsCluster()) ? null : session.getClientId(),
-                    message, messageRegistry, publishProperties, expiryAtMillis);
+        // 集群节点消息仅在本地投递，不再扩散
+        if (Boolean.TRUE.equals(session.getIsCluster())) {
+            acceptPublish(wrapper, message, session, context, publishProperties);
+            send(topics, null, message, messageRegistry, publishProperties, expiryAtMillis);
             return;
         }
         // MQTT QoS 处理
         MqttQoS qos = message.fixedHeader().qosLevel();
         switch (qos) {
             case AT_LEAST_ONCE:
+                acceptPublish(wrapper, message, session, context, publishProperties);
+                spreadCluster(wrapper, message, session, context, publishProperties);
                 // 恢复 3c3c2f2 之前的行为：先完成扇出，再回 PUBACK；
                 // 与 EMQX 等 Broker 的"路由后确认"语义一致，避免 ACK 先于消息路由。
-                send(topics, Boolean.TRUE.equals(session.getIsCluster()) ? null : session.getClientId(),
+                send(topics, session.getClientId(),
                         message, messageRegistry, publishProperties, expiryAtMillis);
                 session.write(publishReply(session, qos, header.packetId(),
                         publishSuccessReasonCode(topics.size()), MqttProperties.NO_PROPERTIES), false);
@@ -419,6 +412,8 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
                         message, qos, 0, session.getProtocolVersion(),
                         message.fixedHeader().isRetain(), null),
                         expiryAtMillis)) {
+                    // 配额拒绝：不得触发本地副作用或集群扩散
+                    MetricsManagerHolder.get().recordDroppedMessage("qos2_quota_exceeded");
                     if (source != null
                             && session.getProtocolVersion() == MqttVersion.MQTT_5.protocolLevel()) {
                         byte reasonCode = MqttReasonCodes.PubRec.QUOTA_EXCEEDED.byteValue();
@@ -427,20 +422,95 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
                                 context.getConfiguration());
                         session.write(publishReply(session, qos, header.packetId(),
                                 reasonCode, diagnostics), false);
-                    } else {
-                        MetricsManagerHolder.get().recordDroppedMessage("qos2_quota_exceeded");
                     }
                     releaseInbound(source, qos, header.packetId());
                     return;
                 }
+                acceptPublish(wrapper, message, session, context, publishProperties);
+                spreadCluster(wrapper, message, session, context, publishProperties);
                 // QoS2 配额在 PUBREL/PUBCOMP 路径释放
                 session.write(publishReply(session, qos, header.packetId(),
                         publishSuccessReasonCode(topics.size()), MqttProperties.NO_PROPERTIES), false);
                 return;
             default:
-                send(topics, Boolean.TRUE.equals(session.getIsCluster()) ? null : session.getClientId(),
+                acceptPublish(wrapper, message, session, context, publishProperties);
+                spreadCluster(wrapper, message, session, context, publishProperties);
+                send(topics, session.getClientId(),
                         message, messageRegistry, publishProperties, expiryAtMillis);
                 return;
+        }
+    }
+
+    /**
+     * 集群扩散：仅在协议校验、ACL 与 QoS2 配额校验通过后调用
+     *
+     * @param wrapper           消息包装
+     * @param message           发布消息
+     * @param session           会话
+     * @param context           接收上下文
+     * @param publishProperties 可持久化发布属性
+     */
+    private void spreadCluster(MessageWrapper<MqttPublishMessage> wrapper, MqttPublishMessage message,
+                               MqttSession session, ReceiveContext<?> context,
+                               PublishProperties publishProperties) {
+        if (Boolean.TRUE.equals(wrapper.getClustered()) || Boolean.TRUE.equals(session.getIsCluster())) {
+            return;
+        }
+        if (!context.getConfiguration().getClusterConfig().isEnabled()) {
+            return;
+        }
+        long timestamp = wrapper.getTimestamp() > 0 ? wrapper.getTimestamp() : System.currentTimeMillis();
+        MqttPublishVariableHeader header = message.variableHeader();
+        HeapMqttMessage heap = HeapMqttMessage.builder()
+                .timestamp(timestamp)
+                .clientId(session.getClientId())
+                .message(JacksonUtil.dynamic(new String(
+                        MessageUtils.copyReleaseByteBuf(message.payload()), StandardCharsets.UTF_8)))
+                .topic(header.topicName())
+                .retain(message.fixedHeader().isRetain())
+                .qos(message.fixedHeader().qosLevel().value())
+                .properties(publishProperties.withSubscriptionIdentifiers(List.of()))
+                .build();
+        ClusterMessage.ClusterEvent event = ClusterMessage.ClusterEvent.PUBLISH;
+        if (wrapper.getClientId() != null) {
+            event = ClusterMessage.ClusterEvent.PUBLISH_TARGET;
+            heap.setClientId(wrapper.getClientId());
+        }
+        SchedulerTasks.subscribeOnCluster(
+                        NamespaceContextHolder.get(
+                                context.getConfiguration().getClusterConfig().getNamespace(),
+                                context.getConfiguration().getClusterConfig().getNode()),
+                        context.getClusterRegistry().spreadPublishMessage(new ClusterMessage(heap, event)))
+                .subscribe();
+    }
+
+    /**
+     * 接受发布后的本地副作用：onPublish 回调与保留消息写入
+     *
+     * @param wrapper           消息包装
+     * @param message           发布消息
+     * @param session           会话
+     * @param context           接收上下文
+     * @param publishProperties 可持久化发布属性
+     */
+    private void acceptPublish(MessageWrapper<MqttPublishMessage> wrapper, MqttPublishMessage message,
+                               MqttSession session, ReceiveContext<?> context,
+                               PublishProperties publishProperties) {
+        String topicName = message.variableHeader().topicName();
+        if (!Boolean.TRUE.equals(wrapper.getClustered())
+                && !Event.CONNECT.topicName().equals(topicName)
+                && !Event.CLOSE.topicName().equals(topicName)) {
+            context.dispatch(d -> d.onPublish(PublishMessage.builder()
+                            .clientId(session.getClientId())
+                            .username(session.getUsername())
+                            .topic(topicName)
+                            .payload(MessageUtils.copyReleaseByteBuf(message.payload()))
+                            .build())
+                    .subscribeOn(contextHolder().getDispatchScheduler())
+                    .subscribe());
+        }
+        if (message.fixedHeader().isRetain()) {
+            context.getMessageRegistry().saveRetainMessage(RetainMessage.of(message, publishProperties));
         }
     }
 
