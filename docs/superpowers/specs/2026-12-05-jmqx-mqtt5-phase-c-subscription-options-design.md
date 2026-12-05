@@ -216,7 +216,7 @@ static List<Delivery> plan(Set<SubscribeTopic> matches,
 - `RetainMessageTest`：属性头为 null 时保留消息构建不抛异常。
 - `DefaultSessionManagerTest`：Will 路径复用重叠订阅合并（单条 PUBLISH、QoS、RETAIN 与标识集合）。
 - `MqttSession` 索引单测：put/remove/count/filters。
-- 既有 `ServerCapabilitiesTest` / `MqttMessageBuilderTest` 更新新属性断言。
+- 既有 `ServerCapabilitiesTest` 覆盖 CONNACK 新属性；其余由上述网络用例覆盖。
 
 ### 10.2 网络测试（`jmqx.network.tests`）
 
@@ -291,4 +291,7 @@ static List<Delivery> plan(Set<SubscribeTopic> matches,
 - 重叠订阅合并后，若标识符并集导致 PUBLISH 超过客户端 Maximum Packet Size，按 Phase B 出站规则丢弃并记 `outbound_packet_too_large`（不截断标识符）。
 - 同一客户端分多个 SUBSCRIBE 报文订阅重叠 filter 时，保留消息按每次订阅分别下发；只有同一报文内的保留消息去重。
 - Subscription Identifier Available / Wildcard Available 固定宣告为 1，不提供关闭配置。
-- 异步 ACL（`requiresOffload()==true`）下同一连接的 SUBSCRIBE/UNSUBSCRIBE apply 顺序不保证；默认内联 ACL 不受影响。实现依赖 generation 栅栏与回滚保证状态不被过期结果覆盖。
+- 异步 ACL（`requiresOffload()==true`）下同一连接的 SUBSCRIBE/UNSUBSCRIBE apply 顺序不保证；generation 栅栏只保证 takeover/destroy 后的过期结果不生效，不保证同连接 last-SUBSCRIBE-wins，客户端不应依赖该顺序。默认内联 ACL 不受影响。
+- 网络测试的“只下发一条”负向断言依赖 300ms 观察窗，属测试限制；正向 QoS/标识断言是主证据，且重传周期 5s 大于该窗口。
+- 空 SUBSCRIBE 载荷与空 topic filter 未显式拒绝（既有边界，Phase B/C 未引入）。
+- 窄竞态：destroy 与旧 apply 回滚在两次栅栏之间交错时，可能残留死会话的 registry/索引条目；`plan` 会跳过 DESTROYED 会话，不会产生错误投递，属缓慢资源泄漏，窗口极窄，记录为后续加固项。
