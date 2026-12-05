@@ -21,7 +21,16 @@ public record ServerCapabilities(
         int topicAliasMaximum,
         Long serverKeepAliveSeconds,
         boolean retainAvailable,
-        boolean sharedSubscriptionAvailable) {
+        boolean sharedSubscriptionAvailable,
+        boolean wildcardSubscriptionAvailable,
+        boolean subscriptionIdentifierAvailable) {
+
+    public ServerCapabilities(int maximumPacketSize, int receiveMaximum, int maximumQos,
+                              int topicAliasMaximum, Long serverKeepAliveSeconds,
+                              boolean retainAvailable, boolean sharedSubscriptionAvailable) {
+        this(maximumPacketSize, receiveMaximum, maximumQos, topicAliasMaximum,
+                serverKeepAliveSeconds, retainAvailable, sharedSubscriptionAvailable, true, true);
+    }
 
     private static final Logger log = LoggerFactory.getLogger(ServerCapabilities.class);
     private static final Set<String> WARNED = ConcurrentHashMap.newKeySet();
@@ -39,7 +48,9 @@ public record ServerCapabilities(
             DEFAULT_TOPIC_ALIAS_MAXIMUM,
             null,
             true,
-            false);
+            false,
+            true,
+            true);
 
     /**
      * 从配置派生并归一化能力值
@@ -58,7 +69,9 @@ public record ServerCapabilities(
                 normalizeTopicAliasMaximum(config.getTopicAliasMaximum()),
                 normalizeKeepAlive(config.getServerKeepAliveSeconds()),
                 true,
-                false);
+                false,
+                true,
+                true);
     }
 
     /**
@@ -89,6 +102,10 @@ public record ServerCapabilities(
         properties.add(integer(MqttProperties.MqttPropertyType.RETAIN_AVAILABLE, retainAvailable ? 1 : 0));
         properties.add(integer(MqttProperties.MqttPropertyType.SHARED_SUBSCRIPTION_AVAILABLE,
                 sharedSubscriptionAvailable ? 1 : 0));
+        properties.add(integer(MqttProperties.MqttPropertyType.WILDCARD_SUBSCRIPTION_AVAILABLE,
+                wildcardSubscriptionAvailable ? 1 : 0));
+        properties.add(integer(MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER_AVAILABLE,
+                subscriptionIdentifierAvailable ? 1 : 0));
         if (serverKeepAliveSeconds != null) {
             properties.add(integer(MqttProperties.MqttPropertyType.SERVER_KEEP_ALIVE,
                     serverKeepAliveSeconds.intValue()));

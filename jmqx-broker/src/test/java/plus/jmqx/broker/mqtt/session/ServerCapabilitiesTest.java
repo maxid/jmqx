@@ -137,4 +137,13 @@ class ServerCapabilitiesTest {
 
         assertEquals(ServerCapabilities.defaults(), ServerCapabilities.from(config));
     }
+
+    @Test
+    void connAckAdvertisesWildcardAndSubscriptionIdentifier() {
+        MqttProperties properties = ServerCapabilities.defaults().toConnackProperties();
+        assertEquals(1, ((MqttProperties.IntegerProperty) properties.getProperty(
+                MqttProperties.MqttPropertyType.WILDCARD_SUBSCRIPTION_AVAILABLE.value())).value());
+        assertEquals(1, ((MqttProperties.IntegerProperty) properties.getProperty(
+                MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER_AVAILABLE.value())).value());
+    }
 }
