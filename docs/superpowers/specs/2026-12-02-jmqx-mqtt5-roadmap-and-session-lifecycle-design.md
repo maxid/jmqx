@@ -80,7 +80,7 @@
 ### Phase C 订阅选项
 
 - 状态：已完成（2026-12-05）
-- 验收：broker 单元/网络/IT 与 client IT 全绿；MqttLoadBenchmarkTest HEAD 为 Phase C 前基线的 93.26%（要求 ≥90%）
+- 验收：broker 单元/网络/IT 与 client 单元/IT 全绿；MqttLoadBenchmarkTest HEAD 为 Phase C 前基线的 93.26%（要求 ≥90%）
 - 基准参数：`subs=10`、`pubs=1`、`messages=5000`、`payload=32B`、`port=18830`；基线 `f0364ef` 临时 worktree 跑 3 次、HEAD `322453b` 跑 3 次取中位数
 - 基准环境：`Darwin 27.2.0 arm64`、OpenJDK `17.0.17` LTS、Apple M1 Max
 - 基准原始值：基线 3130/4879/5081（中位数 4879 msg/s），HEAD 5282/4550/3648（中位数 4550 msg/s）；最好值 5282/5081 = 103.96%，均值比约 103.0%；单轮方差较大，按中位数口径判定不回退

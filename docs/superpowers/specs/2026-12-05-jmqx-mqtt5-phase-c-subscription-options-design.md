@@ -228,7 +228,7 @@ static List<Delivery> plan(Set<SubscribeTopic> matches,
 ### 10.3 回归与验收
 
 - `mvn -pl jmqx-broker test`、`-Djmqx.network.tests=true`、`-Djmqx.integration.tests=true` 全绿；
-- client IT 全绿；
+- client 单元/IT 全绿；
 - `MqttLoadBenchmarkTest` ≥ Phase C 前基线 90%（2026-12-05）：
   - 参数：`subs=10`、`pubs=1`、`messages=5000`、`payload=32B`、`port=18830`；
   - 方式：先在基线 `f0364ef` 临时 worktree 跑 3 次，再在 HEAD `322453b` 跑 3 次，取中位数；
@@ -249,7 +249,8 @@ static List<Delivery> plan(Set<SubscribeTopic> matches,
 | `mvn -pl jmqx-broker test` | 295 | 0 | 0 | 56 | SUCCESS |
 | `mvn -pl jmqx-broker -Djmqx.network.tests=true test` | 295 | 0 | 0 | 7 | SUCCESS（复跑） |
 | `mvn -pl jmqx-broker -Djmqx.integration.tests=true test` | 295 | 0 | 0 | 50 | SUCCESS；BootstrapTest 4、MassiveConnectionTest 1、BrokerStressTest 1 通过 |
-| `mvn -pl jmqx-client -am -Djmqx.integration.tests=true test` | broker 295（50 skipped）+ client 41 | 0 | 0 | 50 + 0 | SUCCESS |
+| `mvn -pl jmqx-client -am -Djmqx.integration.tests=true test` | broker 295（50 skipped）+ client 41（单元测试；client IT 单独见下） | 0 | 0 | 50 + 0 | SUCCESS |
+| `mvn -pl jmqx-client -Dtest='*IT' test` | 39 | 0 | 0 | 4 | SUCCESS；Mqtt3/5 ClientIT 与 TransportIT 共 35 个通过，Mqtt3/5 ThirdPartyIT 4 个跳过 |
 
 网络套件首跑 `Mqtt5SubscriptionOptionsTest.retainHandlingControlsRetainedDelivery` 出现 1 个 `ChannelBindException`（`randomPort()` 端口探测与绑定之间的 TOCTOU 竞争）；单独复跑该类 9/9、全量复跑全绿。属既有测试模式的环境性竞争，非本阶段产品缺陷，未改代码。
 
