@@ -646,7 +646,7 @@ git commit -m "feat(v5): 新增 PUBLISH 属性值对象与过期工具"
             try {
                 MqttProperties delivered = delivery.variableHeader().properties();
                 assertEquals(1, ((MqttProperties.IntegerProperty) delivered.getProperty(
-                        MqttProperties.MqttPropertyType.PAYLOAD_FORMAT_INDICATOR.value())).value());
+                        MqttProperties.MqttPropertyType.PAYLOAD_FORMAT_INDICATOR.value())).value().intValue());
                 assertEquals("application/json", ((MqttProperties.StringProperty) delivered.getProperty(
                         MqttProperties.MqttPropertyType.CONTENT_TYPE.value())).value());
                 assertEquals("r/t", ((MqttProperties.StringProperty) delivered.getProperty(
@@ -656,9 +656,9 @@ git commit -m "feat(v5): 新增 PUBLISH 属性值对象与过期工具"
                 assertEquals(2, delivered.getProperties(
                         MqttProperties.MqttPropertyType.USER_PROPERTY.value()).size());
                 assertEquals(7, ((MqttProperties.IntegerProperty) delivered.getProperty(
-                        MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value())).value());
+                        MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value())).value().intValue());
                 long remaining = ((MqttProperties.IntegerProperty) delivered.getProperty(
-                        MqttProperties.MqttPropertyType.PUBLICATION_EXPIRY_INTERVAL.value())).value();
+                        MqttProperties.MqttPropertyType.PUBLICATION_EXPIRY_INTERVAL.value())).value().longValue();
                 assertTrue(remaining >= 29L && remaining <= 30L);
             } finally {
                 MessageUtils.safeRelease(delivery);
