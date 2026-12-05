@@ -11,7 +11,6 @@ import io.netty.handler.codec.mqtt.MqttVersion;
 import lombok.extern.slf4j.Slf4j;
 import plus.jmqx.broker.acl.AclAction;
 import plus.jmqx.broker.metrics.MetricsManagerHolder;
-import plus.jmqx.broker.mqtt.MqttConfiguration;
 import plus.jmqx.broker.mqtt.channel.MqttConnection;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
 import plus.jmqx.broker.mqtt.channel.SessionStatus;
@@ -21,6 +20,7 @@ import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
 import plus.jmqx.broker.mqtt.message.NamespceMessageProcessor;
 import plus.jmqx.broker.mqtt.message.RetainMessage;
 import plus.jmqx.broker.mqtt.message.SessionMessage;
+import plus.jmqx.broker.mqtt.message.SubscriptionDelivery;
 import plus.jmqx.broker.mqtt.message.dispatch.PublishMessage;
 import plus.jmqx.broker.mqtt.registry.MessageRegistry;
 import plus.jmqx.broker.mqtt.registry.TopicRegistry;
@@ -32,6 +32,7 @@ import reactor.util.context.ContextView;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import static io.netty.handler.codec.mqtt.MqttConnectReturnCode.CONNECTION_REFUSED_NOT_AUTHORIZED_5;
 
@@ -284,7 +285,8 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
         // === 定向投递分支：平台向指定 clientId 设备下发消息 ===
         String clientId = wrapper.getClientId();
         if (clientId != null) {
-            send(clientId, message, context);
+            send(clientId, Boolean.TRUE.equals(session.getIsCluster()) ? null : session.getClientId(),
+                    message, context);
             return;
         }
 
@@ -309,7 +311,8 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
         }
         // 集群节点消息广播
         if (session.getIsCluster()) {
-            send(topics, message, messageRegistry);
+            send(topics, Boolean.TRUE.equals(session.getIsCluster()) ? null : session.getClientId(),
+                    message, messageRegistry);
             return;
         }
         // MQTT QoS 处理
@@ -318,12 +321,15 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
             case AT_LEAST_ONCE:
                 // 恢复 3c3c2f2 之前的行为：先完成扇出，再回 PUBACK；
                 // 与 EMQX 等 Broker 的"路由后确认"语义一致，避免 ACK 先于消息路由。
-                send(topics, message, messageRegistry);
+                send(topics, Boolean.TRUE.equals(session.getIsCluster()) ? null : session.getClientId(),
+                        message, messageRegistry);
                 session.write(MqttMessageBuilder.publishAckMessage(header.packetId()), false);
                 releaseInbound(source, qos, header.packetId());
                 return;
             case EXACTLY_ONCE:
-                if (!session.cacheQos2Msg(header.packetId(), MessageUtils.wrapPublishMessage(message, qos, 0))) {
+                if (!session.cacheQos2Msg(header.packetId(), MessageUtils.wrapPublishMessage(
+                        message, qos, 0, session.getProtocolVersion(),
+                        message.fixedHeader().isRetain(), null))) {
                     if (source != null && source.isV5()) {
                         session.write(MqttMessageBuilder.publishRecMessage(header.packetId(),
                                 MqttReasonCodes.PubRec.QUOTA_EXCEEDED.byteValue()), false);
@@ -337,7 +343,8 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
                 session.write(MqttMessageBuilder.publishRecMessage(header.packetId()), false);
                 return;
             default:
-                send(topics, message, messageRegistry);
+                send(topics, Boolean.TRUE.equals(session.getIsCluster()) ? null : session.getClientId(),
+                        message, messageRegistry);
                 return;
         }
     }
@@ -345,38 +352,24 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
     /**
      * 定向投递：目标设备须已订阅该主题，才写入 Session（符合 MQTT 订阅语义）
      *
-     * @param clientId 目标设备 clientId
-     * @param message  MQTT 发布消息
-     * @param context  接收上下文
+     * @param clientId          目标设备 clientId
+     * @param publisherClientId 发布者 clientId，可空
+     * @param message           MQTT 发布消息
+     * @param context           接收上下文
      */
-    private void send(String clientId, MqttPublishMessage message, ReceiveContext<?> context) {
+    private void send(String clientId, String publisherClientId, MqttPublishMessage message,
+                      ReceiveContext<?> context) {
         MqttSession session = context.getSessionRegistry().get(clientId);
         if (session == null || !session.active()) {
-            MqttConfiguration.ClusterConfig config = context.getConfiguration().getClusterConfig();
-            log.debug("[{}] publish: device [{}] not online, skip", config.getClusterId(), clientId);
             return;
         }
-        String topicName = message.variableHeader().topicName();
-        MqttQoS publishQos = message.fixedHeader().qosLevel();
-        // 按 MQTT 规范：未订阅目标主题则不下发（定向投递不能绕过订阅关系）
-        SubscribeTopic matched = context.getTopicRegistry()
-                .getSubscribesByTopic(topicName, publishQos)
+        Set<SubscribeTopic> matches = context.getTopicRegistry()
+                .getSubscribesByTopic(message.variableHeader().topicName(),
+                        message.fixedHeader().qosLevel())
                 .stream()
                 .filter(t -> clientId.equals(t.getSession().getClientId()))
-                .findFirst()
-                .orElse(null);
-        if (matched == null) {
-            log.debug("skip publish to [{}]: not subscribed to [{}]", clientId, topicName);
-            return;
-        }
-        int packetId = session.generateMessageId();
-        if (packetId < 0) {
-            log.warn("skip publish to [{}]: no available packet ID", clientId);
-            return;
-        }
-        MqttPublishMessage pmsg = MessageUtils.wrapPublishMessage(
-                message, matched.getQoS(), packetId, session.getProtocolVersion());
-        session.write(pmsg, matched.getQoS().value() > 0);
+                .collect(Collectors.toSet());
+        send(matches, publisherClientId, message, context.getMessageRegistry());
     }
 
     /**
@@ -406,48 +399,33 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
     /**
      * 将消息发送给匹配的订阅者
      *
-     * @param subscribeTopics 订阅集合
-     * @param message         发布消息
-     * @param messageRegistry 消息注册中心
+     * @param subscribeTopics   订阅集合
+     * @param publisherClientId 发布者 clientId，可空
+     * @param message           发布消息
+     * @param messageRegistry   消息注册中心
      */
-    private void send(Set<SubscribeTopic> subscribeTopics, MqttPublishMessage message, MessageRegistry messageRegistry) {
-        subscribeTopics.stream()
-                .filter(t1 -> filterOfflineSession(t1, messageRegistry, message))
-                .forEach(t2 -> {
-                    MqttQoS deliveryQos = MqttQoS.valueOf(Math.min(
-                            message.fixedHeader().qosLevel().value(), t2.getQoS().value()));
-                    int packetId = deliveryQos.value() > 0 ? t2.getSession().generateMessageId() : 0;
-                    if (packetId < 0) {
-                        log.warn("skip publish to [{}]: no available packet ID", t2.getSession().getClientId());
-                        return;
-                    }
-                    MqttPublishMessage pmsg = MessageUtils.wrapPublishMessage(
-                            message, deliveryQos, packetId, t2.getSession().getProtocolVersion());
-                    t2.getSession().write(pmsg, deliveryQos.value() > 0);
-                });
-    }
-
-    /**
-     * 离线会话按实际下发 QoS 缓存消息并跳过发送
-     *
-     * @param topic           订阅
-     * @param messageRegistry 消息注册中心
-     * @param message         发布消息
-     * @return 是否可发送
-     */
-    private boolean filterOfflineSession(SubscribeTopic topic, MessageRegistry messageRegistry,
-                                         MqttPublishMessage message) {
-        MqttSession session = topic.getSession();
-        if (session.getStatus() == SessionStatus.ONLINE) {
-            return true;
+    private void send(Set<SubscribeTopic> subscribeTopics, String publisherClientId,
+                      MqttPublishMessage message, MessageRegistry messageRegistry) {
+        if (subscribeTopics.isEmpty()) {
+            return;
         }
-        MqttQoS deliveryQos = MqttQoS.valueOf(Math.min(
-                message.fixedHeader().qosLevel().value(), topic.getQoS().value()));
-        MqttPublishMessage delivery = MessageUtils.wrapPublishMessage(
-                message, deliveryQos, 0, session.getProtocolVersion());
-        messageRegistry.saveSessionMessage(SessionMessage.of(session.getClientId(), delivery));
-        MessageUtils.safeRelease(delivery);
-        return false;
+        List<SubscriptionDelivery.Delivery> deliveries = SubscriptionDelivery.plan(
+                subscribeTopics, publisherClientId, message.fixedHeader().qosLevel(),
+                message.fixedHeader().isRetain());
+        for (SubscriptionDelivery.Delivery delivery : deliveries) {
+            MqttSession target = delivery.session();
+            if (target.getStatus() != SessionStatus.ONLINE) {
+                MqttPublishMessage offline = MessageUtils.wrapPublishMessage(message, delivery.qos(), 0,
+                        target.getProtocolVersion(), delivery.retain(), delivery.extraProperties());
+                messageRegistry.saveSessionMessage(SessionMessage.of(target.getClientId(), offline));
+                MessageUtils.safeRelease(offline);
+                continue;
+            }
+            MqttPublishMessage publish = MessageUtils.wrapPublishMessage(message, delivery.qos(),
+                    delivery.packetId(), target.getProtocolVersion(), delivery.retain(),
+                    delivery.extraProperties());
+            target.write(publish, delivery.qos().value() > 0);
+        }
     }
 
 }
