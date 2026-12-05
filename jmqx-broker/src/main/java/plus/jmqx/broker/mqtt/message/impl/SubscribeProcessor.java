@@ -26,6 +26,7 @@ import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
 import plus.jmqx.broker.mqtt.message.NamespceMessageProcessor;
 import plus.jmqx.broker.mqtt.message.RetainMessage;
 import plus.jmqx.broker.mqtt.message.SubscribeTopicMessage;
+import plus.jmqx.broker.mqtt.message.SubscriptionDelivery;
 import plus.jmqx.broker.mqtt.registry.MessageRegistry;
 import plus.jmqx.broker.mqtt.registry.TopicRegistry;
 import plus.jmqx.broker.mqtt.session.ServerCapabilities;
@@ -241,7 +242,8 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
             }
             List<RetainedDelivery> retained = planRetained(messageRegistry, granted, newFilters);
             for (RetainedDelivery delivery : retained) {
-                MqttProperties extras = subscriptionIdentifiers(session, delivery.identifiers());
+                MqttProperties extras = SubscriptionDelivery.subscriptionIdentifiers(
+                        session, delivery.identifiers());
                 MqttPublishMessage publish = delivery.message().toPublishMessage(
                         session, delivery.qos().value(), extras);
                 session.write(publish, delivery.qos().value() > 0);
@@ -391,25 +393,6 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
                     identifiers.getOrDefault(topic, Set.of()), message));
         }
         return deliveries;
-    }
-
-    /**
-     * 构造 Subscription Identifier 属性（仅 MQTT 5 且非空时写入）
-     *
-     * @param session     会话
-     * @param identifiers 订阅标识集合
-     * @return MQTT 属性；v3 或空集合时返回 {@link MqttProperties#NO_PROPERTIES}
-     */
-    private static MqttProperties subscriptionIdentifiers(MqttSession session, Set<Integer> identifiers) {
-        if (session.getProtocolVersion() != MqttVersion.MQTT_5.protocolLevel() || identifiers.isEmpty()) {
-            return MqttProperties.NO_PROPERTIES;
-        }
-        MqttProperties properties = new MqttProperties();
-        for (Integer identifier : identifiers) {
-            properties.add(new MqttProperties.IntegerProperty(
-                    MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value(), identifier));
-        }
-        return properties;
     }
 
     /**

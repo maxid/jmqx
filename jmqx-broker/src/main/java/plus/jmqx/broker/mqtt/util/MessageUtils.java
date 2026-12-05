@@ -82,10 +82,11 @@ public class MessageUtils {
     }
 
     /**
-     * 按目标协议版本包装发布消息；v3 目标剥离 MQTT 5 Properties
+     * 按目标协议版本包装发布消息，retain 固定为 false；v3 目标剥离 MQTT 5 Properties
      * <p>
-     * v5 目标复用源消息的 {@link MqttProperties} 实例（只读，调用方不得按目标修改；
-     * 需要按目标修改属性时请先复制）。v3 目标统一使用 {@link MqttProperties#NO_PROPERTIES}。
+     * v5 目标复制源消息的 {@link MqttProperties}；v3 目标统一使用
+     * {@link MqttProperties#NO_PROPERTIES}。返回消息持有源 payload 的副本，
+     * 调用方需自行释放。
      *
      * @param message         源发布消息
      * @param mqttQoS         下发 QoS
@@ -95,12 +96,41 @@ public class MessageUtils {
      */
     public static MqttPublishMessage wrapPublishMessage(MqttPublishMessage message, MqttQoS mqttQoS,
                                                         int messageId, byte protocolVersion) {
+        return wrapPublishMessage(message, mqttQoS, messageId, protocolVersion, false, null);
+    }
+
+    /**
+     * 按目标协议版本包装发布消息，并覆写 retain 标志与附加属性
+     * <p>
+     * v5 目标先复制源消息属性再追加 {@code extraProperties}；v3 目标统一使用
+     * {@link MqttProperties#NO_PROPERTIES}。返回消息持有源 payload 的副本，
+     * 调用方需自行释放。
+     *
+     * @param message         源发布消息
+     * @param mqttQoS         下发 QoS
+     * @param messageId       消息 ID
+     * @param protocolVersion 目标协议版本
+     * @param retain          下发 retain 标志
+     * @param extraProperties 附加属性（v5）；v3 或 null 时忽略
+     * @return 发布消息
+     */
+    public static MqttPublishMessage wrapPublishMessage(MqttPublishMessage message, MqttQoS mqttQoS,
+                                                        int messageId, byte protocolVersion,
+                                                        boolean retain, MqttProperties extraProperties) {
         MqttPublishVariableHeader srcVariableHeader = message.variableHeader();
         MqttFixedHeader srcFixedHeader = message.fixedHeader();
         MqttFixedHeader fixedHeader = new MqttFixedHeader(srcFixedHeader.messageType(), false,
-                mqttQoS, false, srcFixedHeader.remainingLength());
-        MqttProperties properties = MqttVersion.MQTT_5.protocolLevel() == protocolVersion
-                ? srcVariableHeader.properties() : MqttProperties.NO_PROPERTIES;
+                mqttQoS, retain, srcFixedHeader.remainingLength());
+        MqttProperties properties = MqttProperties.NO_PROPERTIES;
+        if (MqttVersion.MQTT_5.protocolLevel() == protocolVersion) {
+            properties = new MqttProperties();
+            if (srcVariableHeader.properties() != null) {
+                srcVariableHeader.properties().listAll().forEach(properties::add);
+            }
+            if (extraProperties != null) {
+                extraProperties.listAll().forEach(properties::add);
+            }
+        }
         MqttPublishVariableHeader variableHeader =
                 new MqttPublishVariableHeader(srcVariableHeader.topicName(), messageId, properties);
         return new MqttPublishMessage(fixedHeader, variableHeader, message.payload().copy());
