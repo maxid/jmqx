@@ -1768,7 +1768,7 @@ git commit -m "feat(v5): 过期清理、PUBREL 与 Will 接入属性模型"
 6. `DefaultMessageRegistryTest` 增加通配符读取清理用例。
 7. PUBREL 过期路径的端到端覆盖放到 Task 12 网络用例（本阶段无 CommonProcessor 测试基建）。
 
-提交：`fix(v5): 加固保留消息回收与过期 Will 语义`（Task 5 的 6 个文件）。
+提交：`fix(v5): 加固保留消息回收与过期 Will 语义`（Task 5 实际变更的 5 个文件，ClusterReceiver 未改动）。
 
 ---
 
