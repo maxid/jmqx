@@ -43,6 +43,7 @@ import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.RESPON
 import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.USER_PROPERTY;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -119,6 +120,14 @@ class Mqtt5PropertyPersistenceTest {
         MqttPublishMessage message = client.awaitPublishPayload(payload, TIMEOUT);
         assertNotNull(message, "missing publish: " + payload);
         return message;
+    }
+
+    private static void assertNoPublish(RawMqttClient client, String topic, Duration timeout) {
+        MqttPublishMessage message = client.awaitPublish(topic, timeout);
+        if (message != null) {
+            ReferenceCountUtil.release(message);
+        }
+        assertNull(message, "unexpected publish: " + topic);
     }
 
     private static int replyReason(MqttMessage message) {
@@ -269,8 +278,14 @@ class Mqtt5PropertyPersistenceTest {
             MqttPublishMessage message = receive(resumed, "offline");
             try {
                 MqttProperties properties = message.variableHeader().properties();
+                assertEquals(1, intProperty(properties, PAYLOAD_FORMAT_INDICATOR));
+                assertEquals("application/json", stringProperty(properties, CONTENT_TYPE));
                 assertEquals("r/topic", stringProperty(properties, RESPONSE_TOPIC));
-                assertEquals(2, userProperties(properties).size());
+                assertArrayEquals(new byte[]{1, 2}, binaryProperty(properties, CORRELATION_DATA));
+                List<MqttProperties.UserProperty> user = userProperties(properties);
+                assertEquals(2, user.size());
+                assertUserProperty(user.get(0), "trace", "a");
+                assertUserProperty(user.get(1), "trace", "b");
             } finally {
                 ReferenceCountUtil.release(message);
             }
@@ -293,11 +308,12 @@ class Mqtt5PropertyPersistenceTest {
              RawMqttClient resumed = new RawMqttClient(config.getPort())) {
             publisher.connect(MqttVersion.MQTT_5, "props-exp-pub", true, 0, null);
             publisher.publishAndAwaitAck("props/exp", "expired", MqttQoS.AT_LEAST_ONCE,
-                    withExpiry(new MqttProperties(), 1));
-            Thread.sleep(1500L);
+                    withExpiry(new MqttProperties(), 2));
+            Thread.sleep(3000L);
 
-            resumed.connect(MqttVersion.MQTT_5, clientId, false, 30, null);
-            assertNull(resumed.awaitPublish("props/exp", Duration.ofMillis(500)));
+            MqttConnAckMessage ack = resumed.connect(MqttVersion.MQTT_5, clientId, false, 30, null);
+            assertTrue(ack.variableHeader().isSessionPresent());
+            assertNoPublish(resumed, "props/exp", Duration.ofSeconds(1));
         } finally {
             broker.shutdown();
         }
@@ -312,13 +328,13 @@ class Mqtt5PropertyPersistenceTest {
             publisher.connect(MqttVersion.MQTT_5, "props-rexp-pub", true, 0, null);
             int messageId = publisher.publish("props/rexp",
                     "expired-retained".getBytes(StandardCharsets.UTF_8),
-                    MqttQoS.AT_LEAST_ONCE, withExpiry(new MqttProperties(), 1), true);
+                    MqttQoS.AT_LEAST_ONCE, withExpiry(new MqttProperties(), 2), true);
             publisher.awaitPubAck(messageId);
-            Thread.sleep(1500L);
+            Thread.sleep(3000L);
 
             subscriber.connect(MqttVersion.MQTT_5, "props-rexp-sub", true, 0, null);
             subscriber.subscribe("props/rexp", MqttQoS.AT_LEAST_ONCE);
-            assertNull(subscriber.awaitPublish("props/rexp", Duration.ofMillis(500)));
+            assertNoPublish(subscriber, "props/rexp", Duration.ofSeconds(1));
         } finally {
             broker.shutdown();
         }
@@ -401,10 +417,10 @@ class Mqtt5PropertyPersistenceTest {
 
             int messageId = publisher.publish("props/q2exp",
                     "q2expired".getBytes(StandardCharsets.UTF_8),
-                    MqttQoS.EXACTLY_ONCE, withExpiry(new MqttProperties(), 1));
+                    MqttQoS.EXACTLY_ONCE, withExpiry(new MqttProperties(), 2));
             MqttMessage pubRec = awaitPubReply(publisher, MqttMessageType.PUBREC, messageId);
             assertEquals(0x00, replyReason(pubRec));
-            Thread.sleep(1500L);
+            Thread.sleep(3000L);
 
             publisher.write(new MqttMessage(
                     new MqttFixedHeader(MqttMessageType.PUBREL, false,
@@ -413,7 +429,7 @@ class Mqtt5PropertyPersistenceTest {
             MqttMessage pubComp = awaitPubReply(publisher, MqttMessageType.PUBCOMP, messageId);
             assertEquals(0x00, replyReason(pubComp));
 
-            assertNull(subscriber.awaitPublish("props/q2exp", Duration.ofMillis(500)));
+            assertNoPublish(subscriber, "props/q2exp", Duration.ofSeconds(1));
         } finally {
             broker.shutdown();
         }
@@ -462,6 +478,39 @@ class Mqtt5PropertyPersistenceTest {
     }
 
     @Test
+    void problemInformationDefaultCarriesAckDiagnostics() throws Exception {
+        MqttConfiguration config = config(randomPort());
+        Bootstrap broker = start(config);
+        try (RawMqttClient client = new RawMqttClient(config.getPort())) {
+            // 未设置 REQUEST_PROBLEM_INFORMATION，MQTT 5 默认为 1
+            client.connect(MqttVersion.MQTT_5, "props-problem-default", true, 0, null);
+
+            MqttProperties publishProperties = new MqttProperties();
+            publishProperties.add(new MqttProperties.StringProperty(
+                    RESPONSE_TOPIC.value(), "bad/+"));
+            int messageId = client.publish("props/bad", "bad".getBytes(StandardCharsets.UTF_8),
+                    MqttQoS.AT_LEAST_ONCE, publishProperties);
+
+            MqttMessage ack = awaitPubReply(client, MqttMessageType.PUBACK, messageId);
+            assertEquals(0x90, replyReason(ack));
+            Object header = ack.variableHeader();
+            assertTrue(header instanceof MqttPubReplyMessageVariableHeader,
+                    "expected MQTT 5 PUBACK variable header");
+            MqttProperties properties =
+                    ((MqttPubReplyMessageVariableHeader) header).properties();
+            String reasonString = stringProperty(properties, REASON_STRING);
+            assertFalse(reasonString.isEmpty(), "REASON_STRING must not be empty");
+            List<MqttProperties.UserProperty> user = userProperties(properties);
+            assertTrue(user.stream().anyMatch(userProperty ->
+                            "server".equals(userProperty.value().key)
+                                    && "jmqx".equals(userProperty.value().value)),
+                    "missing server=jmqx user property: " + user);
+        } finally {
+            broker.shutdown();
+        }
+    }
+
+    @Test
     void invalidResponseTopicIsRejectedAndNotDelivered() throws Exception {
         MqttConfiguration config = config(randomPort());
         Bootstrap broker = start(config);
@@ -480,7 +529,7 @@ class Mqtt5PropertyPersistenceTest {
 
             MqttMessage ack = awaitPubReply(publisher, MqttMessageType.PUBACK, messageId);
             assertEquals(0x90, replyReason(ack));
-            assertNull(subscriber.awaitPublish("props/bad", Duration.ofMillis(500)));
+            assertNoPublish(subscriber, "props/bad", Duration.ofSeconds(1));
         } finally {
             broker.shutdown();
         }
