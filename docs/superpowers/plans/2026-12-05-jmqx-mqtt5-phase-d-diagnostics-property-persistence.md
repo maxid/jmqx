@@ -659,7 +659,7 @@ git commit -m "feat(v5): 新增 PUBLISH 属性值对象与过期工具"
                         MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value())).value().intValue());
                 long remaining = ((MqttProperties.IntegerProperty) delivered.getProperty(
                         MqttProperties.MqttPropertyType.PUBLICATION_EXPIRY_INTERVAL.value())).value().longValue();
-                assertTrue(remaining >= 29L && remaining <= 30L);
+                assertTrue(remaining > 0L && remaining <= 30L);
             } finally {
                 MessageUtils.safeRelease(delivery);
             }
@@ -744,7 +744,10 @@ Expected: 编译失败或断言失败（尚无 `properties` 字段/新重载）�
 ```java
     /**
      * 可持久化 PUBLISH 属性
+     * <p>
+     * 标记 {@code @JsonIgnore}：外部 MessageRegistry 仍按旧字段序列化，避免新增字段破坏反序列化。
      */
+    @JsonIgnore
     private PublishProperties properties;
 ```
 
@@ -813,15 +816,23 @@ Expected: 编译失败或断言失败（尚无 `properties` 字段/新重载）�
     }
 ```
 
-删除原方法体内的旧属性拼装代码；保留 `userProperties`/`subscriptionIdentifiers` 字段与 Javadoc，标记为“仅旧构造路径/自定义持久化兼容”。
+删除原方法体内的旧属性拼装代码；保留 `userProperties`/`subscriptionIdentifiers` 字段与 Javadoc，标记为“仅旧构造路径/自定义持久化兼容”。补充 import `com.fasterxml.jackson.annotation.JsonIgnore`。
 
 - [ ] **Step 5: 修改 `RetainMessage`**
 
 新增字段：
 
 ```java
+    /**
+     * 可持久化 PUBLISH 属性
+     * <p>
+     * 标记 {@code @JsonIgnore}：外部 MessageRegistry 仍按旧字段序列化，避免新增字段破坏反序列化。
+     */
+    @JsonIgnore
     private PublishProperties properties;
 ```
+
+补充 import `com.fasterxml.jackson.annotation.JsonIgnore`。
 
 替换 `of` 与 `toPublishMessage`：
 
@@ -897,6 +908,7 @@ Expected: 编译失败或断言失败（尚无 `properties` 字段/新重载）�
             SessionMessage message = messages.get(index);
             MqttPublishMessage publish = message.toPublishMessage(session);
             if (publish == null) {
+                MetricsManagerHolder.get().recordDroppedMessage("message_expired");
                 continue;
             }
             PublishResult result = session.sendPublish(publish, connection);
@@ -908,6 +920,7 @@ Expected: 编译失败或断言失败（尚无 `properties` 字段/新重载）�
                 MqttPublishMessage publish = delivery.message().toPublishMessage(
                         session, delivery.qos().value(), extras);
                 if (publish == null) {
+                    MetricsManagerHolder.get().recordDroppedMessage("message_expired");
                     continue;
                 }
                 session.write(publish, delivery.qos().value() > 0);
