@@ -175,9 +175,11 @@ public final class PublishProperties {
 
     /**
      * 构造下发属性
+     * <p>
+     * 输出全部可持久化属性、自身 {@code subscriptionIdentifiers}，最后追加 {@code extras}。
      *
      * @param nowMillis 当前时刻
-     * @param extras    追加属性（如 Subscription Identifier），可空
+     * @param extras    追加属性（如额外的 Subscription Identifier），可空
      * @return MQTT 属性
      */
     public MqttProperties toDeliveryProperties(long nowMillis, MqttProperties extras) {
@@ -196,16 +198,22 @@ public final class PublishProperties {
         }
         if (correlationData != null) {
             result.add(new MqttProperties.BinaryProperty(
-                    MqttProperties.MqttPropertyType.CORRELATION_DATA.value(), correlationData));
+                    MqttProperties.MqttPropertyType.CORRELATION_DATA.value(),
+                    Arrays.copyOf(correlationData, correlationData.length)));
         }
         for (UserPropertyPair pair : userProperties) {
             result.add(new MqttProperties.UserProperty(pair.key(), pair.value()));
         }
         Long remaining = MessageExpiry.remainingSeconds(expiryAtMillis, nowMillis);
         if (remaining != null) {
+            // 保留 4 字节无符号位模式：Netty 以 writeInt 编码，负数位模式是预期结果
             result.add(new MqttProperties.IntegerProperty(
                     MqttProperties.MqttPropertyType.PUBLICATION_EXPIRY_INTERVAL.value(),
                     remaining.intValue()));
+        }
+        for (Integer identifier : subscriptionIdentifiers) {
+            result.add(new MqttProperties.IntegerProperty(
+                    MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value(), identifier));
         }
         if (extras != null) {
             extras.listAll().forEach(result::add);
@@ -215,7 +223,12 @@ public final class PublishProperties {
 
     /**
      * 旧访问器适配：用户属性 Map（重复 key 后者覆盖）
+     *
+     * @return 用户属性 Map
+     * @deprecated 有损：Map 会丢失重复 key 与顺序，仅用于旧 {@code MessageRegistry} 兼容；
+     * 新路径应优先使用 {@link #getUserProperties()} 或 {@code PublishProperties} 本体。
      */
+    @Deprecated
     public Map<String, String> userPropertiesAsMap() {
         Map<String, String> result = new LinkedHashMap<>();
         userProperties.forEach(pair -> result.put(pair.key(), pair.value()));
@@ -224,7 +237,12 @@ public final class PublishProperties {
 
     /**
      * 旧访问器适配：用户属性 JSON
+     *
+     * @return 用户属性 JSON
+     * @deprecated 有损：JSON 会丢失重复 key 与顺序，仅用于旧 {@code MessageRegistry} 兼容；
+     * 新路径应优先使用 {@link #getUserProperties()} 或 {@code PublishProperties} 本体。
      */
+    @Deprecated
     public String userPropertiesAsJson() {
         return JacksonUtil.map2Json(userPropertiesAsMap());
     }
