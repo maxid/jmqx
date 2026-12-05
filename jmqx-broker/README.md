@@ -18,7 +18,7 @@ Jmqx 的核心模块，提供完整的 MQTT Broker 实现。作为一个可内�
 
 ## MQTT v5 特性支持
 
-线格式编解码基于 Netty `MqttDecoder` / `MqttEncoder`，可接受 `protocolLevel=5` 的连接；业务层对多数 MQTT 5 Properties **未消费语义**。图例：✅ 已支持 · ⚠️ 部分支持 · ❌ 未支持。
+线格式编解码基于 Netty `MqttDecoder` / `MqttEncoder`，可接受 `protocolLevel=5` 的连接；业务层已消费主要 MQTT 5 Properties 语义（PUBLISH 属性持久化、Message Expiry、Reason Code 与诊断属性），详见下表。图例：✅ 已支持 · ⚠️ 部分支持 · ❌ 未支持。
 
 | 特性                                                         | 状态 | 说明                                                                                                                                                                                 | 应用场景                                                |
 |--------------------------------------------------------------|------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------------------------------------------------------|
@@ -31,9 +31,9 @@ Jmqx 的核心模块，提供完整的 MQTT Broker 实现。作为一个可内�
 | ACL 拒绝 Reason Code                                         | ✅   | PUBACK/PUBREC、SUBACK 使用 `0x87` Not Authorized（仅 MQTT 5 会话）                                                                                                                   | 发布/订阅鉴权失败时客户端明确无权限                     |
 | Retain 消息                                                  | ✅   | 与 `Retain Available=1` 一致                                                                                                                                                         | 新订阅者立即拿到主题最新状态（如设备影子）              |
 | 通配符订阅 `+` / `#`                                         | ✅   | 主题树已实现；CONNACK 宣告 `Wildcard Subscription Available=1`                                                                                                                       | 按层级批量订阅（如 `device/+/status`）                  |
-| User Property（PUBLISH）                                     | ⚠️   | 在线 fan-out 透传完整 Properties；Retain / 离线队列目前主要持久化 User Property；Subscription Identifier 仅在内存中保留，跨进程重启不保留                                              | 业务自定义元数据随消息传递（如 traceId、租户）          |
+| User Property（PUBLISH）                                     | ✅   | 在线扇出、离线队列、保留消息、QoS2 缓存与 Will 全链路保真 Payload Format / Content Type / Response Topic / Correlation Data / User Property / Subscription Identifier；Topic Alias 为连接级属性，不持久化                      | 业务自定义元数据随消息传递（如 traceId、租户）          |
 | Clean Start / 会话持久化                                     | ✅   | 按 Clean Start 位丢弃/恢复会话；Session Expiry 默认 0（不设置时断线即清理）                                                                                                          | 断线后是否保留订阅/离线消息（粗粒度）                   |
-| CONNACK 其它 Properties                                      | ⚠️   | 下发 Receive Maximum、Maximum Packet Size、Topic Alias Maximum、Server Keep Alive；Maximum QoS 仅在 <2 时下发（=2 按规范省略）；`Wildcard Subscription Available` 与 `Subscription Identifier Available` 固定宣告为 `1`。Response Information 仍未支持 | 能力协商、限流、别名上限等高级会话参数                  |
+| CONNACK 其它 Properties                                      | ✅   | 下发 Receive Maximum、Maximum Packet Size、Topic Alias Maximum、Server Keep Alive；Maximum QoS 仅在 <2 时下发（=2 按规范省略）；`Wildcard Subscription Available` 与 `Subscription Identifier Available` 固定宣告为 `1`。按 CONNECT `Request Response Information` 下发 `Response Information`（配置非空时） | 能力协商、限流、别名上限等高级会话参数                  |
 | CONNACK `sessionPresent`                                     | ✅   | 按 Clean Start / cleanSession 与已有会话恢复状态设置；MQTT 3.1 的保留位不写                                                                                                           | 客户端判断是否复用了服务端持久会话                      |
 | Session Expiry Interval                                      | ✅   | CONNECT / DISCONNECT 均支持；maxSessionExpiryInterval 可截断；CONNECT 为 0 时忽略 DISCONNECT 的覆盖                                                                                  | 指定会话在断线后保留多久再清理                          |
 | Will Delay / Will Properties                                 | ✅   | 支持 Will Delay（受 Session Expiry 封顶）与 v5 Will Properties；0x00 正常断开不发布，0x04 按延迟发布                                                                                 | 短暂闪断不误发遗愿；遗愿带额外属性                      |
@@ -41,15 +41,16 @@ Jmqx 的核心模块，提供完整的 MQTT Broker 实现。作为一个可内�
 | Subscription Identifier                                      | ✅   | SUBSCRIBE 报文级标识符，取值 1..268435455，每个 SUBSCRIBE 报文最多一个；重叠订阅合并投递时携带全部匹配 ID（并集）。离线队列在内存中保留标识符，跨进程重启不持久化（残余）                     | 一条 PUBLISH 对应多个订阅时客户端按 ID 分发处理         |
 | Shared Subscription（`$share/...`）                          | ❌   | 与 CONNACK 宣告一致，无选路逻辑                                                                                                                                                      | 多消费者负载均衡消费同一主题                            |
 | 订阅选项（No Local / Retain As Published / Retain Handling） | ✅   | 支持 No Local / RAP / Retain Handling；重叠订阅合并为单条 PUBLISH，取匹配订阅的最大授予 QoS，再与发布 QoS 取小（受发布 QoS 封顶）、RAP 任一为 1 则保留 RETAIN、Subscription Identifier 取并集 | 不收自己发的消息、保留原 Retain 标志、控制是否收 Retain |
-| Request/Response（Response Topic / Correlation Data 等）     | ❌   | 未实现语义                                                                                                                                                                           | MQTT 上的 RPC/请求响应关联                              |
+| Request/Response（Response Topic / Correlation Data 等）     | ✅   | Response Topic / Correlation Data 随在线、离线、保留、QoS2 与 Will 透传；CONNACK 按 `Request Response Information` 下发 `Response Information`；Response Topic 校验非法通配符（v5 QoS1/2 回 `0x90`，QoS0 断开 `0x82`）；不含完整 RPC/超时/回复路由 | MQTT 上的 RPC/请求响应关联                              |
 | Receive Maximum / 协议流控                                   | ✅   | 双向：入站配额超限 DISCONNECT `0x93`；出站按客户端 Receive Maximum 排队并在 ACK 后排空，`maxPendingMessages` 限定队列；QoS1/2 在途消息跨重连不重放（既有残余）                              | 限制飞行中 QoS>0 报文数，防接收端过载                   |
 | Assigned Client Identifier                                   | ✅   | 空 clientId 按协议分配并通过 CONNACK 回传（v5）；v3.1.1 仅内部生成、不宣告                                                                                                           | 匿名/临时客户端由 Broker 分配 ID                        |
 | Enhanced Authentication（AUTH 包）                           | ❌   | 仅用户名/密码等 `AuthManager` SPI                                                                                                                                                    | SCRAM、挑战应答等多轮增强认证                           |
-| UNSUBACK / 成功路径 PUB* Reason Code                         | ❌   | 多为 MQTT 3.x 形态报文                                                                                                                                                               | 成功/失败路径统一用 Reason Code 诊断                    |
-| Reason String / 控制包 User Property                         | ❌   | CONNACK 等控制包未附带                                                                                                                                                               | 给人读的失败说明、控制面扩展元数据                      |
+| UNSUBACK / 成功路径 PUB* Reason Code                         | ✅   | PUBACK/PUBREC 区分 `0x00`/`0x10`/`0x87`/`0x90`/`0x97`；UNSUBACK 按 filter 回 `0x00`/`0x11`；PUBCOMP 未知 packetId 回 `0x92`                                                         | 成功/失败路径统一用 Reason Code 诊断                    |
+| Reason String / 控制包 User Property                         | ✅   | 默认仅在错误/非成功路径（reasonCode ≥ `0x80`）附带；受 CONNECT `Request Problem Information` 控制；Reason String 文案与附加 User Property 均可配置                                                                 | 给人读的失败说明、控制面扩展元数据                      |
+| Message Expiry                                               | ✅   | 接收时按 `Publication Expiry Interval` 计算绝对 deadline；投递时回填剩余秒数；过期消息不入离线队列、保留消息惰性清理；进程重启后不保留                                                                 | 控制消息有效期，避免陈旧数据下发                        |
 
 > 会话状态仅存内存；QoS1/QoS2 飞行态跨重连不恢复（断连即清理）；集群节点间不共享会话。
-> Will 按在线订阅者直接 fan-out，不写离线队列/Retain；会话过期或集群同 ID 接管会清空离线队列。
+> Will 按在线订阅者直接 fan-out，不写离线队列；retain=true 的遗愿（未过期时）写入保留消息表；会话过期或集群同 ID 接管会清空离线队列。
 > 自定义客户端若依赖上表 ❌ / ⚠️ 项，请先按实际行为验证，或停留在 MQTT 3.1.1。`jmqx-client` 的 v5 API 能力面更宽，**仍受本 Broker 实现范围约束**。
 
 ## 架构概览

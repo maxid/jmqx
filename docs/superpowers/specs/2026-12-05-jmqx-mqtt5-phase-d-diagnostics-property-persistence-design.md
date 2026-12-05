@@ -1,6 +1,6 @@
 # jmqx MQTT v5 Phase D：诊断与属性持久化设计
 
-- **状态**: 已定稿，待实现
+- **状态**: 已实现并通过验收（2026-12-06）
 - **日期**: 2026-12-05
 - **范围**: jmqx-broker
 - **依赖**: Phase A（会话生命周期）、Phase B（能力协商与流控）、Phase C（订阅选项与重叠订阅合并）
@@ -322,14 +322,28 @@ static MqttProperties build(MqttConnection connection, int reasonCode,
 - `mvn -pl jmqx-broker -Djmqx.network.tests=true test`
 - `mvn -pl jmqx-broker -Djmqx.integration.tests=true test`
 - `mvn -pl jmqx-client -am -Djmqx.integration.tests=true test`
+- `mvn -pl jmqx-client -Dtest='*IT' test`
 - `MqttLoadBenchmarkTest` ≥ Phase D 前基线 90%
+
+实际结果（2026-12-06，Darwin 27.2.1 arm64 / OpenJDK 17.0.17 LTS / Apple M1 Max）：
+
+| 命令 | Tests run | Failures | Errors | Skipped | 耗时 |
+| --- | --- | --- | --- | --- | --- |
+| `mvn -pl jmqx-broker test` | 373 | 0 | 0 | 71 | 27.15s |
+| `mvn -pl jmqx-broker -Djmqx.network.tests=true test` | 373 | 0 | 0 | 7 | 1:07 |
+| `mvn -pl jmqx-broker -Djmqx.integration.tests=true test` | 373 | 1 | 0 | 65 | 11:03 |
+| `mvn -pl jmqx-client -am -Djmqx.integration.tests=true test` | broker 373 + client 41 | 0 | 0 | broker 65 + client 0 | 11:54 |
+| `mvn -pl jmqx-client -Dtest='*IT' test` | 39 | 0 | 0 | 4 | 4.84s |
+
+- 集成组唯一失败为 `MassiveConnectionTest`：10000 连接尾部 4 个 `Connection reset by peer`（macOS `kern.ipc.somaxconn=128` 的 accept 队列压力）；单独复跑该用例 10000 连接 / 0 错误通过，且同一用例在 client `-am` 集成组再次通过，判定为环境抖动而非代码回归。client IT 的 4 个跳过为需要第三方 Broker 的 `*ThirdPartyIT`。
+- 基准（`MqttLoadBenchmarkTest`，`subs=10`、`pubs=1`、`messages=5000`、`payload=32B`、`port=18830`）：基线 `98731a2` 临时 worktree 3 次 7221/6962/7204（中位数 7204 msg/s），HEAD `bc51d53` 3 次 7453/6689/7164（中位数 7164 msg/s）；中位数比 **99.44%**，最好值比 103.21%，均值比 99.62%，满足 ≥90% 要求。
 - 验收清单：
-  - [ ] 保留消息/离线队列全属性保真；
-  - [ ] Message Expiry 剩余值正确、过期丢弃；
-  - [ ] PUBACK/PUBREC `0x10`、UNSUBACK `0x11`、PUBCOMP `0x92` 测试闭环；
-  - [ ] Reason String/User Property 默认仅错误路径且受 Problem Information 控制；
-  - [ ] CONNACK Response Information 与 Request/Response 属性透传；
-  - [ ] v3 报文形态无新增属性/原因码。
+  - [x] 保留消息/离线队列全属性保真；
+  - [x] Message Expiry 剩余值正确、过期丢弃；
+  - [x] PUBACK/PUBREC `0x10`、UNSUBACK `0x11`、PUBCOMP `0x92` 测试闭环；
+  - [x] Reason String/User Property 默认仅错误路径且受 Problem Information 控制；
+  - [x] CONNACK Response Information 与 Request/Response 属性透传；
+  - [x] v3 报文形态无新增属性/原因码。
 
 ## 11. 已知残余
 
@@ -337,6 +351,7 @@ static MqttProperties build(MqttConnection connection, int reasonCode,
 - Topic Alias 不持久化；离线/保留回放不保留入站别名。
 - Payload Format=1 不校验实际 UTF-8 内容。
 - 集群转发依赖 `HeapMqttMessage.timestamp`；若上游未设置 timestamp，按接收时间计算，可能与源节点剩余值有偏差。
+- 保留消息 / 离线队列的 Message Expiry 清理为惰性（读取或入队时判断），不额外启动全量扫描；过期项在被访问前可能暂占内存。
 - 既有残余不在本阶段扩大：集群 No Local 不抑制、订阅标识符跨重启不持久化、异步 ACL apply 顺序不保证、空 SUBSCRIBE/空 filter 未显式拒绝。
 
 ## 12. 实现拆分建议

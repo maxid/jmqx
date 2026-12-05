@@ -50,7 +50,7 @@ jmqx-broker/src/main/java/plus/jmqx/broker/
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/message/PublishPropertiesTest.java`
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/util/MessageExpiryTest.java`
 
-- [ ] **Step 1: 写失败测试 `MessageExpiryTest`**
+- [x] **Step 1: 写失败测试 `MessageExpiryTest`**
 
 ```java
 package plus.jmqx.broker.mqtt.util;
@@ -96,7 +96,7 @@ class MessageExpiryTest {
 }
 ```
 
-- [ ] **Step 2: 写失败测试 `PublishPropertiesTest`**
+- [x] **Step 2: 写失败测试 `PublishPropertiesTest`**
 
 ```java
 package plus.jmqx.broker.mqtt.message;
@@ -228,12 +228,12 @@ class PublishPropertiesTest {
 }
 ```
 
-- [ ] **Step 3: 运行测试确认失败**
+- [x] **Step 3: 运行测试确认失败**
 
 Run: `mvn -pl jmqx-broker -Dtest=MessageExpiryTest,PublishPropertiesTest test`
 Expected: 编译失败，`MessageExpiry`/`PublishProperties`/`UserPropertyPair` 不存在。
 
-- [ ] **Step 4: 新增 `UserPropertyPair`**
+- [x] **Step 4: 新增 `UserPropertyPair`**
 
 ```java
 package plus.jmqx.broker.mqtt.message;
@@ -260,7 +260,7 @@ public record UserPropertyPair(String key, String value) {
 }
 ```
 
-- [ ] **Step 5: 新增 `MessageExpiry`**
+- [x] **Step 5: 新增 `MessageExpiry`**
 
 ```java
 package plus.jmqx.broker.mqtt.util;
@@ -321,7 +321,7 @@ public final class MessageExpiry {
 }
 ```
 
-- [ ] **Step 6: 新增 `PublishProperties`**
+- [x] **Step 6: 新增 `PublishProperties`**
 
 ```java
 package plus.jmqx.broker.mqtt.message;
@@ -585,12 +585,12 @@ public final class PublishProperties {
 }
 ```
 
-- [ ] **Step 7: 运行测试**
+- [x] **Step 7: 运行测试**
 
 Run: `mvn -pl jmqx-broker -Dtest=MessageExpiryTest,PublishPropertiesTest test`
 Expected: 全部通过。
 
-- [ ] **Step 8: 提交**
+- [x] **Step 8: 提交**
 
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/UserPropertyPair.java \
@@ -614,7 +614,7 @@ git commit -m "feat(v5): 新增 PUBLISH 属性值对象与过期工具"
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/message/SessionMessageTest.java`
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/message/RetainMessageTest.java`
 
-- [ ] **Step 1: 在 `SessionMessageTest` 增加失败测试**
+- [x] **Step 1: 在 `SessionMessageTest` 增加失败测试**
 
 ```java
     @Test
@@ -689,7 +689,7 @@ git commit -m "feat(v5): 新增 PUBLISH 属性值对象与过期工具"
 
 （如果 `SessionMessageTest` 尚未导入 `assertNull`/`assertArrayEquals`/`assertTrue`/`MqttProperties`，一并补充。）
 
-- [ ] **Step 2: 在 `RetainMessageTest` 增加失败测试**
+- [x] **Step 2: 在 `RetainMessageTest` 增加失败测试**
 
 ```java
     @Test
@@ -732,12 +732,12 @@ git commit -m "feat(v5): 新增 PUBLISH 属性值对象与过期工具"
     }
 ```
 
-- [ ] **Step 3: 运行测试确认失败**
+- [x] **Step 3: 运行测试确认失败**
 
 Run: `mvn -pl jmqx-broker -Dtest=SessionMessageTest,RetainMessageTest test`
 Expected: 编译失败或断言失败（尚无 `properties` 字段/新重载）。
 
-- [ ] **Step 4: 修改 `SessionMessage`**
+- [x] **Step 4: 修改 `SessionMessage`**
 
 新增字段：
 
@@ -818,7 +818,7 @@ Expected: 编译失败或断言失败（尚无 `properties` 字段/新重载）�
 
 删除原方法体内的旧属性拼装代码；保留 `userProperties`/`subscriptionIdentifiers` 字段与 Javadoc，标记为“仅旧构造路径/自定义持久化兼容”。补充 import `com.fasterxml.jackson.annotation.JsonIgnore`。
 
-- [ ] **Step 5: 修改 `RetainMessage`**
+- [x] **Step 5: 修改 `RetainMessage`**
 
 新增字段：
 
@@ -887,7 +887,7 @@ Expected: 编译失败或断言失败（尚无 `properties` 字段/新重载）�
     }
 ```
 
-- [ ] **Step 5b: 处理 `toPublishMessage` 返回 null 的调用点**
+- [x] **Step 5b: 处理 `toPublishMessage` 返回 null 的调用点**
 
 `SessionMessage.toPublishMessage` 与 `RetainMessage.toPublishMessage` 现在可能返回 null，以下三个生产调用点必须判空：
 
@@ -926,12 +926,12 @@ Expected: 编译失败或断言失败（尚无 `properties` 字段/新重载）�
                 session.write(publish, delivery.qos().value() > 0);
 ```
 
-- [ ] **Step 6: 运行测试**
+- [x] **Step 6: 运行测试**
 
 Run: `mvn -pl jmqx-broker -Dtest=SessionMessageTest,RetainMessageTest test`
 Expected: 全部通过。
 
-- [ ] **Step 7: 提交**
+- [x] **Step 7: 提交**
 
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/SessionMessage.java \
@@ -957,7 +957,7 @@ git commit -m "feat(v5): 会话与保留消息承载完整 PUBLISH 属性"
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/message/impl/ConnectProcessorTest.java`（parseWill 缺省/0 解析）
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/message/PublishPropertiesTest.java`（Will 缺省/显式 0 区分）
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```java
 package plus.jmqx.broker.mqtt.channel;
@@ -1023,12 +1023,12 @@ class MqttSessionQos2CacheTest {
     }
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `mvn -pl jmqx-broker -Dtest=MqttSessionQos2CacheTest,PublishPropertiesTest test`
 Expected: 编译失败/断言失败，`cacheQos2Msg(int, MqttPublishMessage, Long)`/`Qos2CacheEntry` 不存在，且 Will 缺省过期被误判为 1000。
 
-- [ ] **Step 3: 修改 `MqttSession`**
+- [x] **Step 3: 修改 `MqttSession`**
 
 字段改为：
 
@@ -1085,7 +1085,7 @@ Expected: 编译失败/断言失败，`cacheQos2Msg(int, MqttPublishMessage, Lon
 
 `MqttSession.init` 中的 `session.setQos2MsgCache(new ConcurrentHashMap<>());` 保持不变（泛型推断）。
 
-- [ ] **Step 4: 修改 `MqttSession.Will`**
+- [x] **Step 4: 修改 `MqttSession.Will`**
 
 将 `private int messageExpiryInterval;` 改为 `private Integer messageExpiryInterval;`，并新增：
 
@@ -1114,7 +1114,7 @@ import plus.jmqx.broker.mqtt.message.PublishProperties;
                         MqttProperties.MqttPropertyType.PUBLICATION_EXPIRY_INTERVAL))
 ```
 
-- [ ] **Step 4b: `DefaultSessionManager.willProperties` 临时 null 安全**
+- [x] **Step 4b: `DefaultSessionManager.willProperties` 临时 null 安全**
 
 `Will.messageExpiryInterval` 由 `int` 改为 `Integer` 后，原 `!= 0` 会 NPE。将 `DefaultSessionManager.willProperties` 中的判断改为：
 
@@ -1128,12 +1128,12 @@ import plus.jmqx.broker.mqtt.message.PublishProperties;
 
 说明：显式 0 现在会写入属性（立即过期语义），缺省 null 不写。Task 5 会用 `PublishProperties.fromWill` 整体替换该方法。
 
-- [ ] **Step 5: 运行测试**
+- [x] **Step 5: 运行测试**
 
 Run: `mvn -pl jmqx-broker -Dtest=MqttSessionQos2CacheTest,PublishPropertiesTest test`
 Expected: 通过。
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/channel/MqttSession.java \
@@ -1144,7 +1144,7 @@ git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/channel/MqttSession.java
 git commit -m "feat(v5): QoS2 缓存记录过期时间与 Will 属性模型"
 ```
 
-- [ ] **Step 9: 质量审查修复**
+- [x] **Step 9: 质量审查修复**
 
 1. `MqttSessionFlowControlTest` 的反射注入 Map 改为 `Map<Integer, MqttSession.Qos2CacheEntry>` 的只读 `AbstractMap`（`containsKey` 恒 true、`entrySet` 为空、`size=65535`），不再向缓存放入 null 值。
 2. `MqttSessionQos2CacheTest` 增加 `closeReleasesCachedMessages`：带 expiry 与不带 expiry 各缓存一条，`session.close()` 后 `refCnt()==0` 且 `existQos2Msg` 为 false。
@@ -1164,7 +1164,7 @@ git commit -m "feat(v5): QoS2 缓存记录过期时间与 Will 属性模型"
 - Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/impl/PublishProcessor.java`
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/util/MessageUtilsTest.java`（新建）
 
-- [ ] **Step 1: 新建 `MessageUtilsTest` 并写失败测试**
+- [x] **Step 1: 新建 `MessageUtilsTest` 并写失败测试**
 
 ```java
 package plus.jmqx.broker.mqtt.util;
@@ -1219,12 +1219,12 @@ class MessageUtilsTest {
 }
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `mvn -pl jmqx-broker -Dtest=MessageUtilsTest test`
 Expected: 编译失败，8 参数重载不存在。
 
-- [ ] **Step 3: 修改 `MessageUtils`**
+- [x] **Step 3: 修改 `MessageUtils`**
 
 新增 8 参数重载，并将现有 6 参数重载改为委托：
 
@@ -1301,7 +1301,7 @@ Expected: 编译失败，8 参数重载不存在。
 
 补充 import `MessageExpiry`。
 
-- [ ] **Step 4: 修改 `PublishProcessor`**
+- [x] **Step 4: 修改 `PublishProcessor`**
 
 在 `processAuthorized` 开头解析属性：
 
@@ -1396,12 +1396,12 @@ QoS2 缓存路径：
 
 补充 import `PublishProperties`、`java.util.ArrayList`（已存在则跳过）。
 
-- [ ] **Step 5: 运行测试**
+- [x] **Step 5: 运行测试**
 
 Run: `mvn -pl jmqx-broker -Dtest=MessageUtilsTest,PublishProcessorTest test`
 Expected: 通过。
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/util/MessageUtils.java \
@@ -1422,7 +1422,7 @@ git commit -m "feat(v5): PUBLISH 在线与离线投递接入完整属性与过�
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/registry/DefaultMessageRegistryTest.java`
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/session/DefaultSessionManagerTest.java`
 
-- [ ] **Step 1: 写失败的注册中心测试**
+- [x] **Step 1: 写失败的注册中心测试**
 
 ```java
 package plus.jmqx.broker.mqtt.registry;
@@ -1483,12 +1483,12 @@ class DefaultMessageRegistryTest {
 }
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `mvn -pl jmqx-broker -Dtest=DefaultMessageRegistryTest test`
 Expected: 失败（过期项仍返回）。
 
-- [ ] **Step 3: 修改 `DefaultMessageRegistry`**
+- [x] **Step 3: 修改 `DefaultMessageRegistry`**
 
 `saveSessionMessage` 开头增加：
 
@@ -1579,7 +1579,7 @@ Expected: 失败（过期项仍返回）。
 
 补充 import `MetricsManagerHolder`。
 
-- [ ] **Step 4: 修改 `CommonProcessor` PUBREL**
+- [x] **Step 4: 修改 `CommonProcessor` PUBREL**
 
 将 `MqttPublishMessage pmsg = session.removeQos2Msg(header2.messageId());` 改为：
 
@@ -1630,7 +1630,7 @@ Expected: 失败（过期项仍返回）。
 
 补充 import `PublishProperties`、`java.util.ArrayList`、`MetricsManagerHolder`。
 
-- [ ] **Step 5: 修改 `DefaultSessionManager.publishWill`**
+- [x] **Step 5: 修改 `DefaultSessionManager.publishWill`**
 
 替换 `publishWill` 与 `willProperties`：
 
@@ -1686,7 +1686,7 @@ Expected: 失败（过期项仍返回）。
 
 删除 `willProperties(MqttSession.Will)` 私有方法及不再使用的 import（`MqttProperties` 仍被其他方法使用则保留）。
 
-- [ ] **Step 6: 修改 `ClusterReceiver.getMqttMessage` 时间戳**
+- [x] **Step 6: 修改 `ClusterReceiver.getMqttMessage` 时间戳**
 
 ```java
                 message.getTimestamp() > 0 ? message.getTimestamp() : System.currentTimeMillis(),
@@ -1694,7 +1694,7 @@ Expected: 失败（过期项仍返回）。
 
 替换原来的 `System.currentTimeMillis()`。
 
-- [ ] **Step 7: 增加 Will 测试**
+- [x] **Step 7: 增加 Will 测试**
 
 在 `DefaultSessionManagerTest` 新增：
 
@@ -1741,12 +1741,12 @@ Expected: 失败（过期项仍返回）。
 
 （如 `DefaultSessionManagerTest` 未导入 `Map`/`RetainMessage`/`DefaultMessageRegistry`，补充。）
 
-- [ ] **Step 8: 运行测试**
+- [x] **Step 8: 运行测试**
 
 Run: `mvn -pl jmqx-broker -Dtest=DefaultMessageRegistryTest,DefaultSessionManagerTest,CommonProcessorTest test`
 Expected: 通过；若 `CommonProcessorTest` 不存在则忽略该测试名。
 
-- [ ] **Step 9: 提交**
+- [x] **Step 9: 提交**
 
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/registry/impl/DefaultMessageRegistry.java \
@@ -1758,7 +1758,7 @@ git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/registry/impl/DefaultMes
 git commit -m "feat(v5): 过期清理、PUBREL 与 Will 接入属性模型"
 ```
 
-- [ ] **Step 10: 质量审查修复**
+- [x] **Step 10: 质量审查修复**
 
 1. `saveRetainMessage` 容量满时先 `sweepExpiredRetained(now)`，再复查容量；清理项记录 `message_expired`。
 2. `saveSessionMessage`/`saveRetainMessage` 入队/落库侧过期丢弃也记录 `message_expired`。
@@ -1780,7 +1780,7 @@ git commit -m "feat(v5): 过期清理、PUBREL 与 Will 接入属性模型"
 - Create: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/ReasonProperties.java`
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/message/ReasonPropertiesTest.java`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```java
 package plus.jmqx.broker.mqtt.message;
@@ -1840,12 +1840,12 @@ class ReasonPropertiesTest {
 }
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `mvn -pl jmqx-broker -Dtest=ReasonPropertiesTest test`
 Expected: 编译失败，`ReasonProperties`/配置/连接方法不存在。
 
-- [ ] **Step 3: 修改 `MqttConfiguration`**
+- [x] **Step 3: 修改 `MqttConfiguration`**
 
 在 `assignedClientIdPrefix` 后新增：
 
@@ -1871,7 +1871,7 @@ Expected: 编译失败，`ReasonProperties`/配置/连接方法不存在。
     private Map<String, String> serverUserProperties = new java.util.HashMap<>();
 ```
 
-- [ ] **Step 4: 修改 `MqttConnection`**
+- [x] **Step 4: 修改 `MqttConnection`**
 
 在 `maximumQos` 后新增字段：
 
@@ -1904,7 +1904,7 @@ Expected: 编译失败，`ReasonProperties`/配置/连接方法不存在。
     }
 ```
 
-- [ ] **Step 5: 新增 `ReasonProperties`**
+- [x] **Step 5: 新增 `ReasonProperties`**
 
 ```java
 package plus.jmqx.broker.mqtt.message;
@@ -1988,12 +1988,12 @@ public final class ReasonProperties {
 }
 ```
 
-- [ ] **Step 6: 运行测试**
+- [x] **Step 6: 运行测试**
 
 Run: `mvn -pl jmqx-broker -Dtest=ReasonPropertiesTest test`
 Expected: 通过。
 
-- [ ] **Step 7: 提交**
+- [x] **Step 7: 提交**
 
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/MqttConfiguration.java \
@@ -2003,7 +2003,7 @@ git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/MqttConfiguration.java \
 git commit -m "feat(v5): 新增诊断属性配置与连接级请求标志"
 ```
 
-- [ ] **Step 8: 质量审查修复**
+- [x] **Step 8: 质量审查修复**
 
 1. `ReasonProperties.build`/`buildAlways` 入口先做 `int code = reasonCode & 0xFF;`，避免 Netty `byte` 原因码符号扩展（0x87 → -121）被 `< 0x80` 吞掉；gate 与默认文案查找均使用 `code`。
 2. `buildAlways` 删除未使用的 `connection` 参数，签名为 `buildAlways(byte protocolVersion, int reasonCode, MqttConfiguration config)`。
@@ -2022,7 +2022,7 @@ git commit -m "feat(v5): 新增诊断属性配置与连接级请求标志"
 - Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/MqttMessageBuilder.java`
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/MqttMessageBuilderTest.java`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```java
     @Test
@@ -2048,12 +2048,12 @@ git commit -m "feat(v5): 新增诊断属性配置与连接级请求标志"
     }
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `mvn -pl jmqx-broker -Dtest=MqttMessageBuilderTest test`
 Expected: 编译失败，重载不存在。
 
-- [ ] **Step 3: 修改 `MqttMessageBuilder`**
+- [x] **Step 3: 修改 `MqttMessageBuilder`**
 
 新增重载：
 
@@ -2132,12 +2132,12 @@ DISCONNECT：
 
 补充 import `MqttUnsubAckPayload`、`MqttMessageIdAndPropertiesVariableHeader`（若未导入）。
 
-- [ ] **Step 4: 运行测试**
+- [x] **Step 4: 运行测试**
 
 Run: `mvn -pl jmqx-broker -Dtest=MqttMessageBuilderTest test`
 Expected: 通过。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/MqttMessageBuilder.java \
@@ -2145,7 +2145,7 @@ git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/MqttMessageBuild
 git commit -m "feat(v5): 控制包构造支持属性与 per-filter 原因码"
 ```
 
-- [ ] **Step 6: 质量审查修复**
+- [x] **Step 6: 质量审查修复**
 
 1. 测试补 PUBREL fixed header 为 QoS1、UNSUBACK `0x00/0x87`（覆盖 >0x7F）以及 PUBREC/PUBCOMP/SUBACK/DISCONNECT 最小属性断言。
 2. `publishRelMessage` 注释说明不能复用 `ackMessage`（PUBREL 需 QoS1/0x02）。
@@ -2165,7 +2165,7 @@ git commit -m "feat(v5): 控制包构造支持属性与 per-filter 原因码"
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/message/impl/PublishProcessorTest.java`
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/message/impl/CommonProcessorTest.java`
 
-- [ ] **Step 1: 在 `MqttConnection` 增加 DISCONNECT 属性重载**
+- [x] **Step 1: 在 `MqttConnection` 增加 DISCONNECT 属性重载**
 
 ```java
     public void closeWithDisconnect(byte reasonCode) {
@@ -2183,7 +2183,7 @@ git commit -m "feat(v5): 控制包构造支持属性与 per-filter 原因码"
 
 保留 `writeAndClose` 的先写后关语义（flush 完成后再关闭），不要改成 `write` + `close`。补充 `MqttProperties` import。
 
-- [ ] **Step 2: 写失败测试 `PublishProcessorTest`**
+- [x] **Step 2: 写失败测试 `PublishProcessorTest`**
 
 ```java
     @Test
@@ -2195,7 +2195,7 @@ git commit -m "feat(v5): 控制包构造支持属性与 per-filter 原因码"
 
 新增静态方法后即可通过。网络层会在 Task 12 验证实际报文。
 
-- [ ] **Step 3: 新建 `CommonProcessorTest`**
+- [x] **Step 3: 新建 `CommonProcessorTest`**
 
 ```java
 package plus.jmqx.broker.mqtt.message.impl;
@@ -2214,12 +2214,12 @@ class CommonProcessorTest {
 }
 ```
 
-- [ ] **Step 4: 运行测试确认失败**
+- [x] **Step 4: 运行测试确认失败**
 
 Run: `mvn -pl jmqx-broker -Dtest=PublishProcessorTest,CommonProcessorTest test`
 Expected: 编译失败，方法不存在。
 
-- [ ] **Step 5: 修改 `PublishProcessor`**
+- [x] **Step 5: 修改 `PublishProcessor`**
 
 新增静态方法：
 
@@ -2307,7 +2307,7 @@ Expected: 编译失败，方法不存在。
 
 补充 import `ReasonProperties`、`MqttConfiguration`。
 
-- [ ] **Step 6: 修改 `CommonProcessor`**
+- [x] **Step 6: 修改 `CommonProcessor`**
 
 新增静态方法：
 
@@ -2349,12 +2349,12 @@ v3 时 `publishCompMessage(int)` 旧形态；用条件：
 
 补充 import `MqttVersion`、`ReasonProperties`。
 
-- [ ] **Step 7: 运行测试**
+- [x] **Step 7: 运行测试**
 
 Run: `mvn -pl jmqx-broker -Dtest=PublishProcessorTest,CommonProcessorTest test`
 Expected: 通过。
 
-- [ ] **Step 8: 提交**
+- [x] **Step 8: 提交**
 
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/channel/MqttConnection.java \
@@ -2365,7 +2365,7 @@ git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/channel/MqttConnection.j
 git commit -m "feat(v5): PUBACK/PUBREC/PUBCOMP 原因码与诊断属性"
 ```
 
-- [ ] **Step 9: 质量审查修复**
+- [x] **Step 9: 质量审查修复**
 
 1. QoS2 配额分支门禁改 `source != null && session.getProtocolVersion() == MQTT_5`，与 `publishReply` 的报文形态判定一致。
 2. `ReasonProperties.build/buildAlways` 的 config 参数类型改为 `Configuration`，内部 `instanceof MqttConfiguration` 归一，消除调用方强转。
@@ -2381,7 +2381,7 @@ git commit -m "feat(v5): PUBACK/PUBREC/PUBCOMP 原因码与诊断属性"
 - Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/impl/UnsubscribeProcessor.java`
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/message/impl/UnsubscribeProcessorTest.java`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```java
 package plus.jmqx.broker.mqtt.message.impl;
@@ -2418,12 +2418,12 @@ class UnsubscribeProcessorTest {
 
 补充 `MqttQoS` import。`removeSubscriptions` 为新增静态方法，测试不依赖 context/registry 的复杂装配。
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `mvn -pl jmqx-broker -Dtest=UnsubscribeProcessorTest test`
 Expected: 编译失败，方法不存在。
 
-- [ ] **Step 3: 修改 `UnsubscribeProcessor`**
+- [x] **Step 3: 修改 `UnsubscribeProcessor`**
 
 新增静态方法：
 
@@ -2474,12 +2474,12 @@ Expected: 编译失败，方法不存在。
 
 补充 import `MqttProperties`、`MqttVersion`。
 
-- [ ] **Step 4: 运行测试**
+- [x] **Step 4: 运行测试**
 
 Run: `mvn -pl jmqx-broker -Dtest=UnsubscribeProcessorTest test`
 Expected: 通过。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/impl/UnsubscribeProcessor.java \
@@ -2495,7 +2495,7 @@ git commit -m "feat(v5): UNSUBACK 按 filter 返回原因码"
 - Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/impl/ConnectProcessor.java`
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/message/impl/ConnectProcessorTest.java`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```java
     @Test
@@ -2528,12 +2528,12 @@ git commit -m "feat(v5): UNSUBACK 按 filter 返回原因码"
     }
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `mvn -pl jmqx-broker -Dtest=ConnectProcessorTest test`
 Expected: 编译失败，record 无新组件。
 
-- [ ] **Step 3: 修改 `ClientProperties`**
+- [x] **Step 3: 修改 `ClientProperties`**
 
 ```java
     record ClientProperties(int maximumPacketSize, int receiveMaximum, int topicAliasMaximum,
@@ -2583,7 +2583,7 @@ Expected: 编译失败，record 无新组件。
     }
 ```
 
-- [ ] **Step 4: 在 `process` 中写入连接标志**
+- [x] **Step 4: 在 `process` 中写入连接标志**
 
 在 `ClientProperties.parse(header)` 非空校验通过后：
 
@@ -2611,7 +2611,7 @@ Expected: 编译失败，record 无新组件。
 
 注意：`sourceConnection(...)` 已在入口完成「wrapper 连接，否则会话当前绑定」的一次性快照，这里**只写 `source`**，不得再次读取 `session.getMqttConnection()`——并发 takeover 时二次读取会把本次 CONNECT 的标志写到未发送该报文的另一条连接上。`doAfterAuthenticated` 中再次解析用于流控；标志写入只做一次即可，保留早期写入。
 
-- [ ] **Step 5: CONNACK 增加 Response Information（受报文预算约束）**
+- [x] **Step 5: CONNACK 增加 Response Information（受报文预算约束）**
 
 Response Information 是服务端可选的响应属性，不得因为加入它而把成功 CONNACK 推过客户端声明的 Maximum Packet Size。把成功 CONNACK 的构造从 `ok(...)` 抽成 `successConnAck(...)`：先构造不含 Response Information 的基础包；仅当附加后的候选包不超限时才采用带该属性的版本；基础包本身超限时仍由 `ok` 关闭连接。
 
@@ -2676,7 +2676,7 @@ Response Information 是服务端可选的响应属性，不得因为加入它�
         }
 ```
 
-- [ ] **Step 6: 拒绝路径附带诊断属性（先映射后构诊断）**
+- [x] **Step 6: 拒绝路径附带诊断属性（先映射后构诊断）**
 
 `rejected` 收到的可能是 v3 语义拒绝码（0x01–0x05），而 `ReasonProperties.buildAlways` 对 `< 0x80` 返回空属性；`connectAckMessage` 的 v3→v5 映射发生在其后。因此必须在构造诊断**之前**完成映射。先在 `MqttMessageBuilder` 抽出映射并让 `connectAckMessage` 复用：
 
@@ -2715,12 +2715,12 @@ Response Information 是服务端可选的响应属性，不得因为加入它�
 
 `rejected` 中改为 `MqttConnAckMessage ack = rejectedConnAck(mqttVersion, code, config);`，投递逻辑不变。更新全部调用点为 `rejected(source, session, mqttVersion, code, context.getConfiguration())`；`context` 在 `process`/`doAfterAuthenticated` 均可用。
 
-- [ ] **Step 7: 运行测试**
+- [x] **Step 7: 运行测试**
 
 Run: `mvn -pl jmqx-broker -Dtest=ConnectProcessorTest test`
 Expected: 通过。
 
-- [ ] **Step 8: 提交**
+- [x] **Step 8: 提交**
 
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/impl/ConnectProcessor.java \
@@ -2740,7 +2740,7 @@ git commit -m "feat(v5): CONNACK Response Information 与拒绝诊断"
 - Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/impl/PublishProcessor.java`
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/message/impl/PublishProcessorTest.java`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```java
     @Test
@@ -2767,12 +2767,12 @@ git commit -m "feat(v5): CONNACK Response Information 与拒绝诊断"
     }
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `mvn -pl jmqx-broker -Dtest=PublishProcessorTest test`
 Expected: 编译失败，方法不存在。
 
-- [ ] **Step 3: 修改 `PublishProcessor`**
+- [x] **Step 3: 修改 `PublishProcessor`**
 
 新增静态方法：
 
@@ -2841,14 +2841,14 @@ Expected: 编译失败，方法不存在。
 
 补充 import `MqttPropertiesUtils`、`ReasonProperties`。
 
-- [ ] **Step 4: 补单元测试并运行**
+- [x] **Step 4: 补单元测试并运行**
 
 除 `hasInvalidResponseTopic` 的合法/`+`/`#`/空串/无属性/null header 用例外，还需覆盖 process 级拒绝行为（设计规范 §10.1）：QoS0 DISCONNECT 0x82、QoS1 PUBACK 0x90、QoS2 PUBREC 0x90、Request Problem Information=0 抑制 Reason String、v3/合法不触发、拒绝不消耗/误释放入站配额、`process` 在 ACL 与配额之前拦截。
 
 Run: `mvn -pl jmqx-broker -Dtest=PublishProcessorTest test`
 Expected: 通过。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/impl/PublishProcessor.java \
@@ -2866,7 +2866,7 @@ git commit -m "feat(v5): 校验 Response Topic 并透传请求响应属性"
 - Modify: `jmqx-broker/src/test/java/plus/jmqx/broker/support/RawMqttClient.java`
 - Create: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/Mqtt5PropertyPersistenceTest.java`
 
-- [ ] **Step 1: 扩展 `RawMqttClient`**
+- [x] **Step 1: 扩展 `RawMqttClient`**
 
 新增：
 
@@ -2914,7 +2914,7 @@ git commit -m "feat(v5): 校验 Response Topic 并透传请求响应属性"
 
 补充 import `MqttUnsubAckMessage`、`MqttUnsubscribeMessage`（`MqttUnsubscribeMessage` 若不再直接引用可省略）。
 
-- [ ] **Step 2: 写网络测试**
+- [x] **Step 2: 写网络测试**
 
 ```java
 package plus.jmqx.broker.mqtt;
@@ -3349,12 +3349,12 @@ class Mqtt5PropertyPersistenceTest {
     }
 ```
 
-- [ ] **Step 3: 运行网络测试**
+- [x] **Step 3: 运行网络测试**
 
 Run: `mvn -pl jmqx-broker -Dtest=Mqtt5PropertyPersistenceTest -Djmqx.network.tests=true test`
 Expected: 12 个用例全部通过。
 
-- [ ] **Step 4: 提交**
+- [x] **Step 4: 提交**
 
 ```bash
 git add jmqx-broker/src/test/java/plus/jmqx/broker/support/RawMqttClient.java \
@@ -3380,7 +3380,7 @@ git commit -m "test(v5): 属性持久化与诊断 Reason Code 网络闭环"
 - Modify: `docs/superpowers/specs/2026-12-02-jmqx-mqtt5-roadmap-and-session-lifecycle-design.md`
 - Modify: `docs/superpowers/plans/2026-12-05-jmqx-mqtt5-phase-d-diagnostics-property-persistence.md`
 
-- [ ] **Step 1: 运行全量测试**
+- [x] **Step 1: 运行全量测试**
 
 ```bash
 mvn -pl jmqx-broker test
@@ -3392,7 +3392,7 @@ mvn -pl jmqx-client -Dtest='*IT' test
 
 Expected: 全绿；记录每组 Tests run/Failures/Errors/Skipped。
 
-- [ ] **Step 2: 基准对比**
+- [x] **Step 2: 基准对比**
 
 基线：Phase D 前 HEAD（开始 Phase D 前的提交 `e88fbc7` 的父提交 `98731a2`）。用临时 worktree：
 
@@ -3412,7 +3412,7 @@ mvn -pl jmqx-broker -Dtest=MqttLoadBenchmarkTest -Djmqx.benchmark.tests=true -Df
 git worktree remove /tmp/jmqx-phase-d-baseline --force
 ```
 
-- [ ] **Step 3: 更新 README**
+- [x] **Step 3: 更新 README**
 
 - `User Property（PUBLISH）` 行：改为全部 PUBLISH 属性在线/离线/保留全链路保真；注明 Topic Alias 不持久化。
 - `CONNACK 其它 Properties` 行：补充 Response Information（按 Request Response Information 下发）。
@@ -3421,13 +3421,13 @@ git worktree remove /tmp/jmqx-phase-d-baseline --force
 - `Request/Response（Response Topic / Correlation Data 等）` 行：改 ✅，说明属性透传 + CONNACK Response Information，不含完整 RPC。
 - 新增或更新 `Message Expiry` 行（若表格无该行则新增）：绝对 deadline + 投递回填剩余值 + 保留消息惰性清理。
 
-- [ ] **Step 4: 更新设计/路线图/计划**
+- [x] **Step 4: 更新设计/路线图/计划**
 
 - 设计文档顶部状态改为“已实现并通过验收（日期）”；§10.3 勾选验收清单并写入基准数字；§11 残余按实际实现更新。
 - 路线图顶部与 §2 状态改为 D 已完成（日期），新增 `### Phase D 诊断与属性持久化`，写明回归与基准比例。
 - 计划文档所有 `- [ ]` 改为 `- [x]`。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add jmqx-broker/README.md \
