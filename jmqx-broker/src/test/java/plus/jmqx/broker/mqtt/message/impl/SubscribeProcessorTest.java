@@ -1,10 +1,17 @@
 package plus.jmqx.broker.mqtt.message.impl;
 
 import io.netty.buffer.Unpooled;
+import io.netty.handler.codec.mqtt.MqttFixedHeader;
+import io.netty.handler.codec.mqtt.MqttMessageIdAndPropertiesVariableHeader;
+import io.netty.handler.codec.mqtt.MqttMessageType;
+import io.netty.handler.codec.mqtt.MqttProperties;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import io.netty.handler.codec.mqtt.MqttQoS;
+import io.netty.handler.codec.mqtt.MqttSubscribeMessage;
+import io.netty.handler.codec.mqtt.MqttSubscribePayload;
 import io.netty.handler.codec.mqtt.MqttSubscriptionOption;
 import io.netty.handler.codec.mqtt.MqttTopicSubscription;
+import io.netty.handler.codec.mqtt.MqttVersion;
 import org.junit.jupiter.api.Test;
 import plus.jmqx.broker.acl.AclManager;
 import plus.jmqx.broker.mqtt.channel.MqttConnection;
@@ -57,11 +64,11 @@ class SubscribeProcessorTest {
                 new MqttTopicSubscription("a/b", MqttQoS.EXACTLY_ONCE));
 
         SubscribeProcessor.SubscribeAclResult result = processor.evaluateSubscriptions(
-                aclManager, session, subscriptions, 0, 0, -121, 1);
+                aclManager, session, subscriptions, 0, 0, Set.<String>of(), -121, 1, null);
 
         assertEquals(List.of(1), result.reasonCodes());
-        assertEquals(1, result.topics().size());
-        assertEquals(1, result.topics().iterator().next().getQoS().value());
+        assertEquals(1, result.granted().size());
+        assertEquals(1, result.granted().get(0).topic().getQoS().value());
     }
 
     @Test
@@ -74,13 +81,78 @@ class SubscribeProcessorTest {
                 new MqttTopicSubscription("deny", MqttQoS.EXACTLY_ONCE));
 
         SubscribeProcessor.SubscribeAclResult result = processor.evaluateSubscriptions(
-                aclManager, session, subscriptions, 0, 0, -121, 1);
+                aclManager, session, subscriptions, 0, 0, Set.<String>of(), -121, 1, null);
 
         assertEquals(List.of(1, -121), result.reasonCodes());
-        assertEquals(1, result.topics().size());
-        SubscribeTopic topic = result.topics().iterator().next();
+        assertEquals(1, result.granted().size());
+        SubscribeTopic topic = result.granted().get(0).topic();
         assertEquals("allow", topic.getTopicFilter());
         assertEquals(1, topic.getQoS().value());
+    }
+
+    @Test
+    void parseSubscriptionIdentifierAcceptsSingleValidValue() {
+        MqttProperties properties = new MqttProperties();
+        properties.add(new MqttProperties.IntegerProperty(
+                MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value(), 42));
+        MqttSubscribeMessage message = subscribeMessage(properties);
+
+        SubscribeProcessor.ParsedIdentifier parsed = SubscribeProcessor.parseSubscriptionIdentifier(
+                message, MqttVersion.MQTT_5.protocolLevel());
+
+        assertTrue(parsed.valid());
+        assertEquals(42, parsed.value());
+    }
+
+    @Test
+    void parseSubscriptionIdentifierRejectsZeroAndMultiple() {
+        MqttProperties zero = new MqttProperties();
+        zero.add(new MqttProperties.IntegerProperty(
+                MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value(), 0));
+        assertFalse(SubscribeProcessor.parseSubscriptionIdentifier(
+                subscribeMessage(zero), MqttVersion.MQTT_5.protocolLevel()).valid());
+
+        MqttProperties multiple = new MqttProperties();
+        multiple.add(new MqttProperties.IntegerProperty(
+                MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value(), 1));
+        multiple.add(new MqttProperties.IntegerProperty(
+                MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value(), 2));
+        assertFalse(SubscribeProcessor.parseSubscriptionIdentifier(
+                subscribeMessage(multiple), MqttVersion.MQTT_5.protocolLevel()).valid());
+    }
+
+    @Test
+    void evaluateSubscriptionsStoresOptionsIdentifierAndExistingFlag() {
+        SubscribeProcessor processor = new SubscribeProcessor();
+        MqttSession session = MqttConnection.init(null, null).currentSession();
+        session.putSubscription(new Subscription("old/filter", MqttQoS.AT_MOST_ONCE, false, false,
+                MqttSubscriptionOption.RetainedHandlingPolicy.SEND_AT_SUBSCRIBE, null));
+        AclManager aclManager = (s, t, a) -> true;
+        MqttSubscriptionOption option = new MqttSubscriptionOption(MqttQoS.EXACTLY_ONCE,
+                true, true, MqttSubscriptionOption.RetainedHandlingPolicy.SEND_AT_SUBSCRIBE_IF_NOT_YET_EXISTS);
+        List<MqttTopicSubscription> subscriptions = List.of(
+                new MqttTopicSubscription("new/filter", option),
+                new MqttTopicSubscription("old/filter", option));
+
+        SubscribeProcessor.SubscribeAclResult result = processor.evaluateSubscriptions(
+                aclManager, session, subscriptions, 0, session.subscriptionCount(),
+                Set.of("old/filter"), -121, 2, 42);
+
+        assertEquals(List.of(2, 2), result.reasonCodes());
+        assertEquals(2, result.granted().size());
+        SubscribeProcessor.GrantedSubscription added = result.granted().get(0);
+        assertFalse(added.existed());
+        assertEquals(42, added.subscription().getSubscriptionIdentifier());
+        assertTrue(added.subscription().isNoLocal());
+        assertTrue(added.subscription().isRetainAsPublished());
+        assertTrue(result.granted().get(1).existed());
+    }
+
+    private static MqttSubscribeMessage subscribeMessage(MqttProperties properties) {
+        return new MqttSubscribeMessage(
+                new MqttFixedHeader(MqttMessageType.SUBSCRIBE, false, MqttQoS.AT_LEAST_ONCE, false, 0),
+                new MqttMessageIdAndPropertiesVariableHeader(1, properties),
+                new MqttSubscribePayload(List.of(new MqttTopicSubscription("a/b", MqttQoS.AT_MOST_ONCE))));
     }
 
     @Test
@@ -112,7 +184,8 @@ class SubscribeProcessorTest {
         registry.registrySubscribeTopic("a/b", session, MqttQoS.EXACTLY_ONCE);
 
         SubscribeProcessor.rollbackSubscribe(session, registry,
-                Set.of(new SubscribeTopic("a/b", MqttQoS.EXACTLY_ONCE, session)), previous);
+                List.of(new SubscribeProcessor.GrantedSubscription(
+                        new SubscribeTopic("a/b", MqttQoS.EXACTLY_ONCE, session), attempted, true)), previous);
 
         assertSame(old, session.getSubscription("a/b"));
         assertEquals(1, registry.getSubscribesByTopic("a/b", MqttQoS.AT_MOST_ONCE).size());
@@ -133,7 +206,8 @@ class SubscribeProcessorTest {
         registry.registrySubscribeTopic("a/b", session, MqttQoS.EXACTLY_ONCE);
 
         SubscribeProcessor.rollbackSubscribe(session, registry,
-                Set.of(new SubscribeTopic("a/b", MqttQoS.EXACTLY_ONCE, session)), previous);
+                List.of(new SubscribeProcessor.GrantedSubscription(
+                        new SubscribeTopic("a/b", MqttQoS.EXACTLY_ONCE, session), attempted, true)), previous);
 
         assertNull(session.getSubscription("a/b"));
         assertTrue(registry.getSubscribesByTopic("a/b", MqttQoS.AT_MOST_ONCE).isEmpty());

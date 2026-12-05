@@ -1,8 +1,10 @@
 package plus.jmqx.broker.mqtt.message.impl;
 
-import cn.hutool.core.collection.CollUtil;
+import io.netty.handler.codec.mqtt.MqttMessageIdAndPropertiesVariableHeader;
 import io.netty.handler.codec.mqtt.MqttMessageType;
+import io.netty.handler.codec.mqtt.MqttProperties;
 import io.netty.handler.codec.mqtt.MqttQoS;
+import io.netty.handler.codec.mqtt.MqttReasonCodes;
 import io.netty.handler.codec.mqtt.MqttSubscribeMessage;
 import io.netty.handler.codec.mqtt.MqttSubscriptionOption;
 import io.netty.handler.codec.mqtt.MqttTopicSubscription;
@@ -32,7 +34,6 @@ import reactor.util.context.ContextView;
 
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -104,6 +105,19 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
         int messageId = message.variableHeader().messageId();
         int existingTopicCount = session.subscriptionCount();
 
+        byte mqttVersion = session.getProtocolVersion();
+        ParsedIdentifier identifier = parseSubscriptionIdentifier(message, mqttVersion);
+        if (!identifier.valid()) {
+            MetricsManagerHolder.get().recordDroppedMessage("subscription_identifier_invalid");
+            MqttConnection source = session.getMqttConnection();
+            if (source != null) {
+                source.closeWithDisconnect(MqttReasonCodes.Disconnect.PROTOCOL_ERROR.byteValue());
+            }
+            log.warn("invalid SUBSCRIBE subscription identifier from [{}]", session.getClientId());
+            return;
+        }
+        Set<String> existingFilters = session.subscriptionFilters();
+
         MqttConnection connection = session.getMqttConnection();
         int maximumQos = connection != null
                 ? connection.getMaximumQos() : ServerCapabilities.defaults().maximumQos();
@@ -112,7 +126,7 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
 
         context.getAclExecutor().supply(
                 () -> evaluateSubscriptions(aclManager, session, subscriptions, subscriptionLimit,
-                        existingTopicCount, denyReasonCode, maximumQos),
+                        existingTopicCount, existingFilters, denyReasonCode, maximumQos, identifier.value()),
                 emptyResult(subscriptions.size(), denyReasonCode),
                 session.getClientId()
         ).whenComplete((result, ex) -> {
@@ -136,28 +150,38 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
                                              List<MqttTopicSubscription> subscriptions,
                                              int subscriptionLimit,
                                              int existingTopicCount,
+                                             Set<String> existingFilters,
                                              int denyReasonCode,
-                                             int maximumQos) {
-        Set<SubscribeTopic> topics = new LinkedHashSet<>();
+                                             int maximumQos,
+                                             Integer subscriptionIdentifier) {
+        List<GrantedSubscription> grantedSubscriptions = new ArrayList<>();
         List<Integer> reasonCodes = new ArrayList<>(subscriptions.size());
         int addedCount = 0;
         for (MqttTopicSubscription subscription : subscriptions) {
-            if (subscriptionLimit > 0 && existingTopicCount + addedCount >= subscriptionLimit) {
+            String filter = subscription.topicFilter();
+            boolean existed = existingFilters.contains(filter);
+            if (!existed && subscriptionLimit > 0 && existingTopicCount + addedCount >= subscriptionLimit) {
                 log.warn("max subscriptions ({}) reached for [{}]", subscriptionLimit, session.getClientId());
                 reasonCodes.add(denyReasonCode);
                 continue;
             }
             int granted = grantedQos(subscription.qualityOfService().value(), maximumQos);
-            SubscribeTopic topic = new SubscribeTopic(subscription.topicFilter(), MqttQoS.valueOf(granted), session);
-            if (aclManager.check(session, topic.getTopicFilter(), AclAction.SUBSCRIBE)) {
-                topics.add(topic);
-                addedCount++;
+            SubscribeTopic topic = new SubscribeTopic(filter, MqttQoS.valueOf(granted), session);
+            if (aclManager.check(session, filter, AclAction.SUBSCRIBE)) {
+                MqttSubscriptionOption option = subscription.option();
+                Subscription entry = new Subscription(filter, MqttQoS.valueOf(granted),
+                        option.isNoLocal(), option.isRetainAsPublished(), option.retainHandling(),
+                        subscriptionIdentifier);
+                grantedSubscriptions.add(new GrantedSubscription(topic, entry, existed));
+                if (!existed) {
+                    addedCount++;
+                }
                 reasonCodes.add(granted);
             } else {
                 reasonCodes.add(denyReasonCode);
             }
         }
-        return new SubscribeAclResult(topics, reasonCodes);
+        return new SubscribeAclResult(grantedSubscriptions, reasonCodes);
     }
 
     private void applySubscribeResult(ReceiveContext<?> context,
@@ -172,22 +196,28 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
         if (!canApplySubscribe(session, expectedGeneration)) {
             return;
         }
-        Set<SubscribeTopic> topics = result.topics();
-        if (CollUtil.isNotEmpty(topics)) {
-            // 先写会话索引再写 registry：并发 fan-out 不得看到“有注册项、无索引项”的状态
-            Map<String, Subscription> previous = new HashMap<>();
-            for (SubscribeTopic topic : topics) {
-                previous.put(topic.getTopicFilter(), session.putSubscription(
-                        new Subscription(topic.getTopicFilter(), topic.getQoS(), false, false,
-                                MqttSubscriptionOption.RetainedHandlingPolicy.SEND_AT_SUBSCRIBE, null)));
+        List<GrantedSubscription> granted = result.granted();
+        Map<String, Subscription> previous = new HashMap<>();
+        if (!granted.isEmpty()) {
+            for (GrantedSubscription entry : granted) {
+                String filter = entry.topic().getTopicFilter();
+                if (entry.existed()) {
+                    topicRegistry.removeSubscribeTopic(new SubscribeTopic(filter, MqttQoS.AT_MOST_ONCE, session));
+                }
+                // 索引先写、registry 后写：保证 registry 永远是索引的子集
+                previous.put(filter, session.putSubscription(entry.subscription()));
+                topicRegistry.registrySubscribeTopic(entry.topic());
             }
-            topicRegistry.registrySubscribesTopic(topics);
             // 注册表写入后再次校验；失败则补偿回滚，避免已销毁会话的 registry 项泄漏
             if (!canApplySubscribe(session, expectedGeneration)) {
-                rollbackSubscribe(session, topicRegistry, topics, previous);
+                rollbackSubscribe(session, topicRegistry, granted, previous);
                 return;
             }
-            clusterSubscribe(context, topics);
+            for (GrantedSubscription entry : granted) {
+                if (!entry.existed()) {
+                    clusterSubscribe(context, entry.topic().getTopicFilter());
+                }
+            }
             for (int i = 0; i < subscriptions.size(); i++) {
                 if (i < result.reasonCodes().size()) {
                     int reasonCode = result.reasonCodes().get(i);
@@ -216,25 +246,30 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
     /**
      * 订阅应用失败时补偿回滚会话索引与 registry
      * <p>
-     * 未销毁且存在旧订阅时恢复旧订阅（registry 中原条目本就存在，无需改动）；
+     * 未销毁且存在旧订阅时移除本次注册项、按旧 QoS 重建 registry 并恢复旧订阅；
      * 已销毁或无旧订阅时同时移除 registry 条目与会话索引。
      *
      * @param session       会话
      * @param topicRegistry 主题注册中心
-     * @param topics        本次尝试注册的订阅
+     * @param granted       本次尝试注册的订阅
      * @param previous      各 filter 在本次写入前的旧订阅（可能为 null）
      */
     static void rollbackSubscribe(MqttSession session, TopicRegistry topicRegistry,
-                                  Set<SubscribeTopic> topics, Map<String, Subscription> previous) {
+                                  List<GrantedSubscription> granted,
+                                  Map<String, Subscription> previous) {
         boolean destroyed = session.getStatus() == SessionStatus.DESTROYED;
-        for (SubscribeTopic topic : topics) {
-            Subscription old = previous.get(topic.getTopicFilter());
+        for (GrantedSubscription entry : granted) {
+            String filter = entry.topic().getTopicFilter();
+            Subscription old = previous.get(filter);
             if (!destroyed && old != null) {
+                topicRegistry.removeSubscribeTopic(entry.topic());
+                topicRegistry.registrySubscribeTopic(
+                        new SubscribeTopic(filter, old.getGrantedQos(), session));
                 session.putSubscription(old);
                 continue;
             }
-            topicRegistry.removeSubscribeTopic(topic);
-            session.removeSubscription(topic.getTopicFilter());
+            topicRegistry.removeSubscribeTopic(entry.topic());
+            session.removeSubscription(filter);
         }
     }
 
@@ -243,10 +278,10 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
         for (int i = 0; i < size; i++) {
             reasonCodes.add(denyReasonCode);
         }
-        return new SubscribeAclResult(Set.of(), reasonCodes);
+        return new SubscribeAclResult(List.of(), reasonCodes);
     }
 
-    private void clusterSubscribe(ReceiveContext<?> context, Set<SubscribeTopic> topics) {
+    private void clusterSubscribe(ReceiveContext<?> context, String topicFilter) {
         ClusterRegistry registry = context.getClusterRegistry();
         if (registry == null) {
             return;
@@ -255,13 +290,10 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
         if (config == null || !config.isEnabled()) {
             return;
         }
-        String nodeId = config.getClusterId();
-        for (SubscribeTopic topic : topics) {
-            SubscribeTopicMessage stm = new SubscribeTopicMessage(nodeId, topic.getTopicFilter(), true);
-            SchedulerTasks.subscribeOnCluster(contextHolder(),
-                            registry.spreadPublishMessage(new ClusterMessage(stm, ClusterMessage.ClusterEvent.SUBSCRIBE)))
-                    .subscribe();
-        }
+        SubscribeTopicMessage stm = new SubscribeTopicMessage(config.getClusterId(), topicFilter, true);
+        SchedulerTasks.subscribeOnCluster(contextHolder(),
+                        registry.spreadPublishMessage(new ClusterMessage(stm, ClusterMessage.ClusterEvent.SUBSCRIBE)))
+                .subscribe();
     }
 
     /**
@@ -281,7 +313,34 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
         });
     }
 
-    record SubscribeAclResult(Set<SubscribeTopic> topics, List<Integer> reasonCodes) {
+    static final int MAX_SUBSCRIPTION_IDENTIFIER = 268_435_455;
+
+    record ParsedIdentifier(Integer value, boolean valid) {
+    }
+
+    static ParsedIdentifier parseSubscriptionIdentifier(MqttSubscribeMessage message, byte mqttVersion) {
+        if (mqttVersion != MqttVersion.MQTT_5.protocolLevel()
+                || !(message.variableHeader() instanceof MqttMessageIdAndPropertiesVariableHeader header)
+                || header.properties() == null) {
+            return new ParsedIdentifier(null, true);
+        }
+        List<? extends MqttProperties.MqttProperty> identifiers = header.properties()
+                .getProperties(MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value());
+        if (identifiers.size() > 1) {
+            return new ParsedIdentifier(null, false);
+        }
+        if (identifiers.isEmpty()) {
+            return new ParsedIdentifier(null, true);
+        }
+        int value = ((MqttProperties.IntegerProperty) identifiers.get(0)).value();
+        return value >= 1 && value <= MAX_SUBSCRIPTION_IDENTIFIER
+                ? new ParsedIdentifier(value, true) : new ParsedIdentifier(null, false);
+    }
+
+    record GrantedSubscription(SubscribeTopic topic, Subscription subscription, boolean existed) {
+    }
+
+    record SubscribeAclResult(List<GrantedSubscription> granted, List<Integer> reasonCodes) {
     }
 
     /**
