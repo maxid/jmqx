@@ -964,7 +964,7 @@ class MqttSessionQos2CacheTest {
         assertTrue(session.existQos2Msg(7));
         MqttSession.Qos2CacheEntry entry = session.removeQos2CacheEntry(7);
         assertSame(message, entry.message());
-        assertEquals(5000L, entry.expiryAtMillis());
+        assertEquals(5000L, entry.expiryAtMillis().longValue());
         assertFalse(session.existQos2Msg(7));
         assertNull(session.removeQos2Msg(7));
         message.release();
