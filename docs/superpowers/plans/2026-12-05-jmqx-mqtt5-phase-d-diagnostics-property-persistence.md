@@ -2165,13 +2165,14 @@ git commit -m "feat(v5): 控制包构造支持属性与 per-filter 原因码"
 
     public void closeWithDisconnect(byte reasonCode, MqttProperties properties) {
         if (isV5()) {
-            write(MqttMessageBuilder.disconnectMessage(reasonCode, properties), false);
+            writeAndClose(MqttMessageBuilder.disconnectMessage(reasonCode, properties));
+        } else {
+            close();
         }
-        close();
     }
 ```
 
-原方法内的 `if (isV5()) { write(...) } close();` 逻辑迁移到新重载。补充 `MqttProperties` import。
+保留 `writeAndClose` 的先写后关语义（flush 完成后再关闭），不要改成 `write` + `close`。补充 `MqttProperties` import。
 
 - [ ] **Step 2: 写失败测试 `PublishProcessorTest`**
 
