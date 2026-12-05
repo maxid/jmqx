@@ -3352,7 +3352,7 @@ class Mqtt5PropertyPersistenceTest {
 - [ ] **Step 3: 运行网络测试**
 
 Run: `mvn -pl jmqx-broker -Dtest=Mqtt5PropertyPersistenceTest -Djmqx.network.tests=true test`
-Expected: 11 个用例全部通过。
+Expected: 12 个用例全部通过。
 
 - [ ] **Step 4: 提交**
 
@@ -3361,6 +3361,14 @@ git add jmqx-broker/src/test/java/plus/jmqx/broker/support/RawMqttClient.java \
         jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/Mqtt5PropertyPersistenceTest.java
 git commit -m "test(v5): 属性持久化与诊断 Reason Code 网络闭环"
 ```
+
+实际实现与复审差异（已完成）：
+
+- 用例数 11 → 12，新增 `problemInformationDefaultCarriesAckDiagnostics`：默认 Request Problem Information=1 时，非法 Response Topic 的 PUBACK 0x90 携带 Reason String 与 `server=jmqx` User Property，与 RPI=0 抑制用例形成正反。
+- 三处过期用例统一为 `PUBLICATION_EXPIRY_INTERVAL=2` + `Thread.sleep(3000L)`，对齐设计规范 §10.2；负向等待统一 1s，新增 `assertNoPublish` 在失败路径释放意外报文。
+- retained/offline 正向用例发布 `expiry=30`，收到后断言下发剩余值为 29–30，避免负向用例因消息未入队而空转；离线属性断言补齐 Payload Format/Content Type/Correlation Data 与重复 User Property 顺序。
+- `expiredOfflineMessageIsNotReplayed` 重连后断言 `sessionPresent=true`；`awaitStatus` 中断改为抛 `AssertionError`；`awaitPubReply` 谓词先 `instanceof`；`publishAndAwaitAck` Javadoc 注明仅适用于 QoS1。
+- 提交：`6022e3a`（实现）、`93c7a6a`（规格补齐）、`c85b60f`（正向对照与加固）。
 
 ---
 
