@@ -2003,6 +2003,17 @@ git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/MqttConfiguration.java \
 git commit -m "feat(v5): 新增诊断属性配置与连接级请求标志"
 ```
 
+- [ ] **Step 8: 质量审查修复**
+
+1. `ReasonProperties.build`/`buildAlways` 入口先做 `int code = reasonCode & 0xFF;`，避免 Netty `byte` 原因码符号扩展（0x87 → -121）被 `< 0x80` 吞掉；gate 与默认文案查找均使用 `code`。
+2. `buildAlways` 删除未使用的 `connection` 参数，签名为 `buildAlways(byte protocolVersion, int reasonCode, MqttConfiguration config)`。
+3. `buildInternal` 末尾返回 `properties.isEmpty() ? MqttProperties.NO_PROPERTIES : properties`。
+4. 默认文案改用 `Map.ofEntries` 覆盖 0x80–0xA2 常用标准码。
+5. `MqttConfiguration.reasonStringEnabled` 改为原生 `boolean`；两个 Map 改 `LinkedHashMap`；`responseInformation` Javadoc 注明由 ConnectProcessor 直接构造。
+6. 测试补有符号 byte、默认文案回退、空属性归一化、null config、`buildAlways` v3/成功码抑制。
+
+提交：`fix(v5): 修正原因码有符号扩展与诊断属性归一化`。
+
 ---
 
 ## Task 7: `MqttMessageBuilder` 控制包属性重载
@@ -2599,7 +2610,7 @@ Expected: 编译失败，record 无新组件。
                           MqttConnectReturnCode code, MqttConfiguration config) {
         MqttProperties diagnostics = null;
         if (mqttVersion == MqttVersion.MQTT_5.protocolLevel()) {
-            diagnostics = ReasonProperties.buildAlways(source, mqttVersion,
+            diagnostics = ReasonProperties.buildAlways(mqttVersion,
                     code.byteValue() & 0xFF, config);
         }
         MqttConnAckMessage ack = MqttMessageBuilder.connectAckMessage(
