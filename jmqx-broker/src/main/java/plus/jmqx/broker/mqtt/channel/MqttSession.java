@@ -99,7 +99,7 @@ public class MqttSession {
 
     @JsonIgnore
     @Getter(AccessLevel.NONE)
-    private final Map<String, Subscription> subscriptions = new ConcurrentHashMap<>();
+    private transient final Map<String, Subscription> subscriptions = new ConcurrentHashMap<>();
 
     @JsonIgnore
     private volatile Boolean        isCluster = false;
@@ -848,6 +848,9 @@ public class MqttSession {
 
     /**
      * 清空订阅索引
+     * <p>
+     * 必须与 {@code topicRegistry.clear(session)} 配对：先由 registry 依据索引移除注册项，
+     * 再调用本方法清空索引，避免 registry 残留。
      */
     public void clearSubscriptions() {
         subscriptions.clear();

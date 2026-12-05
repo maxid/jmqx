@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import plus.jmqx.broker.acl.AclManager;
 import plus.jmqx.broker.mqtt.channel.MqttConnection;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
+import plus.jmqx.broker.mqtt.channel.SessionStatus;
 import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
 import plus.jmqx.broker.mqtt.message.RetainMessage;
 import plus.jmqx.broker.mqtt.topic.SubscribeTopic;
@@ -71,6 +72,20 @@ class SubscribeProcessorTest {
         SubscribeTopic topic = result.topics().iterator().next();
         assertEquals("allow", topic.getTopicFilter());
         assertEquals(1, topic.getQoS().value());
+    }
+
+    @Test
+    void canApplySubscribeRequiresOnlineGeneration() {
+        MqttSession session = MqttConnection.init(null, null).currentSession();
+        session.setStatus(SessionStatus.ONLINE);
+        long generation = session.getGeneration();
+        assertTrue(SubscribeProcessor.canApplySubscribe(session, generation));
+
+        session.setGeneration(generation + 1);
+        assertFalse(SubscribeProcessor.canApplySubscribe(session, generation));
+
+        session.setStatus(SessionStatus.DESTROYED);
+        assertFalse(SubscribeProcessor.canApplySubscribe(session, generation + 1));
     }
 
     @Test

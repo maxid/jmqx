@@ -812,6 +812,34 @@ class DefaultSessionManagerTest {
         }
     }
 
+    @Test
+    void destroyClearsSessionIndexAndRegistry() {
+        DefaultTopicRegistry topics = new DefaultTopicRegistry();
+        DefaultSessionManager manager = new DefaultSessionManager(config(), new DefaultSessionRegistry(),
+                topics, new DefaultMessageRegistry(), null, session -> {
+        });
+        try {
+            MqttConnection connection = MqttConnection.init(null, null);
+            MqttSession session = manager.connect(connection, request("c-destroy-index", false, 30)).session();
+            session.putSubscription(new plus.jmqx.broker.mqtt.topic.Subscription(
+                    "a/b", MqttQoS.AT_MOST_ONCE, false, false,
+                    io.netty.handler.codec.mqtt.MqttSubscriptionOption.RetainedHandlingPolicy.SEND_AT_SUBSCRIBE, null));
+            session.putSubscription(new plus.jmqx.broker.mqtt.topic.Subscription(
+                    "a/+", MqttQoS.AT_MOST_ONCE, false, false,
+                    io.netty.handler.codec.mqtt.MqttSubscriptionOption.RetainedHandlingPolicy.SEND_AT_SUBSCRIBE, null));
+            topics.registrySubscribeTopic("a/b", session, MqttQoS.AT_MOST_ONCE);
+            topics.registrySubscribeTopic("a/+", session, MqttQoS.AT_MOST_ONCE);
+
+            manager.destroy(session, SessionManager.DestroyReason.DISCONNECT);
+
+            assertTrue(topics.getSubscribesByTopic("a/b", MqttQoS.AT_MOST_ONCE).isEmpty());
+            assertTrue(topics.getSubscribesByTopic("a/+", MqttQoS.AT_MOST_ONCE).isEmpty());
+            assertEquals(0, session.subscriptionCount());
+        } finally {
+            manager.shutdown();
+        }
+    }
+
     /**
      * 始终报告 PUBLISH 已提交的假连接，用于构造真实出站在途配额
      */

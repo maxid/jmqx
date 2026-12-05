@@ -16,6 +16,7 @@ import plus.jmqx.broker.metrics.MetricsManagerHolder;
 import plus.jmqx.broker.mqtt.MqttConfiguration;
 import plus.jmqx.broker.mqtt.channel.MqttConnection;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
+import plus.jmqx.broker.mqtt.channel.SessionStatus;
 import plus.jmqx.broker.mqtt.context.ReceiveContext;
 import plus.jmqx.broker.mqtt.message.MessageWrapper;
 import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
@@ -104,6 +105,7 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
         MqttConnection connection = session.getMqttConnection();
         int maximumQos = connection != null
                 ? connection.getMaximumQos() : ServerCapabilities.defaults().maximumQos();
+        long expectedGeneration = session.getGeneration();
 
         context.getAclExecutor().supply(
                 () -> evaluateSubscriptions(aclManager, session, subscriptions, subscriptionLimit,
@@ -114,7 +116,8 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
             Runnable apply = () -> {
                 SubscribeAclResult aclResult = result == null
                         ? emptyResult(subscriptions.size(), denyReasonCode) : result;
-                applySubscribeResult(context, session, topicRegistry, messageRegistry, subscriptions, messageId, aclResult);
+                applySubscribeResult(context, session, topicRegistry, messageRegistry, subscriptions, messageId,
+                        expectedGeneration, aclResult);
             };
             // 非阻塞 ACL：supply 已在当前（control）线程完成，直接应用，避免再 schedule 一次
             if (!context.getAclExecutor().requiresOffload()) {
@@ -160,13 +163,27 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
                                       MessageRegistry messageRegistry,
                                       List<MqttTopicSubscription> subscriptions,
                                       int messageId,
+                                      long expectedGeneration,
                                       SubscribeAclResult result) {
+        // 异步 ACL 完成时会话可能已被接管/销毁，late apply 不得重新填充索引或注册表
+        if (!canApplySubscribe(session, expectedGeneration)) {
+            return;
+        }
         Set<SubscribeTopic> topics = result.topics();
         if (CollUtil.isNotEmpty(topics)) {
-            topicRegistry.registrySubscribesTopic(topics);
+            // 先写会话索引再写 registry：并发 fan-out 不得看到“有注册项、无索引项”的状态
             for (SubscribeTopic topic : topics) {
                 session.putSubscription(new Subscription(topic.getTopicFilter(), topic.getQoS(), false, false,
                         MqttSubscriptionOption.RetainedHandlingPolicy.SEND_AT_SUBSCRIBE, null));
+            }
+            topicRegistry.registrySubscribesTopic(topics);
+            // 注册表写入后再次校验；失败则回滚，避免已销毁会话的 registry 项泄漏
+            if (!canApplySubscribe(session, expectedGeneration)) {
+                for (SubscribeTopic topic : topics) {
+                    topicRegistry.removeSubscribeTopic(topic);
+                    session.removeSubscription(topic.getTopicFilter());
+                }
+                return;
             }
             clusterSubscribe(context, topics);
             for (int i = 0; i < subscriptions.size(); i++) {
@@ -180,6 +197,18 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
             }
         }
         session.write(MqttMessageBuilder.subAckMessage(messageId, result.reasonCodes()), false);
+    }
+
+    /**
+     * 判断异步订阅结果是否仍可应用到当前会话
+     *
+     * @param session            会话
+     * @param expectedGeneration 发起订阅时的会话 generation
+     * @return 会话未销毁且 generation 未变化时返回 true
+     */
+    static boolean canApplySubscribe(MqttSession session, long expectedGeneration) {
+        return session.getStatus() != SessionStatus.DESTROYED
+                && session.getGeneration() == expectedGeneration;
     }
 
     private static SubscribeAclResult emptyResult(int size, int denyReasonCode) {

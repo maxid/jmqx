@@ -23,6 +23,9 @@ public interface TopicRegistry {
 
     /**
      * 绑定主题跟会话关系
+     * <p>
+     * 调用方必须同时以相同 filter/session 调用 {@link MqttSession#putSubscription}，
+     * 且先写会话索引、再写 registry，保证 registry 不是会话索引的超集。
      *
      * @param topicFilter 订阅主题
      * @param session     会话
@@ -32,6 +35,9 @@ public interface TopicRegistry {
 
     /**
      * 绑定主题跟会话关系
+     * <p>
+     * 调用方必须同时以相同 filter/session 调用 {@link MqttSession#putSubscription}，
+     * 且先写会话索引、再写 registry，保证 registry 不是会话索引的超集。
      *
      * @param subscribeTopic 订阅对象
      */
@@ -39,6 +45,9 @@ public interface TopicRegistry {
 
     /**
      * 清除订阅消息
+     * <p>
+     * 仅移除会话索引中存在的 filter，应在 {@link MqttSession#clearSubscriptions()} 之前调用，
+     * 以保证 registry 与会话索引同步清理。
      *
      * @param mqttChannel 会话
      */

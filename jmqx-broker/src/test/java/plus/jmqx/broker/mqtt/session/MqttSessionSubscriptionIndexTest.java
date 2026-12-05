@@ -32,4 +32,21 @@ class MqttSessionSubscriptionIndexTest {
         assertSame(second, session.removeSubscription("a/b"));
         assertEquals(0, session.subscriptionCount());
     }
+
+    @Test
+    void subscriptionFiltersIsSnapshotAndClearRemovesAll() {
+        MqttSession session = MqttConnection.init(null, null).currentSession();
+        session.putSubscription(new Subscription("a/b", MqttQoS.AT_MOST_ONCE, false, false,
+                MqttSubscriptionOption.RetainedHandlingPolicy.SEND_AT_SUBSCRIBE, null));
+
+        Set<String> snapshot = session.subscriptionFilters();
+        session.putSubscription(new Subscription("c/d", MqttQoS.AT_MOST_ONCE, false, false,
+                MqttSubscriptionOption.RetainedHandlingPolicy.SEND_AT_SUBSCRIBE, null));
+
+        assertEquals(Set.of("a/b"), snapshot);
+        assertEquals(Set.of("a/b", "c/d"), session.subscriptionFilters());
+
+        session.clearSubscriptions();
+        assertEquals(0, session.subscriptionCount());
+    }
 }
