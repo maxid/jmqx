@@ -2759,6 +2759,8 @@ git commit -m "feat(v5): 校验 Response Topic 并透传请求响应属性"
             throw new IllegalStateException("UNSUBACK timeout: " + messageId);
         }
         return ack;
+    }
+
     /**
      * 发布并等待 PUBACK（带属性）
      *
@@ -3080,6 +3082,37 @@ class Mqtt5PropertyPersistenceTest {
     }
 
     @Test
+    void expiredQos2MessageIsNotDeliveredOnPubRel() throws Exception {
+        MqttConfiguration config = config(randomPort());
+        Bootstrap broker = start(config);
+        try (RawMqttClient publisher = new RawMqttClient(config.getPort());
+             RawMqttClient subscriber = new RawMqttClient(config.getPort())) {
+            subscriber.connect(MqttVersion.MQTT_5, "props-q2exp-sub", true, 0, null);
+            subscriber.subscribeAndAwait("props/q2exp", option(MqttQoS.AT_LEAST_ONCE),
+                    MqttProperties.NO_PROPERTIES);
+            publisher.connect(MqttVersion.MQTT_5, "props-q2exp-pub", true, 0, null);
+
+            MqttProperties properties = new MqttProperties();
+            properties.add(new MqttProperties.IntegerProperty(
+                    PUBLICATION_EXPIRY_INTERVAL.value(), 1));
+            int id = publisher.publish("props/q2exp", "q2".getBytes(StandardCharsets.UTF_8),
+                    MqttQoS.EXACTLY_ONCE, properties);
+            awaitPubReply(publisher, MqttMessageType.PUBREC, id);
+            Thread.sleep(1500L);
+
+            publisher.write(new io.netty.handler.codec.mqtt.MqttMessage(
+                    new io.netty.handler.codec.mqtt.MqttFixedHeader(MqttMessageType.PUBREL,
+                            false, MqttQoS.AT_LEAST_ONCE, false, 2),
+                    MqttMessageIdVariableHeader.from(id)));
+            MqttMessage pubComp = awaitPubReply(publisher, MqttMessageType.PUBCOMP, id);
+            assertEquals(0x00, replyReason(pubComp));
+            assertNull(subscriber.awaitPublish("props/q2exp", Duration.ofMillis(500)));
+        } finally {
+            broker.shutdown();
+        }
+    }
+
+    @Test
     void connAckCarriesResponseInformationWhenRequested() throws Exception {
         MqttConfiguration config = config(randomPort());
         config.setResponseInformation("jmqx-response");
@@ -3185,7 +3218,7 @@ class Mqtt5PropertyPersistenceTest {
 - [ ] **Step 3: 运行网络测试**
 
 Run: `mvn -pl jmqx-broker -Dtest=Mqtt5PropertyPersistenceTest -Djmqx.network.tests=true test`
-Expected: 10 个用例全部通过。
+Expected: 11 个用例全部通过。
 
 - [ ] **Step 4: 提交**
 
