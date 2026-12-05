@@ -23,6 +23,7 @@ import io.netty.handler.codec.mqtt.MqttQoS;
 import io.netty.handler.codec.mqtt.MqttSubAckMessage;
 import io.netty.handler.codec.mqtt.MqttSubscribeMessage;
 import io.netty.handler.codec.mqtt.MqttSubscriptionOption;
+import io.netty.handler.codec.mqtt.MqttUnsubAckMessage;
 import io.netty.handler.codec.mqtt.MqttVersion;
 import io.netty.resolver.NoopAddressResolverGroup;
 import io.netty.util.ReferenceCounted;
@@ -243,6 +244,46 @@ public final class RawMqttClient implements AutoCloseable {
         int messageId = publish(topic, payload, qos);
         awaitPubAck(messageId);
         return messageId;
+    }
+
+    /**
+     * 发布并等待 PUBACK（带属性）
+     *
+     * @param topic      主题
+     * @param payload    负载
+     * @param qos        QoS
+     * @param properties 属性
+     * @return 报文标识
+     */
+    public int publishAndAwaitAck(String topic, String payload, MqttQoS qos,
+                                  MqttProperties properties) {
+        int messageId = publish(topic, payload.getBytes(StandardCharsets.UTF_8), qos, properties);
+        awaitPubAck(messageId);
+        return messageId;
+    }
+
+    /**
+     * 发送 UNSUBSCRIBE 并等待 UNSUBACK
+     *
+     * @param messageId 报文标识
+     * @param topics    主题过滤器
+     * @return UNSUBACK
+     */
+    public MqttUnsubAckMessage unsubscribeAndAwait(int messageId, String... topics) {
+        MqttMessageBuilders.UnsubscribeBuilder builder = MqttMessageBuilders.unsubscribe()
+                .messageId(messageId);
+        for (String topic : topics) {
+            builder.addTopicFilter(topic);
+        }
+        writeAndFlush(builder.build());
+        MqttUnsubAckMessage ack = (MqttUnsubAckMessage) awaitMessage(
+                msg -> msg instanceof MqttUnsubAckMessage
+                        && ((MqttUnsubAckMessage) msg).variableHeader().messageId() == messageId,
+                Duration.ofSeconds(5));
+        if (ack == null) {
+            throw new IllegalStateException("UNSUBACK timeout: " + messageId);
+        }
+        return ack;
     }
 
     /**
