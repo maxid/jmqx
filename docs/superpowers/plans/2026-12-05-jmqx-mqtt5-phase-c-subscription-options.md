@@ -2063,7 +2063,7 @@ Expected: 全绿。
 
 - [x] **Step 3: 更新 README**
 
-- `Subscription Identifier` 行改 ✅：SUBSCRIBE 报文级标识符，合并投递时携带全部匹配 ID；离线回放不持久化（残余）。
+- `Subscription Identifier` 行改 ✅：SUBSCRIBE 报文级标识符，合并投递时携带全部匹配 ID；内存保留、跨重启不持久化。
 - `订阅选项（No Local / RAP / Retain Handling）` 行改 ✅：说明三选项与重叠订阅合并规则（max QoS、RAP 任一、ID 并集）。
 - `通配符订阅` 行补充 CONNACK `Wildcard Subscription Available=1`。
 - `CONNACK 其它 Properties` 行补充 `Wildcard Subscription Available` 与 `Subscription Identifier Available`。

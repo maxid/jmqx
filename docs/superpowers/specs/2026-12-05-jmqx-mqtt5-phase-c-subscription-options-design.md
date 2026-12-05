@@ -21,7 +21,7 @@
 - 共享订阅（Phase E）、完整 PUBLISH 属性持久化与 Message Expiry（Phase D）、增强认证（Phase F）。
 - 服务端可配置关闭通配符/订阅标识符（本阶段固定为支持）。
 - `jmqx-client` 的订阅选项 API。
-- 离线队列持久化 Subscription Identifier（见 §13 残余）。
+- Subscription Identifier 跨进程重启的持久化（见 §13 残余）。
 
 ## 2. 架构与状态模型
 
@@ -158,7 +158,7 @@ static List<Delivery> plan(Set<SubscribeTopic> matches,
 - `PublishProcessor` QoS0/QoS1 扇出（含定向投递 `send(clientId, ...)`，先按目标 clientId 过滤匹配集再走 plan）。
 - `CommonProcessor` PUBREL 的 QoS2 扇出：`pmsg` 为缓存源消息，plan 后逐 Delivery 发送；`pmsg` 释放纪律不变。
 - `DefaultSessionManager.publishWill`：发布者 clientId = will 所属会话 clientId；`publishRetain = will.isRetain()`；RAP 任一规则生效；No Local 可抑制自遗愿。离线订阅者保持现有“不下发 Will”的行为。
-- 离线会话（普通 PUBLISH）：每会话只保存一条合并后的 `SessionMessage`（packetId 0）；Subscription Identifier 不入离线队列（§13）。
+- 离线会话（普通 PUBLISH）：每会话只保存一条合并后的 `SessionMessage`（packetId 0）；Subscription Identifier 随 `SessionMessage` 在内存中保留并随离线回放下发，跨进程重启不持久化（见 §13）。
 
 ### 5.4 消息构建
 
@@ -229,13 +229,29 @@ static List<Delivery> plan(Set<SubscribeTopic> matches,
 
 - `mvn -pl jmqx-broker test`、`-Djmqx.network.tests=true`、`-Djmqx.integration.tests=true` 全绿；
 - client IT 全绿；
-- `MqttLoadBenchmarkTest` ≥ Phase C 前基线 90%：baseline 3 次 3130/4879/5081，中位数 4879 msg/s；HEAD 3 次 5282/4550/3648，中位数 4550 msg/s；ratio 93.26%（要求 ≥90%）；
+- `MqttLoadBenchmarkTest` ≥ Phase C 前基线 90%（2026-12-05）：
+  - 参数：`subs=10`、`pubs=1`、`messages=5000`、`payload=32B`、`port=18830`；
+  - 方式：先在基线 `f0364ef` 临时 worktree 跑 3 次，再在 HEAD `322453b` 跑 3 次，取中位数；
+  - 环境：`Darwin 27.2.0 arm64`、OpenJDK `17.0.17` LTS、Apple M1 Max；
+  - 原始值：基线 3130/4879/5081（中位数 4879 msg/s），HEAD 5282/4550/3648（中位数 4550 msg/s）；
+  - 结论：ratio 93.26%（≥90%，不回退）；最好值 5282/5081 = 103.96%，均值比约 103.0%；单轮方差较大，按约定中位数口径判定；
 - 验收清单：
   - [x] No Local / RAP / Retain Handling 有测试闭环；
   - [x] Subscription Identifier 有测试闭环；
   - [x] 重叠订阅合并语义有测试闭环；
   - [x] CONNACK Wildcard / Subscription Identifier Available 正确；
   - [x] v3 兼容性测试通过。
+
+### 10.4 回归执行记录（2026-12-05）
+
+| 命令 | Tests run | Failures | Errors | Skipped | 结果 |
+| --- | --- | --- | --- | --- | --- |
+| `mvn -pl jmqx-broker test` | 295 | 0 | 0 | 56 | SUCCESS |
+| `mvn -pl jmqx-broker -Djmqx.network.tests=true test` | 295 | 0 | 0 | 7 | SUCCESS（复跑） |
+| `mvn -pl jmqx-broker -Djmqx.integration.tests=true test` | 295 | 0 | 0 | 50 | SUCCESS；BootstrapTest 4、MassiveConnectionTest 1、BrokerStressTest 1 通过 |
+| `mvn -pl jmqx-client -am -Djmqx.integration.tests=true test` | broker 295（50 skipped）+ client 41 | 0 | 0 | 50 + 0 | SUCCESS |
+
+网络套件首跑 `Mqtt5SubscriptionOptionsTest.retainHandlingControlsRetainedDelivery` 出现 1 个 `ChannelBindException`（`randomPort()` 端口探测与绑定之间的 TOCTOU 竞争）；单独复跑该类 9/9、全量复跑全绿。属既有测试模式的环境性竞争，非本阶段产品缺陷，未改代码。
 
 ## 11. 文件影响（预估）
 
