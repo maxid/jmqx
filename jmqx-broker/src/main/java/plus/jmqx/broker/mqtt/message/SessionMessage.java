@@ -13,7 +13,9 @@ import plus.jmqx.broker.mqtt.channel.MqttSession;
 import plus.jmqx.broker.mqtt.util.JacksonUtil;
 import plus.jmqx.broker.mqtt.util.MessageUtils;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Optional;
 
 /**
@@ -40,7 +42,14 @@ public class SessionMessage {
     private String userProperties;
 
     /**
+     * 订阅标识列表（MQTT 5）；无标识时为 null 或空列表
+     */
+    private List<Integer> subscriptionIdentifiers;
+
+    /**
      * 根据客户端 ID 和 MQTT 发布消息构建会话消息
+     * <p>
+     * 保留 RETAIN 标志、用户属性与全部 Subscription Identifier；属性缺省时不抛 NPE。
      *
      * @param clientId 客户端 ID
      * @param message  MQTT 发布消息
@@ -48,15 +57,23 @@ public class SessionMessage {
      */
     public static SessionMessage of(String clientId, MqttPublishMessage message) {
         MqttPublishVariableHeader header = message.variableHeader();
+        MqttProperties properties = header.properties();
+        List<Integer> subscriptionIdentifiers = new ArrayList<>();
+        if (properties != null) {
+            for (MqttProperties.MqttProperty<?> property : properties.getProperties(
+                    MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value())) {
+                subscriptionIdentifiers.add(((MqttProperties.IntegerProperty) property).value());
+            }
+        }
         return SessionMessage.builder()
                 .clientId(clientId)
                 .topic(header.topicName())
                 .qos(message.fixedHeader().qosLevel().value())
                 .retain(message.fixedHeader().isRetain())
                 .body(MessageUtils.copyByteBuf(message.payload()))
-                .userProperties(JacksonUtil.map2Json(Optional.ofNullable(header
-                                .properties()
-                                .getProperties(MqttProperties.MqttPropertyType.USER_PROPERTY.value()))
+                .userProperties(JacksonUtil.map2Json(Optional.ofNullable(properties)
+                                .map(props -> props.getProperties(
+                                        MqttProperties.MqttPropertyType.USER_PROPERTY.value()))
                         .map(list -> {
                             HashMap<String, String> propertiesMap = new HashMap<>(list.size());
                             list.forEach(property -> {
@@ -65,9 +82,18 @@ public class SessionMessage {
                             });
                             return propertiesMap;
                         }).orElseGet(HashMap::new)))
+                .subscriptionIdentifiers(subscriptionIdentifiers)
                 .build();
     }
 
+    /**
+     * 构建离线/待发 PUBLISH
+     * <p>
+     * 保留 RETAIN 标志；v5 写入存储的用户属性与 Subscription Identifier，v3 不写属性。
+     *
+     * @param session 会话
+     * @return PUBLISH 消息
+     */
     public MqttPublishMessage toPublishMessage(MqttSession session) {
         int packetId = qos > 0 ? session.generateMessageId() : 0;
         MqttQoS deliveryQos = MqttQoS.valueOf(this.qos);
@@ -77,11 +103,19 @@ public class SessionMessage {
             deliveryQos = MqttQoS.AT_MOST_ONCE;
         }
         if (session.getProtocolVersion() == MqttVersion.MQTT_5.protocolLevel()) {
-            return MqttMessageBuilder.publishMessage(false, deliveryQos, packetId, topic,
-                    PooledByteBufAllocator.DEFAULT.directBuffer().writeBytes(body),
-                    JacksonUtil.json2Map(userProperties, String.class, String.class));
+            MqttProperties properties = new MqttProperties();
+            JacksonUtil.json2Map(userProperties, String.class, String.class)
+                    .forEach((key, value) -> properties.add(new MqttProperties.UserProperty(key, value)));
+            if (subscriptionIdentifiers != null) {
+                for (Integer identifier : subscriptionIdentifiers) {
+                    properties.add(new MqttProperties.IntegerProperty(
+                            MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value(), identifier));
+                }
+            }
+            return MqttMessageBuilder.publishMessage(false, deliveryQos, retain, packetId, topic,
+                    PooledByteBufAllocator.DEFAULT.directBuffer().writeBytes(body), properties);
         }
-        return MqttMessageBuilder.publishMessage(false, deliveryQos, packetId, topic,
+        return MqttMessageBuilder.publishMessage(false, deliveryQos, retain, packetId, topic,
                 PooledByteBufAllocator.DEFAULT.directBuffer().writeBytes(body));
     }
 

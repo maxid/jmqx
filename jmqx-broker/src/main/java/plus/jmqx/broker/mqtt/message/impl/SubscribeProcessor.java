@@ -343,6 +343,11 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
 
     /**
      * 生成保留消息投递计划：按实际主题去重，合并最大授予 QoS 与订阅标识。
+     * <p>
+     * Retain Handling 只决定某条保留消息是否被本次订阅触发，不决定匹配的订阅是否参与
+     * QoS 与订阅标识合并：同一实际主题可被多个 filter 匹配，即使某个 filter 因 RH 被跳过，
+     * 其授予 QoS 与订阅标识仍需计入最终投递。同一 filter 多次出现时以最后一次为准，
+     * 与会话索引/重复 filter 替换语义一致。
      *
      * @param messageRegistry 消息注册中心
      * @param granted         本次授予的订阅
@@ -352,48 +357,57 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
     static List<RetainedDelivery> planRetained(MessageRegistry messageRegistry,
                                                List<GrantedSubscription> granted,
                                                Set<String> newFilters) {
+        // 同一 filter 只保留最后一次授予结果（last wins）
+        Map<String, GrantedSubscription> effective = new LinkedHashMap<>();
+        for (GrantedSubscription entry : granted) {
+            effective.put(entry.topic().getTopicFilter(), entry);
+        }
         Map<String, Integer> maxGranted = new LinkedHashMap<>();
         Map<String, Set<Integer>> identifiers = new LinkedHashMap<>();
         Map<String, RetainMessage> messages = new LinkedHashMap<>();
-        for (GrantedSubscription entry : granted) {
+        Set<String> sendTopics = new LinkedHashSet<>();
+        for (GrantedSubscription entry : effective.values()) {
             String filter = entry.topic().getTopicFilter();
-            if (!shouldSendRetained(entry.subscription(), !newFilters.contains(filter))) {
-                continue;
-            }
+            boolean send = shouldSendRetained(entry.subscription(), !newFilters.contains(filter));
             for (RetainMessage message : messageRegistry.getRetainMessage(filter)) {
                 String topic = message.getTopic();
+                // 无论 RH 是否触发，匹配订阅都参与 QoS 与标识合并
                 maxGranted.merge(topic, entry.subscription().getGrantedQos().value(), Math::max);
                 messages.put(topic, message);
                 Integer identifier = entry.subscription().getSubscriptionIdentifier();
                 if (identifier != null) {
                     identifiers.computeIfAbsent(topic, t -> new LinkedHashSet<>()).add(identifier);
                 }
+                if (send) {
+                    sendTopics.add(topic);
+                }
             }
         }
-        List<RetainedDelivery> deliveries = new ArrayList<>(maxGranted.size());
-        for (Map.Entry<String, Integer> entry : maxGranted.entrySet()) {
-            RetainMessage message = messages.get(entry.getKey());
-            int qos = Math.min(entry.getValue(), message.getQos());
-            deliveries.add(new RetainedDelivery(entry.getKey(), MqttQoS.valueOf(qos),
-                    identifiers.getOrDefault(entry.getKey(), Set.of()), message));
+        List<RetainedDelivery> deliveries = new ArrayList<>(sendTopics.size());
+        for (String topic : sendTopics) {
+            RetainMessage message = messages.get(topic);
+            int qos = Math.min(maxGranted.get(topic), message.getQos());
+            deliveries.add(new RetainedDelivery(topic, MqttQoS.valueOf(qos),
+                    identifiers.getOrDefault(topic, Set.of()), message));
         }
         return deliveries;
     }
 
     /**
-     * 构造 Subscription Identifier 属性（仅 MQTT 5 写入）
+     * 构造 Subscription Identifier 属性（仅 MQTT 5 且非空时写入）
      *
      * @param session     会话
      * @param identifiers 订阅标识集合
-     * @return MQTT 属性
+     * @return MQTT 属性；v3 或空集合时返回 {@link MqttProperties#NO_PROPERTIES}
      */
     private static MqttProperties subscriptionIdentifiers(MqttSession session, Set<Integer> identifiers) {
+        if (session.getProtocolVersion() != MqttVersion.MQTT_5.protocolLevel() || identifiers.isEmpty()) {
+            return MqttProperties.NO_PROPERTIES;
+        }
         MqttProperties properties = new MqttProperties();
-        if (session.getProtocolVersion() == MqttVersion.MQTT_5.protocolLevel()) {
-            for (Integer identifier : identifiers) {
-                properties.add(new MqttProperties.IntegerProperty(
-                        MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value(), identifier));
-            }
+        for (Integer identifier : identifiers) {
+            properties.add(new MqttProperties.IntegerProperty(
+                    MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value(), identifier));
         }
         return properties;
     }
@@ -466,16 +480,6 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
      */
     static int grantedQos(int requested, int maximumQos) {
         return Math.min(requested, maximumQos);
-    }
-
-    /**
-     * 判断 SUBACK reason code 是否为成功授予（0/1/2）
-     *
-     * @param reasonCode reason code（拒绝码为字节符号扩展后的负值）
-     * @return 是否授予成功
-     */
-    static boolean isGrantedReasonCode(int reasonCode) {
-        return reasonCode >= 0 && reasonCode <= 2;
     }
 
 }

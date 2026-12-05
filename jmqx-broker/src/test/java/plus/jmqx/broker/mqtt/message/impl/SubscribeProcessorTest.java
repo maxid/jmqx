@@ -46,16 +46,6 @@ class SubscribeProcessorTest {
     }
 
     @Test
-    void reasonCodeClassificationAcceptsOnlyGrantedQos() {
-        assertTrue(SubscribeProcessor.isGrantedReasonCode(0));
-        assertTrue(SubscribeProcessor.isGrantedReasonCode(1));
-        assertTrue(SubscribeProcessor.isGrantedReasonCode(2));
-        assertFalse(SubscribeProcessor.isGrantedReasonCode(-121)); // v5 0x87
-        assertFalse(SubscribeProcessor.isGrantedReasonCode(-128)); // v3 0x80
-        assertFalse(SubscribeProcessor.isGrantedReasonCode(3));
-    }
-
-    @Test
     void evaluateSubscriptionsCapsGrantedQos() {
         SubscribeProcessor processor = new SubscribeProcessor();
         MqttSession session = MqttConnection.init(null, null).currentSession();

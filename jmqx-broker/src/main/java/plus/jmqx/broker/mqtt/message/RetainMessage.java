@@ -64,17 +64,29 @@ public class RetainMessage {
                 .build();
     }
 
+    /**
+     * 根据保留消息构建 PUBLISH（无附加属性）
+     * <p>
+     * 等价于调用三参数重载并传入 {@code extraProperties = null}。
+     *
+     * @param session  会话
+     * @param topicQos 订阅授予 QoS
+     * @return PUBLISH 消息；RETAIN 标志恒为 1
+     */
     public MqttPublishMessage toPublishMessage(MqttSession session, int topicQos) {
         return toPublishMessage(session, topicQos, null);
     }
 
     /**
-     * 根据 MQTT 发布消息构建保留消息（支持附加属性）
+     * 根据保留消息构建 PUBLISH（支持附加属性）
+     * <p>
+     * 投递 QoS 取订阅授予 QoS 与保留消息 QoS 的较小值；报文 ID 耗尽时降级为 QoS0。
+     * RETAIN 标志恒为 1（保留消息下发语义），v5 在存储的用户属性之后合并附加属性。
      *
      * @param session         会话
      * @param topicQos        订阅授予 QoS
      * @param extraProperties 附加属性（如 Subscription Identifier）；v3 忽略，可空
-     * @return PUBLISH 消息
+     * @return PUBLISH 消息；RETAIN 标志恒为 1
      */
     public MqttPublishMessage toPublishMessage(MqttSession session, int topicQos,
                                                MqttProperties extraProperties) {
@@ -92,10 +104,10 @@ public class RetainMessage {
             if (extraProperties != null) {
                 extraProperties.listAll().forEach(properties::add);
             }
-            return MqttMessageBuilder.publishMessage(false, deliveryQos, retain, packetId, topic,
+            return MqttMessageBuilder.publishMessage(false, deliveryQos, true, packetId, topic,
                     PooledByteBufAllocator.DEFAULT.directBuffer().writeBytes(body), properties);
         }
-        return MqttMessageBuilder.publishMessage(false, deliveryQos, retain, packetId, topic,
+        return MqttMessageBuilder.publishMessage(false, deliveryQos, true, packetId, topic,
                 PooledByteBufAllocator.DEFAULT.directBuffer().writeBytes(body));
     }
 
