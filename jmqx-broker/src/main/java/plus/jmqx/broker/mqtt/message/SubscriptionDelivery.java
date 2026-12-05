@@ -9,6 +9,7 @@ import plus.jmqx.broker.mqtt.topic.SubscribeTopic;
 import plus.jmqx.broker.mqtt.topic.Subscription;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -127,12 +128,19 @@ public final class SubscriptionDelivery {
         if (session.getProtocolVersion() != MqttVersion.MQTT_5.protocolLevel()) {
             return MqttProperties.NO_PROPERTIES;
         }
-        MqttProperties properties = new MqttProperties();
-        if (source != null) {
-            source.listAll().forEach(properties::add);
+        // Netty 4.1.119 的 MqttProperties.isEmpty() 只检查普通属性，
+        // 忽略 subscriptionIds/userProperties 独立存储，故按实际来源判断是否为空
+        Collection<? extends MqttProperties.MqttProperty> sourceProperties =
+                source == null ? List.of() : source.listAll();
+        if (sourceProperties.isEmpty() && identifiers.isEmpty()) {
+            return MqttProperties.NO_PROPERTIES;
         }
-        identifiers.forEach(identifier -> properties.add(new MqttProperties.IntegerProperty(
-                MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value(), identifier)));
-        return properties.isEmpty() ? MqttProperties.NO_PROPERTIES : properties;
+        MqttProperties properties = new MqttProperties();
+        sourceProperties.forEach(properties::add);
+        for (Integer identifier : identifiers) {
+            properties.add(new MqttProperties.IntegerProperty(
+                    MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value(), identifier));
+        }
+        return properties;
     }
 }
