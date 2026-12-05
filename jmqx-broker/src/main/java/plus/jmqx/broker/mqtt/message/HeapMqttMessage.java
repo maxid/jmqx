@@ -1,5 +1,6 @@
 package plus.jmqx.broker.mqtt.message;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -39,9 +40,12 @@ public class HeapMqttMessage {
 
     /**
      * 获取消息关键字段映射
+     * <p>
+     * 仅用于本地逻辑，不参与集群序列化，避免重复写入集群报文。
      *
      * @return 关键字段映射
      */
+    @JsonIgnore
     public Map<String, Object> getKeyMap() {
         Map<String, Object> keys = new HashMap<>(5);
         keys.put("clientId", this.clientId);

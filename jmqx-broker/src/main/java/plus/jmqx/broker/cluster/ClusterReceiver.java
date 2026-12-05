@@ -105,12 +105,20 @@ public class ClusterReceiver {
 
     /**
      * 将集群消息转换为 MQTT 消息
+     * <p>
+     * 「改写剩余秒」与 wrapper timestamp 使用同一发送端接收时刻基准：
+     * 过期时间只在此处按该基准折算一次，下游用 wrapper timestamp 还原时不会再提前扣减，
+     * 最终 send 时再扣一次真实的传输延迟。
      *
      * @param message 集群消息
      * @param event   集群消息类型
      * @return MQTT 消息包装
      */
-    private MessageWrapper<MqttMessage> getMqttMessage(HeapMqttMessage message, ClusterMessage.ClusterEvent event) {
+    static MessageWrapper<MqttMessage> getMqttMessage(HeapMqttMessage message, ClusterMessage.ClusterEvent event) {
+        long receivedAt = message.getTimestamp() > 0 ? message.getTimestamp() : System.currentTimeMillis();
+        MqttProperties properties = message.getProperties() == null
+                ? MqttProperties.NO_PROPERTIES
+                : message.getProperties().toDeliveryProperties(receivedAt, null);
         MessageWrapper<MqttMessage> wrapper = new MessageWrapper<>(MqttMessageBuilder.publishMessage(false,
                 MqttQoS.valueOf(message.getQos()),
                 message.isRetain(),
@@ -119,10 +127,8 @@ public class ClusterReceiver {
                 Unpooled.wrappedBuffer(
                         JacksonUtil.dynamicJson(message.getMessage()).getBytes(StandardCharsets.UTF_8)
                 ),
-                message.getProperties() == null
-                        ? MqttProperties.NO_PROPERTIES
-                        : message.getProperties().toDeliveryProperties(System.currentTimeMillis(), null)),
-                message.getTimestamp() > 0 ? message.getTimestamp() : System.currentTimeMillis(),
+                properties),
+                receivedAt,
                 Boolean.TRUE
         );
         // 设置向指定客户端设备发布消息

@@ -284,6 +284,7 @@ public final class PublishProperties {
         return userProperties;
     }
 
+    @JsonProperty("expiryAtMillis")
     public Long expiryAtMillis() {
         return expiryAtMillis;
     }

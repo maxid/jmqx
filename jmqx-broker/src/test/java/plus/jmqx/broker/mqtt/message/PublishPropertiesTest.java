@@ -6,6 +6,7 @@ import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import io.netty.handler.codec.mqtt.MqttQoS;
 import org.junit.jupiter.api.Test;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
+import plus.jmqx.broker.mqtt.util.JacksonUtil;
 import plus.jmqx.broker.mqtt.util.MessageUtils;
 
 import java.util.ArrayList;
@@ -21,6 +22,7 @@ import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.USER_P
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -231,6 +233,28 @@ class PublishPropertiesTest {
         } finally {
             MessageUtils.safeRelease(message);
         }
+    }
+
+    @Test
+    void jacksonUtilRoundTripsVisibleProperties() {
+        PublishProperties properties = new PublishProperties(
+                1, "application/json", "r/topic", new byte[]{1, 2},
+                List.of(new UserPropertyPair("trace", "a"), new UserPropertyPair("trace", "b")),
+                123456789L, List.of(7));
+
+        String json = JacksonUtil.bean2Json(properties);
+        assertTrue(json.contains("\"expiryAtMillis\":123456789"), json);
+
+        PublishProperties restored = JacksonUtil.json2Bean(json, PublishProperties.class);
+        assertNotNull(restored, json);
+        assertEquals(1, restored.getPayloadFormat());
+        assertEquals("application/json", restored.getContentType());
+        assertEquals("r/topic", restored.getResponseTopic());
+        assertArrayEquals(new byte[]{1, 2}, restored.getCorrelationData());
+        assertEquals(List.of(new UserPropertyPair("trace", "a"),
+                new UserPropertyPair("trace", "b")), restored.getUserProperties());
+        assertEquals(123456789L, restored.expiryAtMillis());
+        assertEquals(List.of(7), restored.getSubscriptionIdentifiers());
     }
 
     @Test

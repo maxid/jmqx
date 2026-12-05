@@ -118,6 +118,45 @@ class ClusterMessageCodecTest {
         assertTrue(decodedProperties.getSubscriptionIdentifiers().isEmpty());
     }
 
+    /**
+     * 订阅标识与 null 属性：后者即使出现在报文中也应安全往返
+     *
+     * @throws Exception 编解码异常
+     */
+    @Test
+    void roundTripsSubscriptionIdentifiersAndNullProperties() throws Exception {
+        PublishProperties properties = new PublishProperties(
+                null, null, null, null, List.of(), null, List.of(3, 9));
+        HeapMqttMessage heap = HeapMqttMessage.builder()
+                .timestamp(2L)
+                .clientId("c3")
+                .topic("t/3")
+                .qos(1)
+                .retain(false)
+                .message("payload")
+                .properties(properties)
+                .build();
+
+        ClusterMessage decodedCluster = assertInstanceOf(ClusterMessage.class,
+                roundTrip(Message.withData(
+                        new ClusterMessage(heap, ClusterMessage.ClusterEvent.PUBLISH)).build()).data());
+        HeapMqttMessage decodedHeap = assertInstanceOf(HeapMqttMessage.class, decodedCluster.getMessage());
+        assertEquals(List.of(3, 9), decodedHeap.getProperties().getSubscriptionIdentifiers());
+
+        HeapMqttMessage withoutProperties = HeapMqttMessage.builder()
+                .timestamp(3L)
+                .clientId("c4")
+                .topic("t/4")
+                .qos(0)
+                .retain(false)
+                .message("payload")
+                .build();
+        ClusterMessage nullCluster = assertInstanceOf(ClusterMessage.class,
+                roundTrip(Message.withData(
+                        new ClusterMessage(withoutProperties, ClusterMessage.ClusterEvent.PUBLISH)).build()).data());
+        assertNull(assertInstanceOf(HeapMqttMessage.class, nullCluster.getMessage()).getProperties());
+    }
+
     private Message roundTrip(Message message) throws Exception {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         codec.serialize(message, out);
