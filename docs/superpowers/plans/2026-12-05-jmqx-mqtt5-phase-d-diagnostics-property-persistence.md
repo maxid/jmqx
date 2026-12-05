@@ -2145,6 +2145,15 @@ git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/MqttMessageBuild
 git commit -m "feat(v5): 控制包构造支持属性与 per-filter 原因码"
 ```
 
+- [ ] **Step 6: 质量审查修复**
+
+1. 测试补 PUBREL fixed header 为 QoS1、UNSUBACK `0x00/0x87`（覆盖 >0x7F）以及 PUBREC/PUBCOMP/SUBACK/DISCONNECT 最小属性断言。
+2. `publishRelMessage` 注释说明不能复用 `ackMessage`（PUBREL 需 QoS1/0x02）。
+3. `unsubAckMessage` Javadoc 标明仅用于 MQTT 5、原因码数量与 filter 数一致、合法码范围。
+4. `disconnectMessage(byte)` 委托新重载；新重载使用已导入的 `MqttMessageBuilders`。
+
+提交：`test(v5): 补控制包原因码与属性构造覆盖`。
+
 ---
 
 ## Task 8: PUBACK/PUBREC/PUBCOMP Reason Code
@@ -2246,7 +2255,8 @@ Expected: 编译失败，方法不存在。
 ```java
     private void sendRejectAck(MqttSession session, MqttConnection source,
                                MqttQoS qos, int packetId, MqttConfiguration config) {
-        if (session.getProtocolVersion() != MqttVersion.MQTT_5.protocolLevel()) {
+        if (session.getProtocolVersion() != MqttVersion.MQTT_5.protocolLevel()
+                || qos == MqttQoS.AT_MOST_ONCE) {
             return;
         }
         MqttProperties diagnostics = ReasonProperties.build(source,
