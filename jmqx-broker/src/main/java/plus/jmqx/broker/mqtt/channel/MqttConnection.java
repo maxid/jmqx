@@ -70,6 +70,10 @@ public class MqttConnection {
     private volatile int           outboundTopicAliasLimit;
     /** 服务端最大 QoS */
     private volatile int           maximumQos = ServerCapabilities.DEFAULT_MAXIMUM_QOS;
+    /** 客户端 Request Problem Information，默认 true */
+    private volatile boolean       requestProblemInformation = true;
+    /** 客户端 Request Response Information，默认 false */
+    private volatile boolean       requestResponseInformation;
     /** 入站 QoS1/2 在途配额计数 */
     @Getter(AccessLevel.NONE)
     private final AtomicInteger    inboundInflight = new AtomicInteger();
@@ -202,6 +206,24 @@ public class MqttConnection {
                 ? ServerCapabilities.DEFAULT_RECEIVE_MAXIMUM
                 : Math.min(clientReceiveMaximum, ServerCapabilities.DEFAULT_RECEIVE_MAXIMUM);
         this.outboundTopicAliasLimit = Math.min(Math.max(0, clientTopicAliasMaximum), caps.topicAliasMaximum());
+    }
+
+    /**
+     * 设置客户端 Request Problem Information
+     *
+     * @param requestProblemInformation 是否允许诊断属性
+     */
+    public void setRequestProblemInformation(boolean requestProblemInformation) {
+        this.requestProblemInformation = requestProblemInformation;
+    }
+
+    /**
+     * 设置客户端 Request Response Information
+     *
+     * @param requestResponseInformation 是否请求 Response Information
+     */
+    public void setRequestResponseInformation(boolean requestResponseInformation) {
+        this.requestResponseInformation = requestResponseInformation;
     }
 
     /**

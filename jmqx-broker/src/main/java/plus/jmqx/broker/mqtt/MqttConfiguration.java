@@ -270,6 +270,26 @@ public class MqttConfiguration implements Configuration {
     private String assignedClientIdPrefix = "jmqx-";
 
     /**
+     * CONNACK Response Information；null 或空表示不下发
+     */
+    private String responseInformation;
+
+    /**
+     * 是否在错误路径附带 Reason String
+     */
+    private Boolean reasonStringEnabled = true;
+
+    /**
+     * 按 reason code 覆盖默认 Reason String
+     */
+    private Map<Integer, String> reasonStrings = new java.util.HashMap<>();
+
+    /**
+     * 控制包附加 User Property
+     */
+    private Map<String, String> serverUserProperties = new java.util.HashMap<>();
+
+    /**
      * 集群配置
      */
     @Data
