@@ -1,11 +1,9 @@
 package plus.jmqx.broker.mqtt;
 
 import io.netty.handler.codec.mqtt.MqttConnAckMessage;
-import io.netty.handler.codec.mqtt.MqttMessage;
 import io.netty.handler.codec.mqtt.MqttProperties;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import io.netty.handler.codec.mqtt.MqttQoS;
-import io.netty.handler.codec.mqtt.MqttSubAckMessage;
 import io.netty.handler.codec.mqtt.MqttSubscriptionOption;
 import io.netty.handler.codec.mqtt.MqttVersion;
 import io.netty.util.ReferenceCountUtil;
@@ -23,13 +21,16 @@ import java.io.IOException;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER;
 import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER_AVAILABLE;
 import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.WILDCARD_SUBSCRIPTION_AVAILABLE;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -78,7 +79,17 @@ class Mqtt5SubscriptionOptionsTest {
     }
 
     private static int intProperty(MqttProperties properties, MqttProperties.MqttPropertyType type) {
-        return ((MqttProperties.IntegerProperty) properties.getProperty(type.value())).value();
+        MqttProperties.MqttProperty<?> property = properties.getProperty(type.value());
+        assertNotNull(property, "missing property: " + type);
+        return assertInstanceOf(MqttProperties.IntegerProperty.class, property,
+                "not an integer property: " + type).value();
+    }
+
+    private static Set<Integer> subscriptionIdentifiers(MqttPublishMessage message) {
+        return message.variableHeader().properties()
+                .getProperties(SUBSCRIPTION_IDENTIFIER.value()).stream()
+                .map(property -> ((MqttProperties.IntegerProperty) property).value())
+                .collect(Collectors.toSet());
     }
 
     private static MqttSession findSession(MqttConfiguration config, String clientId) {
@@ -130,8 +141,7 @@ class Mqtt5SubscriptionOptionsTest {
             MqttPublishMessage received = receivePayload(subscriber, "one");
             try {
                 assertEquals(MqttQoS.AT_LEAST_ONCE, received.fixedHeader().qosLevel());
-                assertEquals(2, received.variableHeader().properties()
-                        .getProperties(SUBSCRIPTION_IDENTIFIER.value()).size());
+                assertEquals(Set.of(1, 2), subscriptionIdentifiers(received));
             } finally {
                 ReferenceCountUtil.release(received);
             }
@@ -323,6 +333,7 @@ class Mqtt5SubscriptionOptionsTest {
                 MqttPublishMessage received = receivePayload(resumed, "off-msg");
                 try {
                     assertEquals(MqttQoS.AT_LEAST_ONCE, received.fixedHeader().qosLevel());
+                    assertEquals(Set.of(1, 2), subscriptionIdentifiers(received));
                 } finally {
                     ReferenceCountUtil.release(received);
                 }

@@ -18,6 +18,7 @@ import io.netty.handler.codec.mqtt.MqttProperties;
 import io.netty.handler.codec.mqtt.MqttPubAckMessage;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import io.netty.handler.codec.mqtt.MqttPublishVariableHeader;
+import io.netty.handler.codec.mqtt.MqttPubReplyMessageVariableHeader;
 import io.netty.handler.codec.mqtt.MqttQoS;
 import io.netty.handler.codec.mqtt.MqttSubAckMessage;
 import io.netty.handler.codec.mqtt.MqttSubscribeMessage;
@@ -260,6 +261,7 @@ public final class RawMqttClient implements AutoCloseable {
         if (pubRec == null) {
             throw new IllegalStateException("PUBREC timeout: " + messageId);
         }
+        assertAckSuccess(pubRec, "PUBREC", messageId);
         MqttMessage pubRel = new MqttMessage(
                 new MqttFixedHeader(MqttMessageType.PUBREL, false, MqttQoS.AT_LEAST_ONCE, false, 2),
                 MqttMessageIdVariableHeader.from(messageId));
@@ -270,7 +272,17 @@ public final class RawMqttClient implements AutoCloseable {
         if (pubComp == null) {
             throw new IllegalStateException("PUBCOMP timeout: " + messageId);
         }
+        assertAckSuccess(pubComp, "PUBCOMP", messageId);
         return messageId;
+    }
+
+    private static void assertAckSuccess(MqttMessage ack, String type, int messageId) {
+        if (ack.variableHeader() instanceof MqttPubReplyMessageVariableHeader reply) {
+            int reason = reply.reasonCode() & 0xFF;
+            if (reason >= 0x80) {
+                throw new IllegalStateException(type + " failed: messageId=" + messageId + ", reason=" + reason);
+            }
+        }
     }
 
     public void awaitPubAck(int messageId) {
@@ -280,12 +292,7 @@ public final class RawMqttClient implements AutoCloseable {
         if (ack == null) {
             throw new IllegalStateException("PUBACK timeout: " + messageId);
         }
-        if (ack.variableHeader() instanceof io.netty.handler.codec.mqtt.MqttPubReplyMessageVariableHeader reply) {
-            int reason = reply.reasonCode() & 0xFF;
-            if (reason >= 0x80) {
-                throw new IllegalStateException("PUBACK failed: messageId=" + messageId + ", reason=" + reason);
-            }
-        }
+        assertAckSuccess(ack, "PUBACK", messageId);
     }
 
     public MqttPublishMessage awaitPublish(Duration timeout) {
