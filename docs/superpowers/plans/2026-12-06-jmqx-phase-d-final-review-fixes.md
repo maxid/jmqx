@@ -4,7 +4,7 @@
 
 **Goal:** 修复 Phase D 跨模块终审发现的集群属性编解码、扩散顺序、QoS2 接受顺序与诊断属性缺口，使 Phase D 的集群/诊断承诺真正闭环。
 
-**Architecture:** 集群消息改用显式 `PublishProperties` 值对象承载属性（可 Jackson 往返）；集群扩散从 `MessageProxy` 前移到 ACL/协议校验通过后的 `PublishProcessor.processAuthorized` 成功分支；QoS2 的保留写入与 `onPublish` 移到缓存成功之后；所有主动 DISCONNECT/SUBACK 接入 `ReasonProperties`。
+**Architecture:** 集群消息改用显式 `PublishProperties` 值对象承载属性（可 Jackson 往返）；集群扩散从 `MessageProxy` 后移到 ACL/协议校验通过后的 `PublishProcessor.processAuthorized` 成功分支；QoS2 的保留写入与 `onPublish` 移到缓存成功之后；所有主动 DISCONNECT/SUBACK 接入 `ReasonProperties`。
 
 **Tech Stack:** Java 17、Netty 4.1.119、Jackson、scalecube、JUnit 5、Maven。
 
@@ -65,7 +65,7 @@ git commit -m "fix(v5): 集群消息改用可序列化的 PublishProperties"
 
 ---
 
-## Task 15: 集群扩散前移到授权之后，QoS2 接受顺序修正
+## Task 15: 集群扩散后移到授权之后，QoS2 接受顺序修正
 
 **Files:**
 - Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/impl/PublishProcessor.java`

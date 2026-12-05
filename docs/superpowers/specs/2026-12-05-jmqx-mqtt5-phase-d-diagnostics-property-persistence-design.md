@@ -170,7 +170,7 @@ record Qos2CacheEntry(MqttPublishMessage message, Long expiryAtMillis) {}
 
 - `HeapMqttMessage.properties` 已改为 `PublishProperties` 值对象（不再直接承载 Netty `MqttProperties`），经 Jackson `@JsonCreator`/`@JsonProperty` 完成序列化与反序列化；`payloadFormat`、`contentType`、`responseTopic`、`correlationData`、重复且有序的 `userProperties`、`expiryAtMillis`、`subscriptionIdentifiers` 均可往返。
 - `HeapMqttMessage.timestamp` 表示发布时刻；`properties` 携带完整属性。
-- 发送端 `MessageProxy` 以 `PublishProperties.fromPublish(..., timestamp)` 构造属性，并剥离发布端 Subscription Identifier（`withSubscriptionIdentifiers(List.of())`），集群消息不携带发布端 SID。
+- 发送端在 `PublishProcessor.processAuthorized` 以 `PublishProperties.fromPublish(..., timestamp)` 构造属性，并由 `PublishProcessor.spreadCluster` 剥离发布端 Subscription Identifier（`withSubscriptionIdentifiers(List.of())`）后构建 `HeapMqttMessage`；`MessageProxy` 不再承担集群扩散。集群消息不携带发布端 SID。
 - 接收端 `ClusterReceiver` 用 `toDeliveryProperties(receivedAt, null)` 按绝对 deadline 回填剩余秒，不重新起算 interval；`expiryAtMillis` 只按传输延迟扣减一次。
 - 若 `timestamp` 缺失（0），按当前时间处理并记录一次调试日志。
 
@@ -235,9 +235,9 @@ static MqttProperties build(MqttConnection connection, int reasonCode,
 - `CommonProcessor` PUBREL：无缓存回 PUBCOMP `0x92`；有缓存回 `0x00`。
 - `UnsubscribeProcessor`：先查询订阅是否存在，再删除；按 filter 生成 reason codes；v5 使用新 UNSUBACK 形态。
 - `ConnectProcessor`：CONNACK 失败路径附带 Reason String/User Property；解析并保存 `Request Problem Information`、`Request Response Information`。
-- 服务端主动 DISCONNECT（协议错误、QoS 不支持、Receive Maximum 超限、decode 失败、Topic Alias 非法、takeover）：使用 `ReasonProperties.buildAlways(...)` 构造诊断属性后经 `closeWithDisconnect` 下发，**不受** `Request Problem Information` 抑制。
+- 服务端主动 DISCONNECT（协议错误、QoS 不支持、Receive Maximum 超限、decode 失败、Topic Alias 非法、takeover）：使用 `ReasonProperties.buildAlways(...)` 构造诊断属性后经 `closeWithDisconnect` 或 `writeAndClose(MqttMessageBuilder.disconnectMessage(...))` 下发，**不受** `Request Problem Information` 抑制。
 - SUBACK 拒绝：`SubscribeProcessor` 使用 `ReasonProperties.build(connection, version, denyReasonCode, config)` 构造诊断属性（如 `0x87` Not authorized），**受** `Request Problem Information` 控制，RPI=0 时抑制。
-- PUBACK/PUBREC/PUBREL/PUBCOMP/UNSUBACK 的错误路径同样接入 `ReasonProperties`；成功路径不带诊断。
+- `PUBACK/PUBREC/PUBREL/PUBCOMP` 的错误路径同样接入 `ReasonProperties`；`UNSUBACK` 仅回逐 filter reason code（`0x00`/`0x11`），不带诊断属性；成功路径不带诊断。
 
 ## 7. Request/Response
 
@@ -377,6 +377,7 @@ static MqttProperties build(MqttConnection connection, int reasonCode,
 - Will Response Topic 目前未做空/通配符校验。
 - 带诊断的 DISCONNECT/SUBACK/PUBACK 等未校验客户端 Maximum Packet Size（与 CONNACK 不同，属既有系统性缺口）。
 - 集群节点时钟偏差会影响绝对 deadline（既有设计取舍）。
+- Will 仅在本地节点按在线订阅者 fan-out，不参与集群扩散。
 
 ## 12. 实现拆分建议
 
