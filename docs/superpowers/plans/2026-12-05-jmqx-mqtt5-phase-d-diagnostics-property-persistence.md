@@ -1758,6 +1758,18 @@ git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/registry/impl/DefaultMes
 git commit -m "feat(v5): 过期清理、PUBREL 与 Will 接入属性模型"
 ```
 
+- [ ] **Step 10: 质量审查修复**
+
+1. `saveRetainMessage` 容量满时先 `sweepExpiredRetained(now)`，再复查容量；清理项记录 `message_expired`。
+2. `saveSessionMessage`/`saveRetainMessage` 入队/落库侧过期丢弃也记录 `message_expired`。
+3. `CommonProcessor` 在 `cachedExpiryAt == null` 时保留 `fromPublish` 解析出的 expiry，避免双参缓存路径丢失过期时间。
+4. `DefaultSessionManager.publishWill`：删除未使用 `Map` import；`expired` 时跳过在线扇出并记 `message_expired`；`recordWillPublished()` 移入 `finally` 且仅在 `!expired` 时记录（无订阅者的 retained Will 也计数）。
+5. `DefaultSessionManagerTest` 增加 payloadFormat/correlationData/userProperty 断言，放宽剩余时间断言。
+6. `DefaultMessageRegistryTest` 增加通配符读取清理用例。
+7. PUBREL 过期路径的端到端覆盖放到 Task 12 网络用例（本阶段无 CommonProcessor 测试基建）。
+
+提交：`fix(v5): 加固保留消息回收与过期 Will 语义`（Task 5 的 6 个文件）。
+
 ---
 
 ## Task 6: 配置、连接级标志与 `ReasonProperties`
