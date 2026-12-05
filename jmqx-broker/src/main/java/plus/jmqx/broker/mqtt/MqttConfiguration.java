@@ -8,6 +8,7 @@ import lombok.NoArgsConstructor;
 import plus.jmqx.broker.config.Configuration;
 import plus.jmqx.broker.config.ConnectMode;
 
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -270,24 +271,25 @@ public class MqttConfiguration implements Configuration {
     private String assignedClientIdPrefix = "jmqx-";
 
     /**
-     * CONNACK Response Information；null 或空表示不下发
+     * CONNACK Response Information；null 或空表示不下发；
+     * 由 ConnectProcessor 直接在成功 CONNACK 构造，不经过 ReasonProperties
      */
     private String responseInformation;
 
     /**
      * 是否在错误路径附带 Reason String
      */
-    private Boolean reasonStringEnabled = true;
+    private boolean reasonStringEnabled = true;
 
     /**
      * 按 reason code 覆盖默认 Reason String
      */
-    private Map<Integer, String> reasonStrings = new java.util.HashMap<>();
+    private Map<Integer, String> reasonStrings = new LinkedHashMap<>();
 
     /**
      * 控制包附加 User Property
      */
-    private Map<String, String> serverUserProperties = new java.util.HashMap<>();
+    private Map<String, String> serverUserProperties = new LinkedHashMap<>();
 
     /**
      * 集群配置
