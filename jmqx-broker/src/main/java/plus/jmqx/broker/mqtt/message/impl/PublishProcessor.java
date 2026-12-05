@@ -387,9 +387,10 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
         TopicRegistry topicRegistry = context.getTopicRegistry();
         MessageRegistry messageRegistry = context.getMessageRegistry();
         Set<SubscribeTopic> topics = topicRegistry.getSubscribesByTopic(header.topicName(), message.fixedHeader().qosLevel());
-        // 集群节点消息仅在本地投递，不再扩散
+        // 集群节点消息仅在本地投递；服务端 API（ClusterSession + clustered=false）仍需扩散
         if (Boolean.TRUE.equals(session.getIsCluster())) {
             acceptPublish(wrapper, message, session, context, publishProperties);
+            spreadCluster(wrapper, message, session, context, publishProperties);
             send(topics, null, message, messageRegistry, publishProperties, expiryAtMillis);
             return;
         }
@@ -453,7 +454,9 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
     private void spreadCluster(MessageWrapper<MqttPublishMessage> wrapper, MqttPublishMessage message,
                                MqttSession session, ReceiveContext<?> context,
                                PublishProperties publishProperties) {
-        if (Boolean.TRUE.equals(wrapper.getClustered()) || Boolean.TRUE.equals(session.getIsCluster())) {
+        // 仅真正的集群来源（ClusterReceiver 置 clustered=true）不再二次扩散；
+        // 服务端 API 使用 ClusterSession 但 clustered=false，仍需扩散到其他节点。
+        if (Boolean.TRUE.equals(wrapper.getClustered())) {
             return;
         }
         if (!context.getConfiguration().getClusterConfig().isEnabled()) {

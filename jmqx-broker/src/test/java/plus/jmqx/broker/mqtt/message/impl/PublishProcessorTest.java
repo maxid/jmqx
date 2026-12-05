@@ -23,6 +23,7 @@ import plus.jmqx.broker.acl.AclManager;
 import plus.jmqx.broker.cluster.ClusterMessage;
 import plus.jmqx.broker.cluster.ClusterNode;
 import plus.jmqx.broker.cluster.ClusterRegistry;
+import plus.jmqx.broker.cluster.ClusterSession;
 import plus.jmqx.broker.cluster.ClusterStatus;
 import plus.jmqx.broker.mqtt.MqttConfiguration;
 import plus.jmqx.broker.mqtt.channel.MqttConnection;
@@ -43,6 +44,7 @@ import plus.jmqx.broker.mqtt.registry.SessionRegistry;
 import plus.jmqx.broker.mqtt.registry.TopicRegistry;
 import plus.jmqx.broker.mqtt.registry.impl.DefaultMessageRegistry;
 import plus.jmqx.broker.mqtt.registry.impl.DefaultTopicRegistry;
+import plus.jmqx.broker.mqtt.registry.impl.Event;
 import plus.jmqx.broker.mqtt.session.ServerCapabilities;
 import plus.jmqx.broker.mqtt.topic.SubscribeTopic;
 import plus.jmqx.broker.mqtt.util.MessageUtils;
@@ -534,6 +536,105 @@ class PublishProcessorTest {
         }
     }
 
+    @Test
+    void serverApiBroadcastSpreadsWithClusterSession() {
+        TestContext context = new TestContext(true);
+        MqttPublishMessage message = publish(MqttQoS.AT_LEAST_ONCE, 0, "t/api", false);
+        MessageWrapper<MqttPublishMessage> wrapper = new MessageWrapper<>(
+                message, System.currentTimeMillis(), false);
+        try {
+            context.processor().process(wrapper, ClusterSession.DEFAULT_CLUSTER_SESSION, view(context));
+            assertEquals(1, context.clusterRegistry().spread.size());
+            ClusterMessage clusterMessage = context.clusterRegistry().spread.get(0);
+            assertEquals(ClusterMessage.ClusterEvent.PUBLISH, clusterMessage.getClusterEvent());
+            assertEquals("t/api", ((HeapMqttMessage) clusterMessage.getMessage()).getTopic());
+        } finally {
+            MessageUtils.safeRelease(message);
+            context.close();
+        }
+    }
+
+    @Test
+    void serverApiTargetedPublishSpreadsWithTargetId() {
+        TestContext context = new TestContext(true);
+        MqttPublishMessage message = publish(MqttQoS.AT_LEAST_ONCE, 0, "t/api/target", false);
+        MessageWrapper<MqttPublishMessage> wrapper = new MessageWrapper<>(
+                message, System.currentTimeMillis(), false);
+        wrapper.setClientId("target");
+        try {
+            context.processor().process(wrapper, ClusterSession.wrapClientId("target"), view(context));
+            assertEquals(1, context.clusterRegistry().spread.size());
+            ClusterMessage clusterMessage = context.clusterRegistry().spread.get(0);
+            assertEquals(ClusterMessage.ClusterEvent.PUBLISH_TARGET, clusterMessage.getClusterEvent());
+            assertEquals("target", ((HeapMqttMessage) clusterMessage.getMessage()).getClientId());
+        } finally {
+            MessageUtils.safeRelease(message);
+            context.close();
+        }
+    }
+
+    @Test
+    void clusterOriginatedBroadcastDoesNotSpreadAgain() {
+        TestContext context = new TestContext(true);
+        MqttPublishMessage message = publish(MqttQoS.AT_LEAST_ONCE, 0, "t/cluster", false);
+        MessageWrapper<MqttPublishMessage> wrapper = new MessageWrapper<>(
+                message, System.currentTimeMillis(), true);
+        try {
+            context.processor().process(wrapper, ClusterSession.DEFAULT_CLUSTER_SESSION, view(context));
+            assertTrue(context.clusterRegistry().spread.isEmpty());
+            assertEquals(0, context.publishedCount());
+        } finally {
+            MessageUtils.safeRelease(message);
+            context.close();
+        }
+    }
+
+    @Test
+    void clusterOriginatedTargetedMessageDoesNotSpreadAgain() {
+        TestContext context = new TestContext(true);
+        MqttPublishMessage message = publish(MqttQoS.AT_LEAST_ONCE, 0, "t/cluster/target", false);
+        MessageWrapper<MqttPublishMessage> wrapper = new MessageWrapper<>(
+                message, System.currentTimeMillis(), true);
+        wrapper.setClientId("target");
+        try {
+            context.processor().process(wrapper, ClusterSession.wrapClientId("target"), view(context));
+            assertTrue(context.clusterRegistry().spread.isEmpty());
+        } finally {
+            MessageUtils.safeRelease(message);
+            context.close();
+        }
+    }
+
+    @Test
+    void disabledClusterDoesNotSpreadServerApiPublish() {
+        TestContext context = new TestContext(true, false);
+        MqttPublishMessage message = publish(MqttQoS.AT_LEAST_ONCE, 0, "t/api", false);
+        MessageWrapper<MqttPublishMessage> wrapper = new MessageWrapper<>(
+                message, System.currentTimeMillis(), false);
+        try {
+            context.processor().process(wrapper, ClusterSession.DEFAULT_CLUSTER_SESSION, view(context));
+            assertTrue(context.clusterRegistry().spread.isEmpty());
+        } finally {
+            MessageUtils.safeRelease(message);
+            context.close();
+        }
+    }
+
+    @Test
+    void eventTopicsDoNotTriggerPublishCallback() {
+        TestContext context = new TestContext(true);
+        MqttPublishMessage message = publish(MqttQoS.AT_MOST_ONCE, 0, Event.CONNECT.topicName(), false);
+        MessageWrapper<MqttPublishMessage> wrapper = new MessageWrapper<>(
+                message, System.currentTimeMillis(), false);
+        try {
+            context.processor().process(wrapper, ClusterSession.DEFAULT_CLUSTER_SESSION, view(context));
+            assertEquals(0, context.publishedCount());
+        } finally {
+            MessageUtils.safeRelease(message);
+            context.close();
+        }
+    }
+
     private static MqttPublishMessage publish(MqttQoS qos, int packetId, String topic, boolean retain) {
         return MqttMessageBuilder.publishMessage(false, qos, retain, packetId, topic,
                 Unpooled.wrappedBuffer(new byte[]{1, 2, 3}), new MqttProperties());
@@ -732,10 +833,14 @@ class PublishProcessorTest {
         private       int                publishedCount;
 
         private TestContext(boolean aclAllowed) {
+            this(aclAllowed, true);
+        }
+
+        private TestContext(boolean aclAllowed, boolean clusterEnabled) {
             this.namespace = "test-ns-" + UUID.randomUUID();
             this.node = "test-node-" + UUID.randomUUID();
             this.config = new MqttConfiguration();
-            config.getClusterConfig().setEnabled(true);
+            config.getClusterConfig().setEnabled(clusterEnabled);
             config.getClusterConfig().setNamespace(namespace);
             config.getClusterConfig().setNode(node);
             this.aclExecutor = new AclExecutor(new AclManager() {
