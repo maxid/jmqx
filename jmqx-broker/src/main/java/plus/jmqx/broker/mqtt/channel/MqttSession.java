@@ -13,6 +13,7 @@ import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
 import plus.jmqx.broker.metrics.MetricsManagerHolder;
 import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
+import plus.jmqx.broker.mqtt.message.PublishProperties;
 import plus.jmqx.broker.mqtt.message.SessionMessage;
 import plus.jmqx.broker.mqtt.retry.TimeAckManager;
 import plus.jmqx.broker.mqtt.session.ConnectRequest;
@@ -108,7 +109,7 @@ public class MqttSession {
     private transient volatile AtomicInteger atomicInteger;
 
     @JsonIgnore
-    private transient volatile Map<Integer, MqttPublishMessage> qos2MsgCache;
+    private transient volatile Map<Integer, Qos2CacheEntry> qos2MsgCache;
 
     /**
      * QoS2 飞行消息上限（0=不限制）
@@ -560,20 +561,26 @@ public class MqttSession {
     }
 
     /**
-     * 缓存 QoS 2 消息
+     * QoS2 缓存条目
      *
-     * @param messageId      消息 ID
-     * @param publishMessage 发布消息
-     * @return true 缓存成功，false 缓存已满拒绝
+     * @param message        发布消息
+     * @param expiryAtMillis 绝对过期时间；null=不过期
      */
+    public record Qos2CacheEntry(MqttPublishMessage message, Long expiryAtMillis) {
+    }
+
     public boolean cacheQos2Msg(int messageId, MqttPublishMessage publishMessage) {
+        return cacheQos2Msg(messageId, publishMessage, null);
+    }
+
+    public boolean cacheQos2Msg(int messageId, MqttPublishMessage publishMessage, Long expiryAtMillis) {
         if (maxInflightQos2 > 0 && qos2MsgCache.size() >= maxInflightQos2) {
             log.warn("QoS2 inflight limit reached for [{}], max={}, dropping msgId={}",
                     clientId, maxInflightQos2, messageId);
             MessageUtils.safeRelease(publishMessage);
             return false;
         }
-        qos2MsgCache.put(messageId, publishMessage);
+        qos2MsgCache.put(messageId, new Qos2CacheEntry(publishMessage, expiryAtMillis));
         return true;
     }
 
@@ -591,9 +598,20 @@ public class MqttSession {
      * 从缓存中移除 QoS 2 消息
      *
      * @param messageId 消息 ID
-     * @return 发布消息
+     * @return 发布消息；不存在返回 null
      */
     public MqttPublishMessage removeQos2Msg(int messageId) {
+        Qos2CacheEntry entry = qos2MsgCache.remove(messageId);
+        return entry == null ? null : entry.message();
+    }
+
+    /**
+     * 从缓存中移除 QoS 2 条目（含过期时间）
+     *
+     * @param messageId 消息 ID
+     * @return 缓存条目；不存在返回 null
+     */
+    public Qos2CacheEntry removeQos2CacheEntry(int messageId) {
         return qos2MsgCache.remove(messageId);
     }
 
@@ -752,7 +770,7 @@ public class MqttSession {
             this.clearReplyMessage();
         }
         if (this.qos2MsgCache != null) {
-            this.qos2MsgCache.values().forEach(MessageUtils::safeRelease);
+            this.qos2MsgCache.values().forEach(entry -> MessageUtils.safeRelease(entry.message()));
             this.qos2MsgCache.clear();
         }
         MqttConnection current = this.mqttConnection;
@@ -789,7 +807,7 @@ public class MqttSession {
 
         private long delaySeconds;
 
-        private int messageExpiryInterval;
+        private Integer messageExpiryInterval;
 
         private Byte payloadFormat;
 
@@ -800,6 +818,16 @@ public class MqttSession {
         private byte[] correlationData;
 
         private Map<String, String> userProperties;
+
+        /**
+         * 转换为可持久化属性（过期从实际发布时刻起算）
+         *
+         * @param publishedAtMillis 发布时刻
+         * @return 属性对象
+         */
+        public PublishProperties toPublishProperties(long publishedAtMillis) {
+            return PublishProperties.fromWill(this, publishedAtMillis);
+        }
 
     }
 

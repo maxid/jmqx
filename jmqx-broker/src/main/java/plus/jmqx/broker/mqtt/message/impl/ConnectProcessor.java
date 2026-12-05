@@ -371,7 +371,7 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
                 .delaySeconds(Optional.ofNullable(MqttPropertiesUtils.getUnsignedInt(properties,
                         MqttProperties.MqttPropertyType.WILL_DELAY_INTERVAL)).orElse(0L))
                 .messageExpiryInterval(MqttPropertiesUtils.getInt(properties,
-                        MqttProperties.MqttPropertyType.PUBLICATION_EXPIRY_INTERVAL, 0))
+                        MqttProperties.MqttPropertyType.PUBLICATION_EXPIRY_INTERVAL))
                 .payloadFormat(MqttPropertiesUtils.getByte(properties,
                         MqttProperties.MqttPropertyType.PAYLOAD_FORMAT_INDICATOR))
                 .contentType(MqttPropertiesUtils.getString(properties,

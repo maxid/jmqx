@@ -130,6 +130,20 @@ class PublishPropertiesTest {
     }
 
     @Test
+    void willExpiryDistinguishesAbsentFromZero() {
+        MqttSession.Will absent = MqttSession.Will.builder()
+                .willTopic("w/t")
+                .build();
+        assertNull(PublishProperties.fromWill(absent, 1000L).expiryAtMillis());
+
+        MqttSession.Will zero = MqttSession.Will.builder()
+                .willTopic("w/t")
+                .messageExpiryInterval(0)
+                .build();
+        assertEquals(1000L, PublishProperties.fromWill(zero, 1000L).expiryAtMillis());
+    }
+
+    @Test
     void deliveryCorrelationDataDoesNotExposeInternalArray() {
         MqttProperties properties = new MqttProperties();
         properties.add(new MqttProperties.BinaryProperty(CORRELATION_DATA.value(), new byte[]{1, 2}));

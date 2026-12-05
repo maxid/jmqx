@@ -486,7 +486,7 @@ public class DefaultSessionManager implements SessionManager {
 
     private MqttProperties willProperties(MqttSession.Will will) {
         MqttProperties properties = new MqttProperties();
-        if (will.getMessageExpiryInterval() != 0) {
+        if (will.getMessageExpiryInterval() != null) {
             properties.add(new MqttProperties.IntegerProperty(
                     MqttProperties.MqttPropertyType.PUBLICATION_EXPIRY_INTERVAL.value(),
                     will.getMessageExpiryInterval()));
