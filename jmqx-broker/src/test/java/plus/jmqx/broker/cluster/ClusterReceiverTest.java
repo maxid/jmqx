@@ -14,6 +14,7 @@ import java.util.List;
 import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.PUBLICATION_EXPIRY_INTERVAL;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * 集群接收侧消息转换测试
@@ -80,6 +81,32 @@ class ClusterReceiverTest {
         MqttPublishMessage publish = (MqttPublishMessage) wrapper.getMessage();
         try {
             assertSame(MqttProperties.NO_PROPERTIES, publish.variableHeader().properties());
+        } finally {
+            MessageUtils.safeRelease(publish);
+        }
+    }
+
+    /**
+     * timestamp 缺失（0）时回退到本节点当前时间，并保持后续折算基准一致
+     */
+    @Test
+    void missingTimestampFallsBackToCurrentReceiveTime() {
+        HeapMqttMessage heap = HeapMqttMessage.builder()
+                .timestamp(0L)
+                .clientId("c5")
+                .topic("t/5")
+                .qos(0)
+                .retain(false)
+                .message("payload")
+                .build();
+
+        long before = System.currentTimeMillis();
+        MessageWrapper<MqttMessage> wrapper = ClusterReceiver.getMqttMessage(
+                heap, ClusterMessage.ClusterEvent.PUBLISH);
+        MqttPublishMessage publish = (MqttPublishMessage) wrapper.getMessage();
+        try {
+            assertTrue(wrapper.getTimestamp() >= before);
+            assertTrue(wrapper.getTimestamp() <= System.currentTimeMillis());
         } finally {
             MessageUtils.safeRelease(publish);
         }

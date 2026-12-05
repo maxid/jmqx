@@ -116,6 +116,10 @@ public class ClusterReceiver {
      */
     static MessageWrapper<MqttMessage> getMqttMessage(HeapMqttMessage message, ClusterMessage.ClusterEvent event) {
         long receivedAt = message.getTimestamp() > 0 ? message.getTimestamp() : System.currentTimeMillis();
+        if (message.getTimestamp() <= 0) {
+            log.debug("cluster message timestamp missing, fallback to receive time: topic={}, clientId={}",
+                    message.getTopic(), message.getClientId());
+        }
         MqttProperties properties = message.getProperties() == null
                 ? MqttProperties.NO_PROPERTIES
                 : message.getProperties().toDeliveryProperties(receivedAt, null);
