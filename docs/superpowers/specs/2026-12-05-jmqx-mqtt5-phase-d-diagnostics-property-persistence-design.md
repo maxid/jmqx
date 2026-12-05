@@ -168,8 +168,10 @@ record Qos2CacheEntry(MqttPublishMessage message, Long expiryAtMillis) {}
 
 ### 5.6 集群
 
+- `HeapMqttMessage.properties` 已改为 `PublishProperties` 值对象（不再直接承载 Netty `MqttProperties`），经 Jackson `@JsonCreator`/`@JsonProperty` 完成序列化与反序列化；`payloadFormat`、`contentType`、`responseTopic`、`correlationData`、重复且有序的 `userProperties`、`expiryAtMillis`、`subscriptionIdentifiers` 均可往返。
 - `HeapMqttMessage.timestamp` 表示发布时刻；`properties` 携带完整属性。
-- 接收节点用 `timestamp` 计算剩余值，不重新起算。
+- 发送端 `MessageProxy` 以 `PublishProperties.fromPublish(..., timestamp)` 构造属性，并剥离发布端 Subscription Identifier（`withSubscriptionIdentifiers(List.of())`），集群消息不携带发布端 SID。
+- 接收端 `ClusterReceiver` 用 `toDeliveryProperties(receivedAt, null)` 按绝对 deadline 回填剩余秒，不重新起算 interval；`expiryAtMillis` 只按传输延迟扣减一次。
 - 若 `timestamp` 缺失（0），按当前时间处理并记录一次调试日志。
 
 ## 6. Reason Code 与诊断属性
@@ -233,7 +235,9 @@ static MqttProperties build(MqttConnection connection, int reasonCode,
 - `CommonProcessor` PUBREL：无缓存回 PUBCOMP `0x92`；有缓存回 `0x00`。
 - `UnsubscribeProcessor`：先查询订阅是否存在，再删除；按 filter 生成 reason codes；v5 使用新 UNSUBACK 形态。
 - `ConnectProcessor`：CONNACK 失败路径附带 Reason String/User Property；解析并保存 `Request Problem Information`、`Request Response Information`。
-- 服务端主动 DISCONNECT（协议错误、QoS 不支持、配额超限等）：附带诊断属性。
+- 服务端主动 DISCONNECT（协议错误、QoS 不支持、Receive Maximum 超限、decode 失败、Topic Alias 非法、takeover）：使用 `ReasonProperties.buildAlways(...)` 构造诊断属性后经 `closeWithDisconnect` 下发，**不受** `Request Problem Information` 抑制。
+- SUBACK 拒绝：`SubscribeProcessor` 使用 `ReasonProperties.build(connection, version, denyReasonCode, config)` 构造诊断属性（如 `0x87` Not authorized），**受** `Request Problem Information` 控制，RPI=0 时抑制。
+- PUBACK/PUBREC/PUBREL/PUBCOMP/UNSUBACK 的错误路径同样接入 `ReasonProperties`；成功路径不带诊断。
 
 ## 7. Request/Response
 
@@ -345,6 +349,22 @@ static MqttProperties build(MqttConnection connection, int reasonCode,
   - [x] CONNACK Response Information 与 Request/Response 属性透传；
   - [x] v3 报文形态无新增属性/原因码。
 
+终审修复回归（2026-12-06，Darwin 27.2.1 arm64 / OpenJDK 17.0.17 LTS / Apple M1 Max / Maven 3.9.12）：
+
+| 命令 | Tests run | Failures | Errors | Skipped | 耗时 |
+| --- | --- | --- | --- | --- | --- |
+| `mvn -pl jmqx-broker test` | 395 | 0 | 0 | 71 | 27.55s |
+| `mvn -pl jmqx-broker -Djmqx.network.tests=true test` | 395 | 0 | 0 | 7 | 1:14 |
+| `mvn -pl jmqx-broker -Djmqx.integration.tests=true test` | 395 | 0 | 0 | 65 | 11:56 |
+| `mvn -pl jmqx-client -am -Djmqx.integration.tests=true test` | broker 395 + client 41 | 0 | 0 | broker 65 + client 0 | 11:56 |
+| `mvn -pl jmqx-client -Dtest='*IT' test` | 39 | 0 | 0 | 4 | 4.51s |
+| `mvn -pl jmqx-cluster test` | 12 | 0 | 0 | 8 | 0.97s |
+| `mvn -pl jmqx-cluster -am -Dtest='BootstrapTest#testPublishToClientCluster' -DfailIfNoTests=false -Djmqx.integration.tests=true test` | broker 0 + cluster 1 | 0 | 0 | 0 | 6.77s |
+
+- 本轮集成组 `MassiveConnectionTest` 一次通过，未复现 macOS accept 队列抖动。
+- 基准（参数同上）：HEAD `284aaea` 3 次 6986/7101/7294（中位数 7101 msg/s），Phase D 前基线 7204 msg/s，中位数比 **98.57%**，满足 ≥90% 要求。
+- 终审修复覆盖：集群属性 `PublishProperties` 编解码、扩散后移到授权与配额校验之后、QoS2 接受顺序、DISCONNECT/SUBACK 诊断；本轮回归未发现源码/测试回归。
+
 ## 11. 已知残余
 
 - `MessageRegistry` 内存实现：进程重启后离线消息、保留消息及绝对过期时间全部丢失，跨重启持久化留给后续存储扩展。
@@ -353,6 +373,10 @@ static MqttProperties build(MqttConnection connection, int reasonCode,
 - 集群转发依赖 `HeapMqttMessage.timestamp`；若上游未设置 timestamp，按接收时间计算，可能与源节点剩余值有偏差。
 - 保留消息 / 离线队列的 Message Expiry 清理为惰性（读取或入队时判断），不额外启动全量扫描；过期项在被访问前可能暂占内存。
 - 既有残余不在本阶段扩大：集群 No Local 不抑制、订阅标识符跨重启不持久化、异步 ACL apply 顺序不保证、空 SUBSCRIBE/空 filter 未显式拒绝。
+- 待发队列（出站流控排队）会把已回填的剩余秒重新起算绝对 deadline，可能延后约 1s。
+- Will Response Topic 目前未做空/通配符校验。
+- 带诊断的 DISCONNECT/SUBACK/PUBACK 等未校验客户端 Maximum Packet Size（与 CONNACK 不同，属既有系统性缺口）。
+- 集群节点时钟偏差会影响绝对 deadline（既有设计取舍）。
 
 ## 12. 实现拆分建议
 

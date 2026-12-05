@@ -3439,6 +3439,15 @@ git commit -m "docs(v5): Phase D 诊断与属性持久化验收完成"
 
 ---
 
+## 终审修复（2026-12-06）
+
+Phase D 验收后跨模块终审发现集群属性编解码、扩散顺序、QoS2 接受顺序与诊断属性缺口，作为补丁完成（详见 `2026-12-06-jmqx-phase-d-final-review-fixes.md`）：
+
+- Task 14：`HeapMqttMessage.properties` 改为可 Jackson 往返的 `PublishProperties`，集群转发保留重复/有序 User Property、Correlation Data 与 Expiry；发送端剥离发布端 SID，接收端按绝对 deadline 回填剩余秒。提交 `99ddd02`、`645366f`。
+- Task 15：集群扩散从拦截器前移到 ACL/协议校验与 QoS2 配额校验之后的成功分支，避免本地拒绝的消息仍跨节点投递；QoS2 先缓存成功再写保留并触发 `onPublish`。提交 `88ea2ee`、`c1aca0f`。
+- Task 16：主动 DISCONNECT（协议错误、QoS 不支持、Receive Maximum、decode、Topic Alias、takeover）与 SUBACK 拒绝码 `0x87` 接入 `ReasonProperties`；SUBACK 受 RPI 抑制，DISCONNECT 不受。提交 `284aaea`。
+- Task 17：全量回归与基准复核、README/设计/路线图同步，提交信息 `docs(v5): Phase D 终审修复验收完成`。
+
 ## 自审记录
 
 - **Spec coverage:** §4 数据模型 → Task 1/2/3；§5 Message Expiry → Task 4/5；§6 Reason Code/诊断 → Task 6/7/8/9/10；§7 Request/Response → Task 10/11；§8 配置 → Task 6/10；§10 测试 → Task 12/13。
