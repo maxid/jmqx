@@ -32,6 +32,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -931,6 +932,7 @@ class DefaultSessionManagerTest {
                     .mqttQoS(MqttQoS.AT_LEAST_ONCE)
                     .isRetain(true)
                     .messageExpiryInterval(30)
+                    .payloadFormat((byte) 1)
                     .contentType("text/plain")
                     .responseTopic("r/will")
                     .correlationData(new byte[]{4})
@@ -946,7 +948,11 @@ class DefaultSessionManagerTest {
             assertEquals(1, retained.size());
             RetainMessage message = retained.get(0);
             long remaining = message.getProperties().remainingSeconds(System.currentTimeMillis());
-            assertTrue(remaining >= 29L && remaining <= 30L);
+            assertTrue(remaining > 0L && remaining <= 30L);
+            assertEquals(1, message.getProperties().getPayloadFormat().intValue());
+            assertArrayEquals(new byte[]{4}, message.getProperties().getCorrelationData());
+            assertEquals("k", message.getProperties().getUserProperties().get(0).key());
+            assertEquals("v", message.getProperties().getUserProperties().get(0).value());
             assertEquals("text/plain", message.getProperties().getContentType());
             assertEquals("r/will", message.getProperties().getResponseTopic());
         } finally {

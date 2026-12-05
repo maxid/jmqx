@@ -32,7 +32,6 @@ import plus.jmqx.broker.mqtt.topic.SubscribeTopic;
 import plus.jmqx.broker.mqtt.util.MessageUtils;
 
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -447,13 +446,18 @@ public class DefaultSessionManager implements SessionManager {
         MqttQoS willQoS = will.getMqttQoS() == null ? MqttQoS.AT_MOST_ONCE : will.getMqttQoS();
         long publishedAt = System.currentTimeMillis();
         PublishProperties willProperties = PublishProperties.fromWill(will, publishedAt);
+        boolean expired = willProperties.expired(publishedAt);
         byte[] payload = will.getWillMessage() == null ? new byte[0] : will.getWillMessage();
         MqttPublishMessage source = MqttMessageBuilder.publishMessage(false, willQoS, will.isRetain(),
                 0, will.getWillTopic(), Unpooled.wrappedBuffer(payload),
                 willProperties.toDeliveryProperties(publishedAt, null));
         try {
-            if (messageRegistry != null && will.isRetain() && !willProperties.expired(publishedAt)) {
+            if (messageRegistry != null && will.isRetain() && !expired) {
                 messageRegistry.saveRetainMessage(RetainMessage.of(source, willProperties));
+            }
+            if (expired) {
+                MetricsManagerHolder.get().recordDroppedMessage("message_expired");
+                return;
             }
             Set<SubscribeTopic> targets = topicRegistry.getSubscribesByTopic(
                     will.getWillTopic(), willQoS);
@@ -483,8 +487,10 @@ public class DefaultSessionManager implements SessionManager {
             }
         } finally {
             MessageUtils.safeRelease(source);
+            if (!expired) {
+                MetricsManagerHolder.get().recordWillPublished();
+            }
         }
-        MetricsManagerHolder.get().recordWillPublished();
     }
 
     private void takeover(MqttSession session, MqttConnection newConnection) {

@@ -53,4 +53,24 @@ class DefaultMessageRegistryTest {
             MessageUtils.safeRelease(source);
         }
     }
+
+    @Test
+    void wildcardRetainReadRemovesExpiredEntries() {
+        DefaultMessageRegistry registry = new DefaultMessageRegistry();
+        MqttProperties properties = new MqttProperties();
+        properties.add(new MqttProperties.IntegerProperty(
+                MqttProperties.MqttPropertyType.PUBLICATION_EXPIRY_INTERVAL.value(), 30));
+        MqttPublishMessage source = MqttMessageBuilder.publishMessage(false, MqttQoS.AT_LEAST_ONCE,
+                true, 1, "r/a", Unpooled.wrappedBuffer(new byte[]{1}), properties);
+        try {
+            RetainMessage stored = RetainMessage.of(source, System.currentTimeMillis());
+            registry.saveRetainMessage(stored);
+            stored.setProperties(stored.getProperties().withExpiryAt(1L));
+
+            assertTrue(registry.getRetainMessage("r/#").isEmpty());
+            assertTrue(registry.getRetainMessage("r/a").isEmpty());
+        } finally {
+            MessageUtils.safeRelease(source);
+        }
+    }
 }

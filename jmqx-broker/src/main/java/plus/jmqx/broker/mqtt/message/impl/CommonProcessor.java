@@ -136,8 +136,9 @@ public class CommonProcessor extends NamespceMessageProcessor<MqttMessage> {
                 if (cached) {
                     try {
                         long now = System.currentTimeMillis();
-                        PublishProperties publishProperties = PublishProperties.fromPublish(pmsg, now)
-                                .withExpiryAt(cachedExpiryAt);
+                        PublishProperties parsed = PublishProperties.fromPublish(pmsg, now);
+                        PublishProperties publishProperties = cachedExpiryAt != null
+                                ? parsed.withExpiryAt(cachedExpiryAt) : parsed;
                         Long expiryAtMillis = publishProperties.expiryAtMillis();
                         if (publishProperties.expired(now)) {
                             MetricsManagerHolder.get().recordDroppedMessage("message_expired");

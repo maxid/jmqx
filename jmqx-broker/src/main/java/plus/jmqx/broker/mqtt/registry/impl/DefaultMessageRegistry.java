@@ -128,6 +128,7 @@ public class DefaultMessageRegistry implements MessageRegistry {
         if (sessionMessage.getProperties() != null
                 && sessionMessage.getProperties().expired(System.currentTimeMillis())) {
             log.debug("drop expired offline message for [{}]", sessionMessage.getClientId());
+            MetricsManagerHolder.get().recordDroppedMessage("message_expired");
             return;
         }
         // 总存储上限检查
@@ -171,6 +172,7 @@ public class DefaultMessageRegistry implements MessageRegistry {
         if (retainMessage.getProperties() != null
                 && retainMessage.getProperties().expired(System.currentTimeMillis())) {
             retainMessages.remove(retainMessage.getTopic());
+            MetricsManagerHolder.get().recordDroppedMessage("message_expired");
             return;
         }
         if (retainMessage.getBody() == null || retainMessage.getBody().length == 0) {
@@ -181,8 +183,11 @@ public class DefaultMessageRegistry implements MessageRegistry {
         if (maxRetainMessageCount > 0
                 && !retainMessages.containsKey(retainMessage.getTopic())
                 && retainMessages.size() >= maxRetainMessageCount) {
-            log.warn("retain store full ({}), rejecting {}", maxRetainMessageCount, retainMessage.getTopic());
-            return;
+            sweepExpiredRetained(System.currentTimeMillis());
+            if (retainMessages.size() >= maxRetainMessageCount) {
+                log.warn("retain store full ({}), rejecting {}", maxRetainMessageCount, retainMessage.getTopic());
+                return;
+            }
         }
         retainMessages.put(retainMessage.getTopic(), retainMessage);
     }
@@ -226,6 +231,21 @@ public class DefaultMessageRegistry implements MessageRegistry {
             result.add(retainMessage);
         }
         return result;
+    }
+
+    /**
+     * 清扫已过期的保留消息（容量满时触发）
+     *
+     * @param nowMillis 当前时刻
+     */
+    private void sweepExpiredRetained(long nowMillis) {
+        for (Map.Entry<String, RetainMessage> entry : retainMessages.entrySet()) {
+            RetainMessage retained = entry.getValue();
+            if (retained.getProperties() != null && retained.getProperties().expired(nowMillis)
+                    && retainMessages.remove(entry.getKey(), retained)) {
+                MetricsManagerHolder.get().recordDroppedMessage("message_expired");
+            }
+        }
     }
 
     /**
