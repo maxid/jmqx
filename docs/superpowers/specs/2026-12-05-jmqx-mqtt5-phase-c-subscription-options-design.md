@@ -1,7 +1,7 @@
 # jmqx MQTT v5 Phase C：订阅选项与重叠订阅合并设计
 
 - **日期**: 2026-12-05
-- **状态**: 已定稿，待实现
+- **状态**: 已实现并通过验收（2026-12-05）
 - **范围**: `jmqx-broker`；`jmqx-client` 不在本阶段
 - **前置**: Phase B 能力协商与流控已完成（`8924055..f0364ef`）
 - **路线图**: `docs/superpowers/specs/2026-12-02-jmqx-mqtt5-roadmap-and-session-lifecycle-design.md` §2
@@ -223,19 +223,19 @@ static List<Delivery> plan(Set<SubscribeTopic> matches,
 - RH=0 每次重订阅都收保留消息；RH=1 首次收、重订阅不收；RH=2 从不收。
 - Subscription Identifier 出现在下发 PUBLISH 中；CONNACK Wildcard/Subscription Identifier Available=1。
 - v3：无新属性，重叠订阅合并后只收一条。
-- 离线重连：合并后每会话一条（ID 缺失按残余说明，不在此断言 ID）。
+- 离线重连：合并后每会话一条；离线队列在内存中保留 Subscription Identifier，网络测试断言重连回放消息携带 `{1,2}`。
 
 ### 10.3 回归与验收
 
 - `mvn -pl jmqx-broker test`、`-Djmqx.network.tests=true`、`-Djmqx.integration.tests=true` 全绿；
 - client IT 全绿；
-- `MqttLoadBenchmarkTest` ≥ Phase C 前基线 90%；
+- `MqttLoadBenchmarkTest` ≥ Phase C 前基线 90%：baseline 3 次 3130/4879/5081，中位数 4879 msg/s；HEAD 3 次 5282/4550/3648，中位数 4550 msg/s；ratio 93.26%（要求 ≥90%）；
 - 验收清单：
-  - [ ] No Local / RAP / Retain Handling 有测试闭环；
-  - [ ] Subscription Identifier 有测试闭环；
-  - [ ] 重叠订阅合并语义有测试闭环；
-  - [ ] CONNACK Wildcard / Subscription Identifier Available 正确；
-  - [ ] v3 兼容性测试通过。
+  - [x] No Local / RAP / Retain Handling 有测试闭环；
+  - [x] Subscription Identifier 有测试闭环；
+  - [x] 重叠订阅合并语义有测试闭环；
+  - [x] CONNACK Wildcard / Subscription Identifier Available 正确；
+  - [x] v3 兼容性测试通过。
 
 ## 11. 文件影响（预估）
 
@@ -252,7 +252,7 @@ static List<Delivery> plan(Set<SubscribeTopic> matches,
 
 ## 13. 已知残余（实现前声明）
 
-- 离线队列 `SessionMessage` 不持久化 Subscription Identifier；离线重连回放的下发消息不带标识符，待 Phase D 完整属性持久化解决。
+- `SessionMessage` 在内存中保留标识符并随离线回放下发；跨进程重启不持久化，待 Phase D 完整属性持久化解决。
 - 集群转发的消息没有本地发布者 clientId；No Local 对这类消息不抑制（与“消息不是该客户端直接发布”一致）。
 - 重叠订阅合并后，若标识符并集导致 PUBLISH 超过客户端 Maximum Packet Size，按 Phase B 出站规则丢弃并记 `outbound_packet_too_large`（不截断标识符）。
 - 同一客户端分多个 SUBSCRIBE 报文订阅重叠 filter 时，保留消息按每次订阅分别下发；只有同一报文内的保留消息去重。
