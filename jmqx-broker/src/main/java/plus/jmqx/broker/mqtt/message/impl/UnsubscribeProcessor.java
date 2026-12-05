@@ -1,8 +1,10 @@
 package plus.jmqx.broker.mqtt.message.impl;
 
 import io.netty.handler.codec.mqtt.MqttMessageType;
+import io.netty.handler.codec.mqtt.MqttProperties;
 import io.netty.handler.codec.mqtt.MqttQoS;
 import io.netty.handler.codec.mqtt.MqttUnsubscribeMessage;
+import io.netty.handler.codec.mqtt.MqttVersion;
 import plus.jmqx.broker.cluster.ClusterMessage;
 import plus.jmqx.broker.cluster.ClusterRegistry;
 import plus.jmqx.broker.mqtt.MqttConfiguration;
@@ -49,16 +51,49 @@ public class UnsubscribeProcessor extends NamespceMessageProcessor<MqttUnsubscri
         MqttUnsubscribeMessage msg = wrapper.getMessage();
         ReceiveContext<?> context = view.get(ReceiveContext.class);
         TopicRegistry topicRegistry = context.getTopicRegistry();
-        msg.payload()
-                .topics()
-                .stream()
-                .map(topic -> new SubscribeTopic(topic, MqttQoS.AT_MOST_ONCE, session))
-                .forEach(topic -> {
-                    topicRegistry.removeSubscribeTopic(topic);
-                    session.removeSubscription(topic.getTopicFilter());
-                    clusterUnsubscribe(context, topic.getTopicFilter());
-                });
-        session.write(MqttMessageBuilder.unsubAckMessage(msg.variableHeader().messageId()), false);
+        List<String> topics = msg.payload().topics();
+        List<Integer> reasonCodes = new ArrayList<>(topics.size());
+        List<String> removed = new ArrayList<>();
+        for (String filter : topics) {
+            boolean existed = session.removeSubscription(filter) != null;
+            topicRegistry.removeSubscribeTopic(new SubscribeTopic(
+                    filter, MqttQoS.AT_MOST_ONCE, session));
+            reasonCodes.add(existed ? 0x00 : 0x11);
+            if (existed) {
+                removed.add(filter);
+            }
+        }
+        for (String filter : removed) {
+            clusterUnsubscribe(context, filter);
+        }
+        if (session.getProtocolVersion() == MqttVersion.MQTT_5.protocolLevel()) {
+            session.write(MqttMessageBuilder.unsubAckMessage(
+                    msg.variableHeader().messageId(), reasonCodes, MqttProperties.NO_PROPERTIES), false);
+        } else {
+            session.write(MqttMessageBuilder.unsubAckMessage(msg.variableHeader().messageId()), false);
+        }
+    }
+
+    /**
+     * 删除订阅并返回 per-filter 原因码
+     *
+     * @param session       会话
+     * @param topicRegistry 主题注册中心，可空（测试）
+     * @param topics        filter 列表
+     * @return 原因码列表，顺序与 topics 一致
+     */
+    static List<Integer> removeSubscriptions(MqttSession session, TopicRegistry topicRegistry,
+                                             List<String> topics) {
+        List<Integer> reasonCodes = new ArrayList<>(topics.size());
+        for (String filter : topics) {
+            boolean existed = session.removeSubscription(filter) != null;
+            if (topicRegistry != null) {
+                topicRegistry.removeSubscribeTopic(new SubscribeTopic(
+                        filter, MqttQoS.AT_MOST_ONCE, session));
+            }
+            reasonCodes.add(existed ? 0x00 : 0x11);
+        }
+        return reasonCodes;
     }
 
     private void clusterUnsubscribe(ReceiveContext<?> context, String topicFilter) {
