@@ -10,6 +10,7 @@ import io.netty.handler.codec.mqtt.MqttConnectVariableHeader;
 import io.netty.handler.codec.mqtt.MqttFixedHeader;
 import io.netty.handler.codec.mqtt.MqttMessage;
 import io.netty.handler.codec.mqtt.MqttMessageBuilders;
+import io.netty.handler.codec.mqtt.MqttMessageIdAndPropertiesVariableHeader;
 import io.netty.handler.codec.mqtt.MqttMessageIdVariableHeader;
 import io.netty.handler.codec.mqtt.MqttMessageType;
 import io.netty.handler.codec.mqtt.MqttProperties;
@@ -24,6 +25,7 @@ import io.netty.handler.codec.mqtt.MqttSubscribeMessage;
 import io.netty.handler.codec.mqtt.MqttSubscribePayload;
 import io.netty.handler.codec.mqtt.MqttTopicSubscription;
 import io.netty.handler.codec.mqtt.MqttUnsubAckMessage;
+import io.netty.handler.codec.mqtt.MqttUnsubAckPayload;
 import io.netty.handler.codec.mqtt.MqttUnsubscribeMessage;
 import io.netty.handler.codec.mqtt.MqttUnsubscribePayload;
 import io.netty.handler.codec.mqtt.MqttVersion;
@@ -215,6 +217,72 @@ public class MqttMessageBuilder {
 
     }
 
+    /**
+     * 创建 PUBACK 消息（带原因码与属性）
+     *
+     * @param messageId  消息 ID
+     * @param reasonCode 原因码
+     * @param properties MQTT 属性
+     * @return PUBACK 消息
+     */
+    public static MqttPubAckMessage publishAckMessage(int messageId, byte reasonCode,
+                                                      MqttProperties properties) {
+        return ackMessage(MqttMessageType.PUBACK, messageId, false, reasonCode, properties);
+    }
+
+    /**
+     * 创建 PUBREC 消息（带原因码与属性）
+     *
+     * @param messageId  消息 ID
+     * @param reasonCode 原因码
+     * @param properties MQTT 属性
+     * @return PUBREC 消息
+     */
+    public static MqttPubAckMessage publishRecMessage(int messageId, byte reasonCode,
+                                                      MqttProperties properties) {
+        return ackMessage(MqttMessageType.PUBREC, messageId, false, reasonCode, properties);
+    }
+
+    /**
+     * 创建 PUBREL 消息（带原因码与属性）
+     *
+     * @param messageId  消息 ID
+     * @param reasonCode 原因码
+     * @param properties MQTT 属性
+     * @return PUBREL 消息
+     */
+    public static MqttPubAckMessage publishRelMessage(int messageId, byte reasonCode,
+                                                      MqttProperties properties) {
+        MqttFixedHeader fixed = new MqttFixedHeader(MqttMessageType.PUBREL, false,
+                MqttQoS.AT_LEAST_ONCE, false, 0x02);
+        return new MqttPubAckMessage(fixed, new MqttPubReplyMessageVariableHeader(
+                messageId, reasonCode, properties == null ? MqttProperties.NO_PROPERTIES : properties));
+    }
+
+    /**
+     * 创建 PUBCOMP 消息（带原因码与属性）
+     *
+     * @param messageId  消息 ID
+     * @param reasonCode 原因码
+     * @param properties MQTT 属性
+     * @return PUBCOMP 消息
+     */
+    public static MqttPubAckMessage publishCompMessage(int messageId, byte reasonCode,
+                                                       MqttProperties properties) {
+        return ackMessage(MqttMessageType.PUBCOMP, messageId, false, reasonCode, properties);
+    }
+
+    private static MqttPubAckMessage ackMessage(MqttMessageType mqttMessageType, int messageId,
+                                                boolean isRetain, byte reasonCode,
+                                                MqttProperties properties) {
+        MqttFixedHeader mqttFixedHeader = new MqttFixedHeader(mqttMessageType, false,
+                MqttQoS.AT_MOST_ONCE, isRetain, 0x02);
+        MqttPubReplyMessageVariableHeader from = new MqttPubReplyMessageVariableHeader(
+                messageId, reasonCode,
+                properties == null ? MqttProperties.NO_PROPERTIES : properties);
+        return new MqttPubAckMessage(mqttFixedHeader, from);
+    }
+
     private static MqttPubAckMessage ackMessage(MqttMessageType mqttMessageType, int messageId, boolean isRetain) {
         MqttFixedHeader mqttFixedHeader = new MqttFixedHeader(mqttMessageType, false, MqttQoS.AT_MOST_ONCE, isRetain, 0x02);
         MqttMessageIdVariableHeader from = MqttMessageIdVariableHeader.from(messageId);
@@ -242,6 +310,23 @@ public class MqttMessageBuilder {
     }
 
     /**
+     * 创建 SUBACK 消息（带属性）
+     *
+     * @param messageId  消息 ID
+     * @param qos        服务质量等级列表
+     * @param properties MQTT 属性
+     * @return SUBACK 消息
+     */
+    public static MqttSubAckMessage subAckMessage(int messageId, List<Integer> qos,
+                                                  MqttProperties properties) {
+        MqttFixedHeader fixed = new MqttFixedHeader(MqttMessageType.SUBACK, false,
+                MqttQoS.AT_MOST_ONCE, false, 0);
+        MqttMessageIdAndPropertiesVariableHeader header = new MqttMessageIdAndPropertiesVariableHeader(
+                messageId, properties == null ? MqttProperties.NO_PROPERTIES : properties);
+        return new MqttSubAckMessage(fixed, header, new MqttSubAckPayload(qos));
+    }
+
+    /**
      * 创建 UNSUBACK 消息
      *
      * @param messageId 消息 ID
@@ -251,6 +336,27 @@ public class MqttMessageBuilder {
         MqttFixedHeader mqttFixedHeader = new MqttFixedHeader(MqttMessageType.UNSUBACK, false, MqttQoS.AT_MOST_ONCE, false, 0x02);
         MqttMessageIdVariableHeader variableHeader = MqttMessageIdVariableHeader.from(messageId);
         return new MqttUnsubAckMessage(mqttFixedHeader, variableHeader);
+    }
+
+    /**
+     * 创建 UNSUBACK 消息（带属性与逐过滤器原因码）
+     *
+     * @param messageId   消息 ID
+     * @param reasonCodes 逐过滤器原因码列表
+     * @param properties  MQTT 属性
+     * @return UNSUBACK 消息
+     */
+    public static MqttUnsubAckMessage unsubAckMessage(int messageId, List<Integer> reasonCodes,
+                                                      MqttProperties properties) {
+        MqttFixedHeader fixed = new MqttFixedHeader(MqttMessageType.UNSUBACK, false,
+                MqttQoS.AT_MOST_ONCE, false, 0x02);
+        MqttMessageIdAndPropertiesVariableHeader header = new MqttMessageIdAndPropertiesVariableHeader(
+                messageId, properties == null ? MqttProperties.NO_PROPERTIES : properties);
+        List<Short> codes = new java.util.ArrayList<>(reasonCodes.size());
+        for (Integer code : reasonCodes) {
+            codes.add(code.shortValue());
+        }
+        return new MqttUnsubAckMessage(fixed, header, new MqttUnsubAckPayload(codes));
     }
 
     /**
@@ -392,6 +498,20 @@ public class MqttMessageBuilder {
      */
     public static MqttMessage disconnectMessage(byte reasonCode) {
         return MqttMessageBuilders.disconnect().reasonCode(reasonCode).build();
+    }
+
+    /**
+     * 创建 MQTT 5.0 DISCONNECT 消息（带 Reason Code 与属性）
+     *
+     * @param reasonCode MQTT 5 Reason Code
+     * @param properties MQTT 属性
+     * @return DISCONNECT 消息
+     */
+    public static MqttMessage disconnectMessage(byte reasonCode, MqttProperties properties) {
+        return io.netty.handler.codec.mqtt.MqttMessageBuilders.disconnect()
+                .reasonCode(reasonCode)
+                .properties(properties == null ? MqttProperties.NO_PROPERTIES : properties)
+                .build();
     }
 
     /**

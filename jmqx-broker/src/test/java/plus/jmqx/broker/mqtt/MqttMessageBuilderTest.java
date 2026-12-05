@@ -3,10 +3,16 @@ package plus.jmqx.broker.mqtt;
 import io.netty.handler.codec.mqtt.MqttConnAckMessage;
 import io.netty.handler.codec.mqtt.MqttConnectReturnCode;
 import io.netty.handler.codec.mqtt.MqttProperties;
+import io.netty.handler.codec.mqtt.MqttPubAckMessage;
+import io.netty.handler.codec.mqtt.MqttPubReplyMessageVariableHeader;
+import io.netty.handler.codec.mqtt.MqttUnsubAckMessage;
+import io.netty.handler.codec.mqtt.MqttUnsubAckPayload;
 import io.netty.handler.codec.mqtt.MqttVersion;
 import org.junit.jupiter.api.Test;
 import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
 import plus.jmqx.broker.mqtt.session.ServerCapabilities;
+
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -154,6 +160,28 @@ class MqttMessageBuilderTest {
                 false, null, ServerCapabilities.from(config));
 
         assertSame(MqttProperties.NO_PROPERTIES, ack.variableHeader().properties());
+    }
+
+    @Test
+    void buildsAcksAndUnsubAckWithProperties() {
+        MqttProperties diagnostics = new MqttProperties();
+        diagnostics.add(new MqttProperties.StringProperty(
+                MqttProperties.MqttPropertyType.REASON_STRING.value(), "boom"));
+
+        MqttPubAckMessage pubAck = MqttMessageBuilder.publishAckMessage(1, (byte) 0x87, diagnostics);
+        assertEquals(0x87, ((MqttPubReplyMessageVariableHeader) pubAck.variableHeader()).reasonCode() & 0xFF);
+        assertEquals("boom", ((MqttProperties.StringProperty) ((MqttPubReplyMessageVariableHeader)
+                pubAck.variableHeader()).properties().getProperty(
+                MqttProperties.MqttPropertyType.REASON_STRING.value())).value());
+
+        MqttUnsubAckMessage unsubAck = MqttMessageBuilder.unsubAckMessage(2,
+                List.of(0x00, 0x11), diagnostics);
+        MqttUnsubAckPayload payload = (MqttUnsubAckPayload) unsubAck.payload();
+        assertEquals(List.of((short) 0x00, (short) 0x11),
+                payload.unsubscribeReasonCodes());
+        assertEquals("boom", ((MqttProperties.StringProperty) unsubAck
+                .idAndPropertiesVariableHeader().properties().getProperty(
+                        MqttProperties.MqttPropertyType.REASON_STRING.value())).value());
     }
 
     private static int intProperty(MqttProperties properties, MqttProperties.MqttPropertyType type) {
