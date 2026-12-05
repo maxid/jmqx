@@ -261,11 +261,16 @@ static List<Delivery> plan(Set<SubscribeTopic> matches,
 
 `Mqtt5SubscriptionOptionsTest` 共 12 个用例，加固后 12/12 通过。
 
-加固前的集成与 client 记录（本次未复跑，保留供追溯）：
+加固后集成复跑（2026-12-05）：
 
 | 命令 | Tests run | Failures | Errors | Skipped | 结果 |
 | --- | --- | --- | --- | --- | --- |
-| `mvn -pl jmqx-broker -Djmqx.integration.tests=true test` | 295 | 0 | 0 | 50 | SUCCESS；BootstrapTest 4、MassiveConnectionTest 1、BrokerStressTest 1 通过 |
+| `mvn -pl jmqx-broker -Djmqx.integration.tests=true test` | 302 | 0 | 0 | 53 | SUCCESS；BootstrapTest 4、MassiveConnectionTest 1、BrokerStressTest 1 通过 |
+
+client 侧记录（加固未修改 client，沿用当日加固前结果）：
+
+| 命令 | Tests run | Failures | Errors | Skipped | 结果 |
+| --- | --- | --- | --- | --- | --- |
 | `mvn -pl jmqx-client -am -Djmqx.integration.tests=true test` | broker 295（50 skipped）+ client 41（单元测试；client IT 单独见下） | 0 | 0 | 50 + 0 | SUCCESS |
 | `mvn -pl jmqx-client -Dtest='*IT' test` | 39 | 0 | 0 | 4 | SUCCESS；Mqtt3/5 ClientIT 与 TransportIT 共 35 个通过，Mqtt3/5 ThirdPartyIT 4 个跳过 |
 

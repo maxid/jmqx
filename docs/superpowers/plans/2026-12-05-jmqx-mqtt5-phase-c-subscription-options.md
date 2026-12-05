@@ -2127,5 +2127,6 @@ git commit -m "docs(v5): Phase C 订阅选项验收完成"
 | `mvn -pl jmqx-broker test` | 302 | 0 | 0 | 59 | SUCCESS |
 | `mvn -pl jmqx-broker -Dtest=Mqtt5SubscriptionOptionsTest -Djmqx.network.tests=true test` | 12 | 0 | 0 | 0 | SUCCESS |
 | `mvn -pl jmqx-broker -Djmqx.network.tests=true test` | 302 | 0 | 0 | 7 | SUCCESS |
+| `mvn -pl jmqx-broker -Djmqx.integration.tests=true test` | 302 | 0 | 0 | 53 | SUCCESS；BootstrapTest 4、MassiveConnectionTest 1、BrokerStressTest 1 通过 |
 
 设计文档已同步 §3.3、§5.1/§5.2、§8、§9、§10.1、§10.2、§10.4、§13；文档对齐随本次 `docs(v5)` 提交。
