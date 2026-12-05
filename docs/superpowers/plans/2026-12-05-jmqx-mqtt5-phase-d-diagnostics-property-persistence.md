@@ -1452,8 +1452,9 @@ class DefaultMessageRegistryTest {
                 false, 1, "o/t", Unpooled.wrappedBuffer(new byte[]{1}));
         try {
             SessionMessage stored = SessionMessage.of("c1", source, System.currentTimeMillis());
-            stored.setProperties(stored.getProperties().withExpiryAt(1L));
             registry.saveSessionMessage(stored);
+            // 入队后再改为已过期，验证读取侧过滤而非入队侧丢弃
+            stored.setProperties(stored.getProperties().withExpiryAt(1L));
             assertTrue(registry.getSessionMessage("c1").isEmpty());
         } finally {
             MessageUtils.safeRelease(source);
@@ -1470,8 +1471,9 @@ class DefaultMessageRegistryTest {
                 true, 1, "r/t", Unpooled.wrappedBuffer(new byte[]{1}), properties);
         try {
             RetainMessage stored = RetainMessage.of(source, System.currentTimeMillis());
-            stored.setProperties(stored.getProperties().withExpiryAt(1L));
             registry.saveRetainMessage(stored);
+            // 存入后再改为已过期，验证读取侧惰性清理而非入队侧过滤
+            stored.setProperties(stored.getProperties().withExpiryAt(1L));
             List<RetainMessage> result = registry.getRetainMessage("r/t");
             assertEquals(0, result.size());
         } finally {
