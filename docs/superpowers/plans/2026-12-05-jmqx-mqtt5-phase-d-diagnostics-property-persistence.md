@@ -1149,12 +1149,26 @@ git commit -m "feat(v5): QoS2 缓存记录过期时间与 Will 属性模型"
 **Files:**
 - Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/util/MessageUtils.java`
 - Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/impl/PublishProcessor.java`
-- Test: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/util/MessageUtilsTest.java`
-- Test: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/message/RetainMessageTest.java`
+- Test: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/util/MessageUtilsTest.java`（新建）
 
-- [ ] **Step 1: 在 `MessageUtilsTest` 增加失败测试**
+- [ ] **Step 1: 新建 `MessageUtilsTest` 并写失败测试**
 
 ```java
+package plus.jmqx.broker.mqtt.util;
+
+import io.netty.buffer.Unpooled;
+import io.netty.handler.codec.mqtt.MqttProperties;
+import io.netty.handler.codec.mqtt.MqttPublishMessage;
+import io.netty.handler.codec.mqtt.MqttQoS;
+import io.netty.handler.codec.mqtt.MqttVersion;
+import org.junit.jupiter.api.Test;
+import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+
+class MessageUtilsTest {
+
     @Test
     void rewritesExpiryToRemainingSecondsAndStripsAliasAndSourceIdentifier() {
         MqttProperties properties = new MqttProperties();
@@ -1189,6 +1203,7 @@ git commit -m "feat(v5): QoS2 缓存记录过期时间与 Will 属性模型"
             MessageUtils.safeRelease(source);
         }
     }
+}
 ```
 
 - [ ] **Step 2: 运行测试确认失败**
@@ -1370,7 +1385,7 @@ QoS2 缓存路径：
 
 - [ ] **Step 5: 运行测试**
 
-Run: `mvn -pl jmqx-broker -Dtest=MessageUtilsTest,RetainMessageTest,PublishProcessorTest test`
+Run: `mvn -pl jmqx-broker -Dtest=MessageUtilsTest,PublishProcessorTest test`
 Expected: 通过。
 
 - [ ] **Step 6: 提交**
@@ -1378,8 +1393,7 @@ Expected: 通过。
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/util/MessageUtils.java \
         jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/impl/PublishProcessor.java \
-        jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/util/MessageUtilsTest.java \
-        jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/message/RetainMessageTest.java
+        jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/util/MessageUtilsTest.java
 git commit -m "feat(v5): PUBLISH 在线与离线投递接入完整属性与过期"
 ```
 
