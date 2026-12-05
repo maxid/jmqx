@@ -2455,19 +2455,11 @@ Expected: 编译失败，方法不存在。
 
 ```java
         List<String> topics = msg.payload().topics();
-        List<Integer> reasonCodes = new ArrayList<>(topics.size());
-        List<String> removed = new ArrayList<>();
-        for (String filter : topics) {
-            boolean existed = session.removeSubscription(filter) != null;
-            topicRegistry.removeSubscribeTopic(new SubscribeTopic(
-                    filter, MqttQoS.AT_MOST_ONCE, session));
-            reasonCodes.add(existed ? 0x00 : 0x11);
-            if (existed) {
-                removed.add(filter);
+        List<Integer> reasonCodes = removeSubscriptions(session, topicRegistry, topics);
+        for (int i = 0; i < topics.size(); i++) {
+            if (reasonCodes.get(i) == 0x00) {
+                clusterUnsubscribe(context, topics.get(i));
             }
-        }
-        for (String filter : removed) {
-            clusterUnsubscribe(context, filter);
         }
         if (session.getProtocolVersion() == MqttVersion.MQTT_5.protocolLevel()) {
             session.write(MqttMessageBuilder.unsubAckMessage(
