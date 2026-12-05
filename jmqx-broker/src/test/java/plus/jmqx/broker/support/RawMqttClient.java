@@ -248,6 +248,8 @@ public final class RawMqttClient implements AutoCloseable {
 
     /**
      * 发布并等待 PUBACK（带属性）
+     * <p>
+     * 仅适用于 QoS1：该方法会等待 PUBACK。QoS0 不产生 PUBACK，调用会超时。
      *
      * @param topic      主题
      * @param payload    负载

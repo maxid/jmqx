@@ -140,9 +140,14 @@ class Mqtt5PropertyPersistenceTest {
 
     private static MqttMessage awaitPubReply(RawMqttClient client, MqttMessageType type,
                                              int messageId) {
-        MqttMessage message = client.awaitMessage(msg -> msg.fixedHeader().messageType() == type
-                        && ((MqttMessageIdVariableHeader) msg.variableHeader()).messageId() == messageId,
-                TIMEOUT);
+        MqttMessage message = client.awaitMessage(msg -> {
+            if (msg.fixedHeader().messageType() != type) {
+                return false;
+            }
+            Object header = msg.variableHeader();
+            return header instanceof MqttMessageIdVariableHeader id
+                    && id.messageId() == messageId;
+        }, TIMEOUT);
         assertNotNull(message, type + " timeout: " + messageId);
         return message;
     }
@@ -191,6 +196,12 @@ class Mqtt5PropertyPersistenceTest {
         assertEquals(value, property.value().value);
     }
 
+    private static void assertExpiryRemaining(MqttProperties properties, int min, int max) {
+        int expiry = intProperty(properties, PUBLICATION_EXPIRY_INTERVAL);
+        assertTrue(expiry >= min && expiry <= max,
+                "PUBLICATION_EXPIRY_INTERVAL out of range [" + min + ", " + max + "]: " + expiry);
+    }
+
     private static void assertNoDiagnostics(MqttMessage ack) {
         Object header = ack.variableHeader();
         assertTrue(header instanceof MqttPubReplyMessageVariableHeader,
@@ -217,7 +228,8 @@ class Mqtt5PropertyPersistenceTest {
                 Thread.sleep(10);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                return;
+                throw new AssertionError("interrupted while waiting for session " + clientId
+                        + " to become " + status, e);
             }
         }
         throw new AssertionError("session " + clientId + " not " + status);
@@ -232,7 +244,7 @@ class Mqtt5PropertyPersistenceTest {
             publisher.connect(MqttVersion.MQTT_5, "props-retain-pub", true, 0, null);
             int messageId = publisher.publish("props/retain",
                     "retained".getBytes(StandardCharsets.UTF_8), MqttQoS.AT_LEAST_ONCE,
-                    fullProperties(), true);
+                    withExpiry(fullProperties(), 30), true);
             publisher.awaitPubAck(messageId);
 
             subscriber.connect(MqttVersion.MQTT_5, "props-retain-sub", true, 0, null);
@@ -249,6 +261,7 @@ class Mqtt5PropertyPersistenceTest {
                 assertEquals(2, user.size());
                 assertUserProperty(user.get(0), "trace", "a");
                 assertUserProperty(user.get(1), "trace", "b");
+                assertExpiryRemaining(properties, 29, 30);
             } finally {
                 ReferenceCountUtil.release(message);
             }
@@ -271,7 +284,7 @@ class Mqtt5PropertyPersistenceTest {
              RawMqttClient resumed = new RawMqttClient(config.getPort())) {
             publisher.connect(MqttVersion.MQTT_5, "props-offline-pub", true, 0, null);
             publisher.publishAndAwaitAck("props/off", "offline", MqttQoS.AT_LEAST_ONCE,
-                    fullProperties());
+                    withExpiry(fullProperties(), 30));
 
             MqttConnAckMessage ack = resumed.connect(MqttVersion.MQTT_5, clientId, false, 30, null);
             assertTrue(ack.variableHeader().isSessionPresent());
@@ -286,6 +299,7 @@ class Mqtt5PropertyPersistenceTest {
                 assertEquals(2, user.size());
                 assertUserProperty(user.get(0), "trace", "a");
                 assertUserProperty(user.get(1), "trace", "b");
+                assertExpiryRemaining(properties, 29, 30);
             } finally {
                 ReferenceCountUtil.release(message);
             }
