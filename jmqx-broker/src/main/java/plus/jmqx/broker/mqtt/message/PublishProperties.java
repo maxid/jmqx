@@ -1,0 +1,259 @@
+package plus.jmqx.broker.mqtt.message;
+
+import io.netty.handler.codec.mqtt.MqttProperties;
+import io.netty.handler.codec.mqtt.MqttPublishMessage;
+import io.netty.handler.codec.mqtt.MqttPublishVariableHeader;
+import plus.jmqx.broker.mqtt.channel.MqttSession;
+import plus.jmqx.broker.mqtt.util.JacksonUtil;
+import plus.jmqx.broker.mqtt.util.MessageExpiry;
+import plus.jmqx.broker.mqtt.util.MqttPropertiesUtils;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 可持久化的 MQTT 5 PUBLISH 属性
+ * <p>
+ * 仅包含允许跨连接/离线保存的属性；Topic Alias 等连接级属性不进入该模型。
+ *
+ * @author maxid
+ * @since 2026/12/5
+ */
+public final class PublishProperties {
+
+    private final Integer payloadFormat;
+    private final String contentType;
+    private final String responseTopic;
+    private final byte[] correlationData;
+    private final List<UserPropertyPair> userProperties;
+    private final Long expiryAtMillis;
+    private final List<Integer> subscriptionIdentifiers;
+
+    /**
+     * 构造属性对象（做防御性拷贝）
+     */
+    public PublishProperties(Integer payloadFormat, String contentType, String responseTopic,
+                             byte[] correlationData, List<UserPropertyPair> userProperties,
+                             Long expiryAtMillis, List<Integer> subscriptionIdentifiers) {
+        this.payloadFormat = payloadFormat;
+        this.contentType = contentType;
+        this.responseTopic = responseTopic;
+        this.correlationData = correlationData == null ? null : Arrays.copyOf(correlationData, correlationData.length);
+        this.userProperties = userProperties == null ? List.of() : List.copyOf(userProperties);
+        this.expiryAtMillis = expiryAtMillis;
+        this.subscriptionIdentifiers = subscriptionIdentifiers == null
+                ? List.of() : List.copyOf(subscriptionIdentifiers);
+    }
+
+    /**
+     * 从入站 PUBLISH 解析属性
+     *
+     * @param message          发布消息
+     * @param receivedAtMillis 接收时刻
+     * @return 属性对象
+     */
+    public static PublishProperties fromPublish(MqttPublishMessage message, long receivedAtMillis) {
+        MqttPublishVariableHeader header = message.variableHeader();
+        MqttProperties properties = header == null ? null : header.properties();
+        Integer interval = MqttPropertiesUtils.getInt(
+                properties, MqttProperties.MqttPropertyType.PUBLICATION_EXPIRY_INTERVAL);
+        return new PublishProperties(
+                MqttPropertiesUtils.getInt(properties,
+                        MqttProperties.MqttPropertyType.PAYLOAD_FORMAT_INDICATOR),
+                MqttPropertiesUtils.getString(properties,
+                        MqttProperties.MqttPropertyType.CONTENT_TYPE),
+                MqttPropertiesUtils.getString(properties,
+                        MqttProperties.MqttPropertyType.RESPONSE_TOPIC),
+                MqttPropertiesUtils.getBinary(properties,
+                        MqttProperties.MqttPropertyType.CORRELATION_DATA),
+                userProperties(properties),
+                MessageExpiry.expiryAt(interval, receivedAtMillis),
+                subscriptionIdentifiers(properties));
+    }
+
+    /**
+     * 从 Will 构造属性，过期时间从实际发布时刻起算
+     *
+     * @param will             遗愿
+     * @param publishedAtMillis 发布时刻
+     * @return 属性对象
+     */
+    public static PublishProperties fromWill(MqttSession.Will will, long publishedAtMillis) {
+        List<UserPropertyPair> user = new ArrayList<>();
+        if (will.getUserProperties() != null) {
+            will.getUserProperties().forEach((key, value) -> user.add(new UserPropertyPair(key, value)));
+        }
+        return new PublishProperties(
+                will.getPayloadFormat() == null ? null : will.getPayloadFormat().intValue(),
+                will.getContentType(),
+                will.getResponseTopic(),
+                will.getCorrelationData(),
+                user,
+                MessageExpiry.expiryAt(will.getMessageExpiryInterval(), publishedAtMillis),
+                List.of());
+    }
+
+    /**
+     * 旧字段回退构造
+     *
+     * @param userPropertiesJson      用户属性 JSON
+     * @param subscriptionIdentifiers 订阅标识
+     * @return 属性对象
+     */
+    public static PublishProperties ofLegacy(String userPropertiesJson,
+                                             List<Integer> subscriptionIdentifiers) {
+        List<UserPropertyPair> user = new ArrayList<>();
+        if (userPropertiesJson != null && !userPropertiesJson.isEmpty()) {
+            Map<String, String> map = JacksonUtil.json2Map(userPropertiesJson, String.class, String.class);
+            if (map != null) {
+                map.forEach((key, value) -> user.add(new UserPropertyPair(key, value)));
+            }
+        }
+        return new PublishProperties(null, null, null, null, user, null, subscriptionIdentifiers);
+    }
+
+    private static List<UserPropertyPair> userProperties(MqttProperties properties) {
+        if (properties == null) {
+            return List.of();
+        }
+        List<UserPropertyPair> result = new ArrayList<>();
+        for (MqttProperties.MqttProperty<?> property : properties.getProperties(
+                MqttProperties.MqttPropertyType.USER_PROPERTY.value())) {
+            if (property instanceof MqttProperties.UserProperty userProperty) {
+                result.add(new UserPropertyPair(userProperty.value().key, userProperty.value().value));
+            }
+        }
+        return result;
+    }
+
+    private static List<Integer> subscriptionIdentifiers(MqttProperties properties) {
+        if (properties == null) {
+            return List.of();
+        }
+        List<Integer> result = new ArrayList<>();
+        for (MqttProperties.MqttProperty<?> property : properties.getProperties(
+                MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value())) {
+            if (property instanceof MqttProperties.IntegerProperty integerProperty) {
+                result.add(integerProperty.value());
+            }
+        }
+        return result;
+    }
+
+    /**
+     * 返回替换过期时间的副本
+     */
+    public PublishProperties withExpiryAt(Long expiryAtMillis) {
+        return new PublishProperties(payloadFormat, contentType, responseTopic, correlationData,
+                userProperties, expiryAtMillis, subscriptionIdentifiers);
+    }
+
+    /**
+     * 返回替换订阅标识的副本
+     */
+    public PublishProperties withSubscriptionIdentifiers(List<Integer> identifiers) {
+        return new PublishProperties(payloadFormat, contentType, responseTopic, correlationData,
+                userProperties, expiryAtMillis, identifiers);
+    }
+
+    /**
+     * 剩余秒数；null=不过期
+     */
+    public Long remainingSeconds(long nowMillis) {
+        return MessageExpiry.remainingSeconds(expiryAtMillis, nowMillis);
+    }
+
+    /**
+     * 是否已过期
+     */
+    public boolean expired(long nowMillis) {
+        return MessageExpiry.expired(expiryAtMillis, nowMillis);
+    }
+
+    /**
+     * 构造下发属性
+     *
+     * @param nowMillis 当前时刻
+     * @param extras    追加属性（如 Subscription Identifier），可空
+     * @return MQTT 属性
+     */
+    public MqttProperties toDeliveryProperties(long nowMillis, MqttProperties extras) {
+        MqttProperties result = new MqttProperties();
+        if (payloadFormat != null) {
+            result.add(new MqttProperties.IntegerProperty(
+                    MqttProperties.MqttPropertyType.PAYLOAD_FORMAT_INDICATOR.value(), payloadFormat));
+        }
+        if (contentType != null) {
+            result.add(new MqttProperties.StringProperty(
+                    MqttProperties.MqttPropertyType.CONTENT_TYPE.value(), contentType));
+        }
+        if (responseTopic != null) {
+            result.add(new MqttProperties.StringProperty(
+                    MqttProperties.MqttPropertyType.RESPONSE_TOPIC.value(), responseTopic));
+        }
+        if (correlationData != null) {
+            result.add(new MqttProperties.BinaryProperty(
+                    MqttProperties.MqttPropertyType.CORRELATION_DATA.value(), correlationData));
+        }
+        for (UserPropertyPair pair : userProperties) {
+            result.add(new MqttProperties.UserProperty(pair.key(), pair.value()));
+        }
+        Long remaining = MessageExpiry.remainingSeconds(expiryAtMillis, nowMillis);
+        if (remaining != null) {
+            result.add(new MqttProperties.IntegerProperty(
+                    MqttProperties.MqttPropertyType.PUBLICATION_EXPIRY_INTERVAL.value(),
+                    remaining.intValue()));
+        }
+        if (extras != null) {
+            extras.listAll().forEach(result::add);
+        }
+        return result;
+    }
+
+    /**
+     * 旧访问器适配：用户属性 Map（重复 key 后者覆盖）
+     */
+    public Map<String, String> userPropertiesAsMap() {
+        Map<String, String> result = new LinkedHashMap<>();
+        userProperties.forEach(pair -> result.put(pair.key(), pair.value()));
+        return result;
+    }
+
+    /**
+     * 旧访问器适配：用户属性 JSON
+     */
+    public String userPropertiesAsJson() {
+        return JacksonUtil.map2Json(userPropertiesAsMap());
+    }
+
+    public Integer getPayloadFormat() {
+        return payloadFormat;
+    }
+
+    public String getContentType() {
+        return contentType;
+    }
+
+    public String getResponseTopic() {
+        return responseTopic;
+    }
+
+    public byte[] getCorrelationData() {
+        return correlationData == null ? null : Arrays.copyOf(correlationData, correlationData.length);
+    }
+
+    public List<UserPropertyPair> getUserProperties() {
+        return userProperties;
+    }
+
+    public Long expiryAtMillis() {
+        return expiryAtMillis;
+    }
+
+    public List<Integer> getSubscriptionIdentifiers() {
+        return subscriptionIdentifiers;
+    }
+}

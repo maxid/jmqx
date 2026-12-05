@@ -1,0 +1,127 @@
+package plus.jmqx.broker.mqtt.message;
+
+import io.netty.buffer.Unpooled;
+import io.netty.handler.codec.mqtt.MqttProperties;
+import io.netty.handler.codec.mqtt.MqttPublishMessage;
+import io.netty.handler.codec.mqtt.MqttQoS;
+import org.junit.jupiter.api.Test;
+import plus.jmqx.broker.mqtt.channel.MqttSession;
+import plus.jmqx.broker.mqtt.util.MessageUtils;
+
+import java.util.List;
+
+import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.CONTENT_TYPE;
+import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.CORRELATION_DATA;
+import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.PAYLOAD_FORMAT_INDICATOR;
+import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.PUBLICATION_EXPIRY_INTERVAL;
+import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.RESPONSE_TOPIC;
+import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.USER_PROPERTY;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class PublishPropertiesTest {
+
+    private static MqttPublishMessage message(MqttProperties properties) {
+        return MqttMessageBuilder.publishMessage(false, MqttQoS.AT_LEAST_ONCE, false, 1,
+                "t/props", Unpooled.wrappedBuffer(new byte[]{1}), properties);
+    }
+
+    @Test
+    void readsAllSupportedProperties() {
+        MqttProperties properties = new MqttProperties();
+        properties.add(new MqttProperties.IntegerProperty(PAYLOAD_FORMAT_INDICATOR.value(), 1));
+        properties.add(new MqttProperties.StringProperty(CONTENT_TYPE.value(), "application/json"));
+        properties.add(new MqttProperties.StringProperty(RESPONSE_TOPIC.value(), "r/response"));
+        properties.add(new MqttProperties.BinaryProperty(CORRELATION_DATA.value(), new byte[]{1, 2}));
+        properties.add(new MqttProperties.UserProperty("k1", "v1"));
+        properties.add(new MqttProperties.UserProperty("k1", "v2"));
+        properties.add(new MqttProperties.IntegerProperty(PUBLICATION_EXPIRY_INTERVAL.value(), 10));
+        MqttPublishMessage message = message(properties);
+        try {
+            PublishProperties parsed = PublishProperties.fromPublish(message, 1000L);
+
+            assertEquals(1, parsed.getPayloadFormat());
+            assertEquals("application/json", parsed.getContentType());
+            assertEquals("r/response", parsed.getResponseTopic());
+            assertArrayEquals(new byte[]{1, 2}, parsed.getCorrelationData());
+            assertEquals(List.of(new UserPropertyPair("k1", "v1"),
+                    new UserPropertyPair("k1", "v2")), parsed.getUserProperties());
+            assertEquals(11000L, parsed.expiryAtMillis());
+            assertEquals(10L, parsed.remainingSeconds(1000L));
+            assertFalse(parsed.expired(10999L));
+            assertTrue(parsed.expired(11000L));
+        } finally {
+            MessageUtils.safeRelease(message);
+        }
+    }
+
+    @Test
+    void ignoresTopicAliasButKeepsSubscriptionIdentifiers() {
+        MqttProperties properties = new MqttProperties();
+        properties.add(new MqttProperties.IntegerProperty(
+                MqttProperties.MqttPropertyType.TOPIC_ALIAS.value(), 3));
+        properties.add(new MqttProperties.IntegerProperty(
+                MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value(), 7));
+        MqttPublishMessage message = message(properties);
+        try {
+            PublishProperties parsed = PublishProperties.fromPublish(message, 0L);
+            assertEquals(List.of(7), parsed.getSubscriptionIdentifiers());
+            MqttProperties delivery = parsed.toDeliveryProperties(0L, null);
+            assertNull(delivery.getProperty(MqttProperties.MqttPropertyType.TOPIC_ALIAS.value()));
+            assertNull(delivery.getProperty(PUBLICATION_EXPIRY_INTERVAL.value()));
+        } finally {
+            MessageUtils.safeRelease(message);
+        }
+    }
+
+    @Test
+    void deliveryPropertiesContainRemainingExpiryAndExtras() {
+        MqttProperties properties = new MqttProperties();
+        properties.add(new MqttProperties.IntegerProperty(PUBLICATION_EXPIRY_INTERVAL.value(), 10));
+        properties.add(new MqttProperties.UserProperty("k", "v"));
+        MqttPublishMessage message = message(properties);
+        MqttProperties extras = new MqttProperties();
+        extras.add(new MqttProperties.IntegerProperty(
+                MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value(), 9));
+        try {
+            PublishProperties parsed = PublishProperties.fromPublish(message, 1000L);
+            MqttProperties delivery = parsed.toDeliveryProperties(4500L, extras);
+
+            assertEquals(7L, ((MqttProperties.IntegerProperty) delivery.getProperty(
+                    PUBLICATION_EXPIRY_INTERVAL.value())).value().longValue());
+            assertEquals("v", ((MqttProperties.UserProperty) delivery.getProperties(
+                    USER_PROPERTY.value()).get(0)).value().value);
+            assertEquals(9, ((MqttProperties.IntegerProperty) delivery.getProperty(
+                    MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value())).value().intValue());
+        } finally {
+            MessageUtils.safeRelease(message);
+        }
+    }
+
+    @Test
+    void fromWillUsesPublishTimeForExpiry() {
+        MqttSession.Will will = MqttSession.Will.builder()
+                .willTopic("w/t")
+                .willMessage(new byte[]{1})
+                .mqttQoS(MqttQoS.AT_LEAST_ONCE)
+                .messageExpiryInterval(5)
+                .payloadFormat((byte) 1)
+                .contentType("text/plain")
+                .responseTopic("r/t")
+                .correlationData(new byte[]{3})
+                .userProperties(java.util.Map.of("will", "yes"))
+                .build();
+
+        PublishProperties parsed = PublishProperties.fromWill(will, 2000L);
+
+        assertEquals(7000L, parsed.expiryAtMillis());
+        assertEquals(1, parsed.getPayloadFormat());
+        assertEquals("text/plain", parsed.getContentType());
+        assertEquals("r/t", parsed.getResponseTopic());
+        assertArrayEquals(new byte[]{3}, parsed.getCorrelationData());
+        assertEquals(List.of(new UserPropertyPair("will", "yes")), parsed.getUserProperties());
+    }
+}
