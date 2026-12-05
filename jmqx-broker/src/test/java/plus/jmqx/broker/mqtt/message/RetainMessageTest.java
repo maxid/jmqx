@@ -16,6 +16,7 @@ import plus.jmqx.broker.mqtt.util.MessageUtils;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class RetainMessageTest {
 
@@ -46,10 +47,13 @@ class RetainMessageTest {
         properties.add(new MqttProperties.UserProperty("k", "v2"));
         properties.add(new MqttProperties.IntegerProperty(
                 MqttProperties.MqttPropertyType.PUBLICATION_EXPIRY_INTERVAL.value(), 30));
+        properties.add(new MqttProperties.IntegerProperty(
+                MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value(), 7));
         MqttPublishMessage source = MqttMessageBuilder.publishMessage(false, MqttQoS.AT_LEAST_ONCE,
                 true, 1, "r/t", Unpooled.wrappedBuffer(new byte[]{1}), properties);
         try {
             RetainMessage retain = RetainMessage.of(source, System.currentTimeMillis());
+            assertTrue(retain.getProperties().getSubscriptionIdentifiers().isEmpty());
             MqttSession session = MqttConnection.init(null, null).currentSession();
             session.setClientId("c1");
             session.setProtocolVersion(MqttVersion.MQTT_5.protocolLevel());
@@ -59,6 +63,8 @@ class RetainMessageTest {
                         MqttProperties.MqttPropertyType.USER_PROPERTY.value()).size());
                 assertEquals("r/t", ((MqttProperties.StringProperty) delivery.variableHeader()
                         .properties().getProperty(MqttProperties.MqttPropertyType.RESPONSE_TOPIC.value())).value());
+                assertTrue(delivery.variableHeader().properties().getProperties(
+                        MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value()).isEmpty());
             } finally {
                 MessageUtils.safeRelease(delivery);
             }
