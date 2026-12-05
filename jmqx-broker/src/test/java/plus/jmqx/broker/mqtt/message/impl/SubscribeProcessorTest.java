@@ -293,19 +293,49 @@ class SubscribeProcessorTest {
         Subscription qos1 = new Subscription("a/b", MqttQoS.AT_LEAST_ONCE, false, false,
                 MqttSubscriptionOption.RetainedHandlingPolicy.SEND_AT_SUBSCRIBE, null);
 
-        // 模拟 apply 阶段同一报文的重复 filter：先移除旧 registry 项，再写索引与最新项
+        // apply 阶段对同一报文的重复 filter 不再先移除旧 registry 项，而是直接覆盖写入，
+        // 避免重订阅过程中出现 registry 可见空窗。
         session.putSubscription(qos0);
         registry.registrySubscribeTopic("a/b", session, MqttQoS.AT_MOST_ONCE);
-        registry.removeSubscribeTopic(new SubscribeTopic("a/b", MqttQoS.AT_MOST_ONCE, session));
         session.putSubscription(qos1);
         registry.registrySubscribeTopic("a/b", session, MqttQoS.AT_LEAST_ONCE);
 
-        // 端到端 apply/fan-out 的重复 filter 广播次数由 Task 10 覆盖
+        // 会话索引以最后一条授予结果为准。
         assertEquals(1, session.subscriptionCount());
         assertEquals(MqttQoS.AT_LEAST_ONCE, session.getSubscription("a/b").getGrantedQos());
+        // registry 只保留一项：SubscribeTopic.equals 仅含 filter+session，Set.add 不替换已存在项，
+        // 因此 registry 中的 QoS 可能仍是第一条的值。registry QoS 非权威，投递以会话索引为准
+        // （见 SubscriptionDelivery.plan）；端到端重复 filter 的广播次数由网络用例覆盖。
         Set<SubscribeTopic> registered = registry.getSubscribesByTopic("a/b", MqttQoS.EXACTLY_ONCE);
         assertEquals(1, registered.size());
-        assertEquals(MqttQoS.AT_LEAST_ONCE, registered.iterator().next().getQoS());
+        assertEquals(MqttQoS.AT_MOST_ONCE, registered.iterator().next().getQoS());
+    }
+
+    @Test
+    void rollbackDoesNotOverwriteNewerSubscription() {
+        MqttSession session = MqttConnection.init(null, null).currentSession();
+        session.setStatus(SessionStatus.ONLINE);
+        TopicRegistry registry = new DefaultTopicRegistry();
+        Subscription applied = new Subscription("a/b", MqttQoS.AT_LEAST_ONCE, false, false,
+                MqttSubscriptionOption.RetainedHandlingPolicy.SEND_AT_SUBSCRIBE, null);
+        Subscription newer = new Subscription("a/b", MqttQoS.EXACTLY_ONCE, true, true,
+                MqttSubscriptionOption.RetainedHandlingPolicy.DONT_SEND_AT_SUBSCRIBE, 9);
+        // 本次 apply 之后，订阅已被更新的 apply/接管连接改写。
+        session.putSubscription(newer);
+        registry.registrySubscribeTopic("a/b", session, MqttQoS.EXACTLY_ONCE);
+        Map<String, Subscription> previous = new HashMap<>();
+        previous.put("a/b", new Subscription("a/b", MqttQoS.AT_MOST_ONCE, false, false,
+                MqttSubscriptionOption.RetainedHandlingPolicy.SEND_AT_SUBSCRIBE, null));
+
+        SubscribeProcessor.rollbackSubscribe(session, registry,
+                List.of(new SubscribeProcessor.GrantedSubscription(
+                        new SubscribeTopic("a/b", MqttQoS.AT_LEAST_ONCE, session), applied, false)), previous);
+
+        // 旧 apply 的回滚必须放弃，不得覆盖更新的订阅与 registry 项。
+        assertSame(newer, session.getSubscription("a/b"));
+        Set<SubscribeTopic> registered = registry.getSubscribesByTopic("a/b", MqttQoS.EXACTLY_ONCE);
+        assertEquals(1, registered.size());
+        assertEquals(MqttQoS.EXACTLY_ONCE, registered.iterator().next().getQoS());
     }
 
     @Test

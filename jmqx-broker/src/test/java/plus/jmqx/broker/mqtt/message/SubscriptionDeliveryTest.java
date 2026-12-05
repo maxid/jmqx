@@ -175,6 +175,26 @@ class SubscriptionDeliveryTest {
     }
 
     @Test
+    void packetIdExhaustionSkipsDelivery() {
+        MqttSession session = new MqttSession() {
+            @Override
+            public int generateMessageId() {
+                return -1;
+            }
+        };
+        session.setClientId("exhausted");
+        session.setStatus(SessionStatus.ONLINE);
+        session.putSubscription(subscription("p/x", MqttQoS.AT_LEAST_ONCE, false, false, null));
+
+        List<SubscriptionDelivery.Delivery> deliveries = SubscriptionDelivery.plan(
+                Set.of(new SubscribeTopic("p/x", MqttQoS.AT_LEAST_ONCE, session)),
+                "other", MqttQoS.AT_LEAST_ONCE, false);
+
+        // 在线 QoS>0 投递需要占用报文标识；耗尽时必须跳过该会话而不是发送 packetId=0
+        assertTrue(deliveries.isEmpty());
+    }
+
+    @Test
     void rapWithoutPublishRetainKeepsRetainFalse() {
         MqttSession session = MqttConnection.init(null, null).currentSession();
         session.setClientId("rap");

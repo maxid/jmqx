@@ -50,9 +50,9 @@ public class RetainMessage {
                 .qos(message.fixedHeader().qosLevel().value())
                 .retain(message.fixedHeader().isRetain())
                 .body(MessageUtils.copyByteBuf(message.payload()))
-                .userProperties(JacksonUtil.map2Json(Optional.ofNullable(header
-                                .properties()
-                                .getProperties(MqttProperties.MqttPropertyType.USER_PROPERTY.value()))
+                .userProperties(JacksonUtil.map2Json(Optional.ofNullable(header.properties())
+                        .map(properties -> properties.getProperties(
+                                MqttProperties.MqttPropertyType.USER_PROPERTY.value()))
                         .map(list -> {
                             HashMap<String, String> propertiesMap = new HashMap<>(list.size());
                             list.forEach(property -> {

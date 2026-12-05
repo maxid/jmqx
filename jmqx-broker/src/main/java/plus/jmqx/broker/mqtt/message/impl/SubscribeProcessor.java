@@ -219,10 +219,13 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
                 String filter = entry.topic().getTopicFilter();
                 // 替换判断以应用时的会话索引为准：同一报文内重复 filter 的后者覆盖前者
                 boolean existed = session.getSubscription(filter) != null;
-                if (existed) {
-                    topicRegistry.removeSubscribeTopic(new SubscribeTopic(filter, MqttQoS.AT_MOST_ONCE, session));
-                }
-                // 索引先写、registry 后写：保证 registry 永远是索引的子集
+                // 索引先写、registry 后写：保证 registry 永远是索引的子集。
+                // 重订阅直接覆盖 registry 而不先移除旧项，避免出现并发 PUBLISH 漏投的可见空窗。
+                // 注意：SubscribeTopic.equals 仅比较 filter+session，Set.add 对已存在项不会替换，
+                // 因此 registry 中该 filter 的 QoS 可能保留旧值。这是可接受的：投递以会话索引
+                // 授予的 QoS 为准（见 SubscriptionDelivery.plan），registry 的 QoS 只参与主题匹配。
+                // 同一报文内重复 filter 时 registry 的 QoS 可能是第一项的值，而会话索引与最终
+                // 下发 QoS 取最后一项，属预期行为。
                 Subscription old = session.putSubscription(entry.subscription());
                 if (!previous.containsKey(filter)) {
                     previous.put(filter, old);
@@ -281,6 +284,12 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
         boolean destroyed = session.getStatus() == SessionStatus.DESTROYED;
         for (GrantedSubscription entry : granted) {
             String filter = entry.topic().getTopicFilter();
+            // 该 entry 已被更新的 apply 或接管连接改写时，旧 apply 的回滚必须放弃，
+            // 否则会用更旧的订阅覆盖新状态。
+            Subscription current = session.getSubscription(filter);
+            if (current != entry.subscription()) {
+                continue;
+            }
             Subscription old = previous.get(filter);
             if (!destroyed && old != null) {
                 topicRegistry.removeSubscribeTopic(entry.topic());

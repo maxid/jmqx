@@ -3,6 +3,7 @@ package plus.jmqx.broker.mqtt.session;
 import io.netty.buffer.Unpooled;
 import io.netty.handler.codec.mqtt.MqttConnectReturnCode;
 import io.netty.handler.codec.mqtt.MqttMessage;
+import io.netty.handler.codec.mqtt.MqttProperties;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import io.netty.handler.codec.mqtt.MqttQoS;
 import io.netty.handler.codec.mqtt.MqttSubscriptionOption;
@@ -24,6 +25,10 @@ import plus.jmqx.broker.mqtt.util.MessageUtils;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -811,6 +816,70 @@ class DefaultSessionManagerTest {
             assertEquals("w/expired", publish.variableHeader().topicName());
             assertEquals(1, publish.payload().readableBytes());
             assertEquals(1, publish.payload().getByte(0));
+        } finally {
+            manager.shutdown();
+        }
+    }
+
+    @Test
+    void publishWillMergesOverlappingSubscriptions() {
+        MqttConfiguration config = config();
+        config.setSessionExpirySweepIntervalMillis(60_000L);
+        DefaultTopicRegistry topics = new DefaultTopicRegistry();
+        DefaultSessionManager manager = new DefaultSessionManager(config, new DefaultSessionRegistry(),
+                topics, new DefaultMessageRegistry(), null, session -> {
+        });
+        List<MqttMessage> captured = new ArrayList<>();
+        MqttSession subscriber = new MqttSession() {
+            @Override
+            public boolean write(MqttMessage message, boolean retry) {
+                captured.add(message);
+                return true;
+            }
+        };
+        subscriber.setClientId("sub-will-merge");
+        subscriber.setStatus(SessionStatus.ONLINE);
+        subscriber.setProtocolVersion(MqttVersion.MQTT_5.protocolLevel());
+        // 匿名会话不经过 MqttConnection.init 的占位初始化，QoS1 下发需要报文标识状态
+        subscriber.setAtomicInteger(new AtomicInteger(0));
+        subscriber.setQos2MsgCache(new ConcurrentHashMap<>());
+        subscriber.putSubscription(new Subscription("w/#", MqttQoS.AT_MOST_ONCE, false, false,
+                MqttSubscriptionOption.RetainedHandlingPolicy.SEND_AT_SUBSCRIBE, 1));
+        subscriber.putSubscription(new Subscription("w/t", MqttQoS.AT_LEAST_ONCE, false, true,
+                MqttSubscriptionOption.RetainedHandlingPolicy.SEND_AT_SUBSCRIBE, 2));
+        topics.registrySubscribeTopic("w/#", subscriber, MqttQoS.AT_MOST_ONCE);
+        topics.registrySubscribeTopic("w/t", subscriber, MqttQoS.AT_LEAST_ONCE);
+        try {
+            MqttConnection first = MqttConnection.init(null, null);
+            MqttSession old = manager.connect(first, request("c-will-merge", false, 1)).session();
+            old.setWill(MqttSession.Will.builder()
+                    .willTopic("w/t")
+                    .willMessage(new byte[]{1})
+                    .mqttQoS(MqttQoS.AT_LEAST_ONCE)
+                    .isRetain(true)
+                    .build());
+            old.setStatus(SessionStatus.ONLINE);
+            manager.detach(first);
+            old.setExpireAt(System.currentTimeMillis() - 1);
+
+            MqttConnection second = MqttConnection.init(null, null);
+            ConnectResult result = manager.connect(second, request("c-will-merge", false, 30));
+
+            assertFalse(result.sessionPresent());
+            assertEquals(SessionStatus.DESTROYED, old.getStatus());
+            // 重叠订阅合并后每会话只下发一条
+            assertEquals(1, captured.size());
+            MqttPublishMessage publish = (MqttPublishMessage) captured.get(0);
+            assertEquals("w/t", publish.variableHeader().topicName());
+            assertEquals(MqttQoS.AT_LEAST_ONCE, publish.fixedHeader().qosLevel());
+            assertTrue(publish.fixedHeader().isRetain());
+            Set<Integer> identifiers = publish.variableHeader().properties()
+                    .getProperties(MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value())
+                    .stream()
+                    .map(property -> ((MqttProperties.IntegerProperty) property).value())
+                    .collect(Collectors.toSet());
+            assertEquals(Set.of(1, 2), identifiers);
+            MessageUtils.safeRelease(publish);
         } finally {
             manager.shutdown();
         }
