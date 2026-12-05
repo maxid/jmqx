@@ -2796,31 +2796,54 @@ Expected: 编译失败，方法不存在。
     }
 ```
 
-在 `process` 的外部 v5 校验段（Subscription Identifier 检查之后）增加：
+在 `process` 的外部 v5 校验段（Subscription Identifier 检查之后）调用可测的拒绝方法：
 
 ```java
-                if (source.isV5() && hasInvalidResponseTopic(message)) {
-                    MetricsManagerHolder.get().recordDroppedMessage("topic_name_invalid");
-                    int qos = message.fixedHeader().qosLevel().value();
-                    int packetId = header.packetId();
-                    if (qos == 0) {
-                        source.closeWithDisconnect(MqttReasonCodes.Disconnect.PROTOCOL_ERROR.byteValue());
-                    } else {
-                        MqttProperties diagnostics = ReasonProperties.build(source,
-                                session.getProtocolVersion(), 0x90, context.getConfiguration());
-                        session.write(qos == 1
-                                ? MqttMessageBuilder.publishAckMessage(packetId, (byte) 0x90, diagnostics)
-                                : MqttMessageBuilder.publishRecMessage(packetId, (byte) 0x90, diagnostics),
-                                false);
-                        releaseInbound(source, message.fixedHeader().qosLevel(), packetId);
-                    }
+                // Response Topic 不得为空或包含通配符；非法时按 Topic Name Invalid 处理
+                if (rejectInvalidResponseTopic(source, session, message, context.getConfiguration())) {
                     return;
                 }
 ```
 
+```java
+    /**
+     * 拒绝非法 Response Topic：v5 QoS0 断开连接，QoS1/2 回 Topic Name Invalid
+     *
+     * @param source  来源连接
+     * @param session 会话
+     * @param message 发布消息
+     * @param config  配置
+     * @return 是否已拒绝
+     */
+    static boolean rejectInvalidResponseTopic(MqttConnection source, MqttSession session,
+                                              MqttPublishMessage message, Configuration config) {
+        if (!source.isV5() || !hasInvalidResponseTopic(message)) {
+            return false;
+        }
+        MetricsManagerHolder.get().recordDroppedMessage("topic_name_invalid");
+        int qos = message.fixedHeader().qosLevel().value();
+        int packetId = message.variableHeader().packetId();
+        if (qos == 0) {
+            source.closeWithDisconnect(MqttReasonCodes.Disconnect.PROTOCOL_ERROR.byteValue());
+        } else {
+            byte reasonCode = MqttReasonCodes.PubAck.TOPIC_NAME_INVALID.byteValue();
+            MqttProperties diagnostics = ReasonProperties.build(source, session.getProtocolVersion(),
+                    reasonCode, config);
+            session.write(qos == 1
+                    ? MqttMessageBuilder.publishAckMessage(packetId, reasonCode, diagnostics)
+                    : MqttMessageBuilder.publishRecMessage(packetId, reasonCode, diagnostics), false);
+        }
+        return true;
+    }
+```
+
+**不要调用 `releaseInbound`**：校验位于 `tryAcquireInbound` 之前，本次报文从未登记入站配额；`releaseInbound` 按 packetId 删除登记，会误删同一 packetId 上另一条在途合法消息的配额，导致 Receive Maximum 少计。
+
 补充 import `MqttPropertiesUtils`、`ReasonProperties`。
 
-- [ ] **Step 4: 运行测试**
+- [ ] **Step 4: 补单元测试并运行**
+
+除 `hasInvalidResponseTopic` 的合法/`+`/`#`/空串/无属性/null header 用例外，还需覆盖 process 级拒绝行为（设计规范 §10.1）：QoS0 DISCONNECT 0x82、QoS1 PUBACK 0x90、QoS2 PUBREC 0x90、Request Problem Information=0 抑制 Reason String、v3/合法不触发、拒绝不消耗/误释放入站配额、`process` 在 ACL 与配额之前拦截。
 
 Run: `mvn -pl jmqx-broker -Dtest=PublishProcessorTest test`
 Expected: 通过。
@@ -2832,6 +2855,8 @@ git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/impl/PublishProc
         jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/message/impl/PublishProcessorTest.java
 git commit -m "feat(v5): 校验 Response Topic 并透传请求响应属性"
 ```
+
+复审修复提交（已包含）：`41d3cfd` 删除错误的 `releaseInbound` 并补配额回归；`04d2088` 修正 process 级配额断言为被拒报文 packetId。
 
 ---
 
