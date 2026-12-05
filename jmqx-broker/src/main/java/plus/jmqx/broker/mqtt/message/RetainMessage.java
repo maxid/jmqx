@@ -65,6 +65,19 @@ public class RetainMessage {
     }
 
     public MqttPublishMessage toPublishMessage(MqttSession session, int topicQos) {
+        return toPublishMessage(session, topicQos, null);
+    }
+
+    /**
+     * 根据 MQTT 发布消息构建保留消息（支持附加属性）
+     *
+     * @param session         会话
+     * @param topicQos        订阅授予 QoS
+     * @param extraProperties 附加属性（如 Subscription Identifier）；v3 忽略，可空
+     * @return PUBLISH 消息
+     */
+    public MqttPublishMessage toPublishMessage(MqttSession session, int topicQos,
+                                               MqttProperties extraProperties) {
         MqttQoS deliveryQos = MqttQoS.valueOf(Math.min(topicQos, this.qos));
         int packetId = deliveryQos.value() > 0 ? session.generateMessageId() : 0;
         if (packetId < 0) {
@@ -73,9 +86,14 @@ public class RetainMessage {
             deliveryQos = MqttQoS.AT_MOST_ONCE;
         }
         if (session.getProtocolVersion() == MqttVersion.MQTT_5.protocolLevel()) {
+            MqttProperties properties = new MqttProperties();
+            JacksonUtil.json2Map(userProperties, String.class, String.class)
+                    .forEach((key, value) -> properties.add(new MqttProperties.UserProperty(key, value)));
+            if (extraProperties != null) {
+                extraProperties.listAll().forEach(properties::add);
+            }
             return MqttMessageBuilder.publishMessage(false, deliveryQos, retain, packetId, topic,
-                    PooledByteBufAllocator.DEFAULT.directBuffer().writeBytes(body),
-                    JacksonUtil.json2Map(userProperties, String.class, String.class));
+                    PooledByteBufAllocator.DEFAULT.directBuffer().writeBytes(body), properties);
         }
         return MqttMessageBuilder.publishMessage(false, deliveryQos, retain, packetId, topic,
                 PooledByteBufAllocator.DEFAULT.directBuffer().writeBytes(body));

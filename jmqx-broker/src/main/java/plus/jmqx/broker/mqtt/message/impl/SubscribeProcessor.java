@@ -3,6 +3,7 @@ package plus.jmqx.broker.mqtt.message.impl;
 import io.netty.handler.codec.mqtt.MqttMessageIdAndPropertiesVariableHeader;
 import io.netty.handler.codec.mqtt.MqttMessageType;
 import io.netty.handler.codec.mqtt.MqttProperties;
+import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import io.netty.handler.codec.mqtt.MqttQoS;
 import io.netty.handler.codec.mqtt.MqttReasonCodes;
 import io.netty.handler.codec.mqtt.MqttSubscribeMessage;
@@ -23,6 +24,7 @@ import plus.jmqx.broker.mqtt.context.ReceiveContext;
 import plus.jmqx.broker.mqtt.message.MessageWrapper;
 import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
 import plus.jmqx.broker.mqtt.message.NamespceMessageProcessor;
+import plus.jmqx.broker.mqtt.message.RetainMessage;
 import plus.jmqx.broker.mqtt.message.SubscribeTopicMessage;
 import plus.jmqx.broker.mqtt.registry.MessageRegistry;
 import plus.jmqx.broker.mqtt.registry.TopicRegistry;
@@ -35,6 +37,8 @@ import reactor.util.context.ContextView;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -137,7 +141,7 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
             Runnable apply = () -> {
                 SubscribeAclResult aclResult = result == null
                         ? emptyResult(subscriptions.size(), denyReasonCode) : result;
-                applySubscribeResult(context, session, topicRegistry, messageRegistry, subscriptions, messageId,
+                applySubscribeResult(context, session, topicRegistry, messageRegistry, messageId,
                         expectedGeneration, aclResult);
             };
             // 非阻塞 ACL：supply 已在当前（control）线程完成，直接应用，避免再 schedule 一次
@@ -199,7 +203,6 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
                                       MqttSession session,
                                       TopicRegistry topicRegistry,
                                       MessageRegistry messageRegistry,
-                                      List<MqttTopicSubscription> subscriptions,
                                       int messageId,
                                       long expectedGeneration,
                                       SubscribeAclResult result) {
@@ -236,14 +239,12 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
             for (String filter : newFilters) {
                 clusterSubscribe(context, filter);
             }
-            for (int i = 0; i < subscriptions.size(); i++) {
-                if (i < result.reasonCodes().size()) {
-                    int reasonCode = result.reasonCodes().get(i);
-                    if (isGrantedReasonCode(reasonCode)) {
-                        loadRetainMessage(messageRegistry, session, subscriptions.get(i),
-                                MqttQoS.valueOf(reasonCode));
-                    }
-                }
+            List<RetainedDelivery> retained = planRetained(messageRegistry, granted, newFilters);
+            for (RetainedDelivery delivery : retained) {
+                MqttProperties extras = subscriptionIdentifiers(session, delivery.identifiers());
+                MqttPublishMessage publish = delivery.message().toPublishMessage(
+                        session, delivery.qos().value(), extras);
+                session.write(publish, delivery.qos().value() > 0);
             }
         }
         session.write(MqttMessageBuilder.subAckMessage(messageId, result.reasonCodes()), false);
@@ -315,20 +316,86 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
     }
 
     /**
-     * 下发匹配的保留消息
+     * 根据 Retain Handling 判断是否下发保留消息
+     *
+     * @param subscription  订阅
+     * @param existedBefore 应用订阅前会话中是否已存在该 filter
+     * @return 是否下发
+     */
+    static boolean shouldSendRetained(Subscription subscription, boolean existedBefore) {
+        return switch (subscription.getRetainHandling()) {
+            case SEND_AT_SUBSCRIBE -> true;
+            case SEND_AT_SUBSCRIBE_IF_NOT_YET_EXISTS -> !existedBefore;
+            case DONT_SEND_AT_SUBSCRIBE -> false;
+        };
+    }
+
+    /**
+     * 合并后的保留消息投递计划。
+     *
+     * @param topic       保留消息的实际主题
+     * @param qos         授予 QoS 与保留消息 QoS 的较小值
+     * @param identifiers 命中的订阅标识集合
+     * @param message     保留消息
+     */
+    record RetainedDelivery(String topic, MqttQoS qos, Set<Integer> identifiers, RetainMessage message) {
+    }
+
+    /**
+     * 生成保留消息投递计划：按实际主题去重，合并最大授予 QoS 与订阅标识。
      *
      * @param messageRegistry 消息注册中心
-     * @param session         会话
-     * @param subscription    订阅信息
-     * @param grantedQos      授予 QoS
+     * @param granted         本次授予的订阅
+     * @param newFilters      应用阶段实际新增的 filter，用于 Retain Handling=1 判定
+     * @return 去重后的投递计划
      */
-    private void loadRetainMessage(MessageRegistry messageRegistry, MqttSession session,
-                                   MqttTopicSubscription subscription, MqttQoS grantedQos) {
-        String topic = subscription.topicFilter();
-        messageRegistry.getRetainMessage(topic).forEach(msg -> {
-            int deliveryQos = Math.min(grantedQos.value(), msg.getQos());
-            session.write(msg.toPublishMessage(session, deliveryQos), deliveryQos > 0);
-        });
+    static List<RetainedDelivery> planRetained(MessageRegistry messageRegistry,
+                                               List<GrantedSubscription> granted,
+                                               Set<String> newFilters) {
+        Map<String, Integer> maxGranted = new LinkedHashMap<>();
+        Map<String, Set<Integer>> identifiers = new LinkedHashMap<>();
+        Map<String, RetainMessage> messages = new LinkedHashMap<>();
+        for (GrantedSubscription entry : granted) {
+            String filter = entry.topic().getTopicFilter();
+            if (!shouldSendRetained(entry.subscription(), !newFilters.contains(filter))) {
+                continue;
+            }
+            for (RetainMessage message : messageRegistry.getRetainMessage(filter)) {
+                String topic = message.getTopic();
+                maxGranted.merge(topic, entry.subscription().getGrantedQos().value(), Math::max);
+                messages.put(topic, message);
+                Integer identifier = entry.subscription().getSubscriptionIdentifier();
+                if (identifier != null) {
+                    identifiers.computeIfAbsent(topic, t -> new LinkedHashSet<>()).add(identifier);
+                }
+            }
+        }
+        List<RetainedDelivery> deliveries = new ArrayList<>(maxGranted.size());
+        for (Map.Entry<String, Integer> entry : maxGranted.entrySet()) {
+            RetainMessage message = messages.get(entry.getKey());
+            int qos = Math.min(entry.getValue(), message.getQos());
+            deliveries.add(new RetainedDelivery(entry.getKey(), MqttQoS.valueOf(qos),
+                    identifiers.getOrDefault(entry.getKey(), Set.of()), message));
+        }
+        return deliveries;
+    }
+
+    /**
+     * 构造 Subscription Identifier 属性（仅 MQTT 5 写入）
+     *
+     * @param session     会话
+     * @param identifiers 订阅标识集合
+     * @return MQTT 属性
+     */
+    private static MqttProperties subscriptionIdentifiers(MqttSession session, Set<Integer> identifiers) {
+        MqttProperties properties = new MqttProperties();
+        if (session.getProtocolVersion() == MqttVersion.MQTT_5.protocolLevel()) {
+            for (Integer identifier : identifiers) {
+                properties.add(new MqttProperties.IntegerProperty(
+                        MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value(), identifier));
+            }
+        }
+        return properties;
     }
 
     /**
