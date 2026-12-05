@@ -4,7 +4,6 @@ import io.netty.handler.codec.mqtt.MqttMessage;
 import io.netty.handler.codec.mqtt.MqttMessageIdVariableHeader;
 import io.netty.handler.codec.mqtt.MqttMessageType;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
-import io.netty.handler.codec.mqtt.MqttQoS;
 import lombok.extern.slf4j.Slf4j;
 import plus.jmqx.broker.mqtt.channel.MqttConnection;
 import plus.jmqx.broker.mqtt.channel.MqttDisconnectInfo;
@@ -15,6 +14,7 @@ import plus.jmqx.broker.mqtt.message.MessageWrapper;
 import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
 import plus.jmqx.broker.mqtt.message.NamespceMessageProcessor;
 import plus.jmqx.broker.mqtt.message.SessionMessage;
+import plus.jmqx.broker.mqtt.message.SubscriptionDelivery;
 import plus.jmqx.broker.mqtt.message.dispatch.DisconnectMessage;
 import plus.jmqx.broker.mqtt.registry.MessageRegistry;
 import plus.jmqx.broker.mqtt.registry.TopicRegistry;
@@ -134,17 +134,28 @@ public class CommonProcessor extends NamespceMessageProcessor<MqttMessage> {
                         TopicRegistry topicRegistry = context.getTopicRegistry();
                         MessageRegistry messageRegistry = context.getMessageRegistry();
                         Set<SubscribeTopic> subscribeTopics = topicRegistry.getSubscribesByTopic(pmsg.variableHeader().topicName(), pmsg.fixedHeader().qosLevel());
-                        subscribeTopics.stream()
-                                .filter(t1 -> filterOfflineSession(t1.getSession(), messageRegistry, pmsg, t1.getQoS()))
-                                .forEach(t2 -> {
-                                    int packetId = t2.getSession().generateMessageId();
-                                    if (packetId < 0) {
-                                        log.warn("skip publish to [{}]: no available packet ID", t2.getSession().getClientId());
-                                        return;
-                                    }
-                                    t2.getSession().write(MessageUtils.wrapPublishMessage(
-                                            pmsg, t2.getQoS(), packetId, t2.getSession().getProtocolVersion()), t2.getQoS().value() > 0);
-                                });
+                        List<SubscriptionDelivery.Delivery> deliveries = SubscriptionDelivery.plan(
+                                subscribeTopics,
+                                Boolean.TRUE.equals(session.getIsCluster()) ? null : session.getClientId(),
+                                pmsg.fixedHeader().qosLevel(),
+                                pmsg.fixedHeader().isRetain());
+                        for (SubscriptionDelivery.Delivery delivery : deliveries) {
+                            MqttSession target = delivery.session();
+                            if (target.getStatus() != SessionStatus.ONLINE) {
+                                MqttPublishMessage offline = MessageUtils.wrapPublishMessage(pmsg,
+                                        delivery.qos(), 0, target.getProtocolVersion(), delivery.retain(),
+                                        delivery.extraProperties());
+                                try {
+                                    messageRegistry.saveSessionMessage(SessionMessage.of(target.getClientId(), offline));
+                                } finally {
+                                    MessageUtils.safeRelease(offline);
+                                }
+                                continue;
+                            }
+                            target.write(MessageUtils.wrapPublishMessage(pmsg, delivery.qos(), delivery.packetId(),
+                                    target.getProtocolVersion(), delivery.retain(), delivery.extraProperties()),
+                                    delivery.qos().value() > 0);
+                        }
                         Optional.ofNullable(context.getTimeAckManager().getAck(session.generateId(MqttMessageType.PUBREC, header2.messageId()))).ifPresent(Ack::stop);
                     } finally {
                         MessageUtils.safeRelease(pmsg);
@@ -182,27 +193,6 @@ public class CommonProcessor extends NamespceMessageProcessor<MqttMessage> {
             return (reply.reasonCode() & 0xFF) >= 0x80;
         }
         return false;
-    }
-
-    /**
-     * 离线会话缓存消息并跳过发送
-     *
-     * @param session         会话
-     * @param messageRegistry 消息注册中心
-     * @param mqttMessage     MQTT 消息
-     * @param deliveryQos     实际下发 QoS（min(发布 QoS, 订阅 QoS)）
-     * @return 是否可发送
-     */
-    private boolean filterOfflineSession(MqttSession session, MessageRegistry messageRegistry,
-                                         MqttPublishMessage mqttMessage, MqttQoS deliveryQos) {
-        if (session.getStatus() == SessionStatus.ONLINE) {
-            return true;
-        } else {
-            // 离线缓存按下发 QoS 保存，恢复 3c3c2f2 之前的行为，避免重连后按发布 QoS 越级下发。
-            messageRegistry.saveSessionMessage(SessionMessage.of(session.getClientId(),
-                    MessageUtils.wrapPublishMessage(mqttMessage, deliveryQos, 0)));
-            return false;
-        }
     }
 
 }
