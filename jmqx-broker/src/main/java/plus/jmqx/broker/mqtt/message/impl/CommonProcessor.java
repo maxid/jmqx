@@ -141,7 +141,11 @@ public class CommonProcessor extends NamespceMessageProcessor<MqttMessage> {
                                 pmsg.fixedHeader().isRetain());
                         for (SubscriptionDelivery.Delivery delivery : deliveries) {
                             MqttSession target = delivery.session();
-                            if (target.getStatus() != SessionStatus.ONLINE) {
+                            SessionStatus status = target.getStatus();
+                            if (status == SessionStatus.DESTROYED) {
+                                continue;
+                            }
+                            if (status != SessionStatus.ONLINE) {
                                 MqttPublishMessage offline = MessageUtils.wrapPublishMessage(pmsg,
                                         delivery.qos(), 0, target.getProtocolVersion(), delivery.retain(),
                                         delivery.extraProperties());
@@ -152,11 +156,23 @@ public class CommonProcessor extends NamespceMessageProcessor<MqttMessage> {
                                 }
                                 continue;
                             }
-                            target.write(MessageUtils.wrapPublishMessage(pmsg, delivery.qos(), delivery.packetId(),
+                            int packetId = delivery.packetId();
+                            // plan 时离线会给出 packetId=0；会话可能在 plan 后恢复为 ONLINE，
+                            // 此时必须补分配报文标识，否则 QoS>0 消息会被发送层丢弃。
+                            if (delivery.qos().value() > 0 && packetId <= 0) {
+                                packetId = target.generateMessageId();
+                                if (packetId < 0) {
+                                    continue;
+                                }
+                            }
+                            target.write(MessageUtils.wrapPublishMessage(pmsg, delivery.qos(), packetId,
                                     target.getProtocolVersion(), delivery.retain(), delivery.extraProperties()),
                                     delivery.qos().value() > 0);
                         }
                         Optional.ofNullable(context.getTimeAckManager().getAck(session.generateId(MqttMessageType.PUBREC, header2.messageId()))).ifPresent(Ack::stop);
+                    } catch (Exception e) {
+                        log.error("PUBREL fan-out failed clientId={} packetId={}",
+                                session.getClientId(), header2.messageId(), e);
                     } finally {
                         MessageUtils.safeRelease(pmsg);
                     }

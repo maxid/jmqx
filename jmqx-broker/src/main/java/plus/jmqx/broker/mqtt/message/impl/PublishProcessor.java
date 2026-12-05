@@ -414,15 +414,31 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
                 message.fixedHeader().isRetain());
         for (SubscriptionDelivery.Delivery delivery : deliveries) {
             MqttSession target = delivery.session();
-            if (target.getStatus() != SessionStatus.ONLINE) {
-                MqttPublishMessage offline = MessageUtils.wrapPublishMessage(message, delivery.qos(), 0,
-                        target.getProtocolVersion(), delivery.retain(), delivery.extraProperties());
-                messageRegistry.saveSessionMessage(SessionMessage.of(target.getClientId(), offline));
-                MessageUtils.safeRelease(offline);
+            SessionStatus status = target.getStatus();
+            if (status == SessionStatus.DESTROYED) {
                 continue;
             }
+            if (status != SessionStatus.ONLINE) {
+                MqttPublishMessage offline = MessageUtils.wrapPublishMessage(message, delivery.qos(), 0,
+                        target.getProtocolVersion(), delivery.retain(), delivery.extraProperties());
+                try {
+                    messageRegistry.saveSessionMessage(SessionMessage.of(target.getClientId(), offline));
+                } finally {
+                    MessageUtils.safeRelease(offline);
+                }
+                continue;
+            }
+            int packetId = delivery.packetId();
+            // plan 时离线会给出 packetId=0；会话可能在 plan 后恢复为 ONLINE，
+            // 此时必须补分配报文标识，否则 QoS>0 消息会被发送层丢弃。
+            if (delivery.qos().value() > 0 && packetId <= 0) {
+                packetId = target.generateMessageId();
+                if (packetId < 0) {
+                    continue;
+                }
+            }
             MqttPublishMessage publish = MessageUtils.wrapPublishMessage(message, delivery.qos(),
-                    delivery.packetId(), target.getProtocolVersion(), delivery.retain(),
+                    packetId, target.getProtocolVersion(), delivery.retain(),
                     delivery.extraProperties());
             target.write(publish, delivery.qos().value() > 0);
         }
