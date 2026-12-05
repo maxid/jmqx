@@ -11,8 +11,8 @@ import io.netty.handler.codec.mqtt.MqttReasonCodes;
 import io.netty.handler.codec.mqtt.MqttVersion;
 import lombok.extern.slf4j.Slf4j;
 import plus.jmqx.broker.acl.AclAction;
+import plus.jmqx.broker.config.Configuration;
 import plus.jmqx.broker.metrics.MetricsManagerHolder;
-import plus.jmqx.broker.mqtt.MqttConfiguration;
 import plus.jmqx.broker.mqtt.channel.MqttConnection;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
 import plus.jmqx.broker.mqtt.channel.SessionStatus;
@@ -169,7 +169,9 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
      * @return 0x10=无匹配订阅，0x00=有匹配
      */
     static byte publishSuccessReasonCode(int matchCount) {
-        return matchCount == 0 ? (byte) 0x10 : (byte) 0x00;
+        return matchCount == 0
+                ? MqttReasonCodes.PubAck.NO_MATCHING_SUBSCRIBERS.byteValue()
+                : MqttReasonCodes.PubAck.SUCCESS.byteValue();
     }
 
     /**
@@ -203,8 +205,7 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
         if (!Boolean.TRUE.equals(session.getIsCluster())) {
             if (!context.getAclExecutor().requiresOffload()) {
                 if (!context.getAclExecutor().checkInline(session, header.topicName(), AclAction.PUBLISH)) {
-                    rejectPublish(session, source, message,
-                            (MqttConfiguration) context.getConfiguration());
+                    rejectPublish(session, source, message, context.getConfiguration());
                     log.debug("mqtt【{}】publish topic 【{}】 acl not authorized ",
                             session.getConnection(), header.topicName());
                     return;
@@ -227,8 +228,7 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
                     .whenComplete((passed, ex) -> scheduleOnPublish(() -> {
                         try {
                             if (!Boolean.TRUE.equals(passed)) {
-                                rejectPublish(session, source, message,
-                                        (MqttConfiguration) context.getConfiguration());
+                                rejectPublish(session, source, message, context.getConfiguration());
                                 log.debug("mqtt【{}】publish topic 【{}】 acl not authorized ",
                                         session.getConnection(), header.topicName());
                                 return;
@@ -258,7 +258,7 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
      * @param config  配置
      */
     private void rejectPublish(MqttSession session, MqttConnection source,
-                               MqttPublishMessage message, MqttConfiguration config) {
+                               MqttPublishMessage message, Configuration config) {
         MqttQoS qos = message.fixedHeader().qosLevel();
         int packetId = message.variableHeader().packetId();
         sendRejectAck(session, source, qos, packetId, config);
@@ -366,12 +366,14 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
                         message, qos, 0, session.getProtocolVersion(),
                         message.fixedHeader().isRetain(), null),
                         expiryAtMillis)) {
-                    if (source != null && source.isV5()) {
+                    if (source != null
+                            && session.getProtocolVersion() == MqttVersion.MQTT_5.protocolLevel()) {
+                        byte reasonCode = MqttReasonCodes.PubRec.QUOTA_EXCEEDED.byteValue();
                         MqttProperties diagnostics = ReasonProperties.build(source,
-                                session.getProtocolVersion(), 0x97,
-                                (MqttConfiguration) context.getConfiguration());
+                                session.getProtocolVersion(), reasonCode,
+                                context.getConfiguration());
                         session.write(publishReply(session, qos, header.packetId(),
-                                (byte) 0x97, diagnostics), false);
+                                reasonCode, diagnostics), false);
                     } else {
                         MetricsManagerHolder.get().recordDroppedMessage("qos2_quota_exceeded");
                     }
@@ -425,14 +427,15 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
      * @param config   配置
      */
     private void sendRejectAck(MqttSession session, MqttConnection source,
-                               MqttQoS qos, int packetId, MqttConfiguration config) {
+                               MqttQoS qos, int packetId, Configuration config) {
         if (session.getProtocolVersion() != MqttVersion.MQTT_5.protocolLevel()
                 || qos == MqttQoS.AT_MOST_ONCE) {
             return;
         }
+        byte reasonCode = MqttReasonCodes.PubAck.NOT_AUTHORIZED.byteValue();
         MqttProperties diagnostics = ReasonProperties.build(source,
-                session.getProtocolVersion(), 0x87, config);
-        session.write(publishReply(session, qos, packetId, (byte) 0x87, diagnostics), false);
+                session.getProtocolVersion(), reasonCode, config);
+        session.write(publishReply(session, qos, packetId, reasonCode, diagnostics), false);
     }
 
     /**

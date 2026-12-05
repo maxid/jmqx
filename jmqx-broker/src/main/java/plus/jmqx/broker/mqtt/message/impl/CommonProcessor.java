@@ -5,10 +5,10 @@ import io.netty.handler.codec.mqtt.MqttMessageIdVariableHeader;
 import io.netty.handler.codec.mqtt.MqttMessageType;
 import io.netty.handler.codec.mqtt.MqttProperties;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
+import io.netty.handler.codec.mqtt.MqttReasonCodes;
 import io.netty.handler.codec.mqtt.MqttVersion;
 import lombok.extern.slf4j.Slf4j;
 import plus.jmqx.broker.metrics.MetricsManagerHolder;
-import plus.jmqx.broker.mqtt.MqttConfiguration;
 import plus.jmqx.broker.mqtt.channel.MqttConnection;
 import plus.jmqx.broker.mqtt.channel.MqttDisconnectInfo;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
@@ -206,8 +206,7 @@ public class CommonProcessor extends NamespceMessageProcessor<MqttMessage> {
                 if (session.getProtocolVersion() == MqttVersion.MQTT_5.protocolLevel()) {
                     byte pubCompCode = pubCompReasonCode(cached);
                     MqttProperties diagnostics = ReasonProperties.build(wrapper.getConnection(),
-                            session.getProtocolVersion(), pubCompCode,
-                            (MqttConfiguration) context.getConfiguration());
+                            session.getProtocolVersion(), pubCompCode, context.getConfiguration());
                     session.write(MqttMessageBuilder.publishCompMessage(
                             header2.messageId(), pubCompCode, diagnostics), false);
                 } else {
@@ -239,7 +238,9 @@ public class CommonProcessor extends NamespceMessageProcessor<MqttMessage> {
      * @return 0x00=成功，0x92=packetId 不存在
      */
     static byte pubCompReasonCode(boolean cached) {
-        return cached ? (byte) 0x00 : (byte) 0x92;
+        return cached
+                ? MqttReasonCodes.PubComp.SUCCESS.byteValue()
+                : MqttReasonCodes.PubComp.PACKET_IDENTIFIER_NOT_FOUND.byteValue();
     }
 
     /**

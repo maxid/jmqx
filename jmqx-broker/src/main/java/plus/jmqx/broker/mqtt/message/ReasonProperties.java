@@ -2,6 +2,7 @@ package plus.jmqx.broker.mqtt.message;
 
 import io.netty.handler.codec.mqtt.MqttProperties;
 import io.netty.handler.codec.mqtt.MqttVersion;
+import plus.jmqx.broker.config.Configuration;
 import plus.jmqx.broker.mqtt.MqttConfiguration;
 import plus.jmqx.broker.mqtt.channel.MqttConnection;
 
@@ -65,7 +66,7 @@ public final class ReasonProperties {
      * @return 属性；成功路径或 v3 返回空属性
      */
     public static MqttProperties build(MqttConnection connection, byte protocolVersion,
-                                       int reasonCode, MqttConfiguration config) {
+                                       int reasonCode, Configuration config) {
         int code = reasonCode & 0xFF;
         if (protocolVersion != MqttVersion.MQTT_5.protocolLevel() || code < 0x80) {
             return MqttProperties.NO_PROPERTIES;
@@ -73,7 +74,8 @@ public final class ReasonProperties {
         if (connection != null && !connection.isRequestProblemInformation()) {
             return MqttProperties.NO_PROPERTIES;
         }
-        return buildInternal(code, config);
+        MqttConfiguration mqttConfig = config instanceof MqttConfiguration cfg ? cfg : null;
+        return buildInternal(code, mqttConfig);
     }
 
     /**
@@ -85,12 +87,13 @@ public final class ReasonProperties {
      * @return 属性；成功路径或 v3 返回空属性
      */
     public static MqttProperties buildAlways(byte protocolVersion, int reasonCode,
-                                             MqttConfiguration config) {
+                                             Configuration config) {
         int code = reasonCode & 0xFF;
         if (protocolVersion != MqttVersion.MQTT_5.protocolLevel() || code < 0x80) {
             return MqttProperties.NO_PROPERTIES;
         }
-        return buildInternal(code, config);
+        MqttConfiguration mqttConfig = config instanceof MqttConfiguration cfg ? cfg : null;
+        return buildInternal(code, mqttConfig);
     }
 
     private static MqttProperties buildInternal(int reasonCode, MqttConfiguration config) {
