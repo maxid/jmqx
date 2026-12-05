@@ -1,6 +1,7 @@
 package plus.jmqx.broker.mqtt.message.impl;
 
 import io.netty.buffer.ByteBuf;
+import io.netty.handler.codec.mqtt.MqttMessage;
 import io.netty.handler.codec.mqtt.MqttMessageType;
 import io.netty.handler.codec.mqtt.MqttProperties;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
@@ -11,6 +12,7 @@ import io.netty.handler.codec.mqtt.MqttVersion;
 import lombok.extern.slf4j.Slf4j;
 import plus.jmqx.broker.acl.AclAction;
 import plus.jmqx.broker.metrics.MetricsManagerHolder;
+import plus.jmqx.broker.mqtt.MqttConfiguration;
 import plus.jmqx.broker.mqtt.channel.MqttConnection;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
 import plus.jmqx.broker.mqtt.channel.SessionStatus;
@@ -19,6 +21,7 @@ import plus.jmqx.broker.mqtt.message.MessageWrapper;
 import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
 import plus.jmqx.broker.mqtt.message.NamespceMessageProcessor;
 import plus.jmqx.broker.mqtt.message.PublishProperties;
+import plus.jmqx.broker.mqtt.message.ReasonProperties;
 import plus.jmqx.broker.mqtt.message.RetainMessage;
 import plus.jmqx.broker.mqtt.message.SessionMessage;
 import plus.jmqx.broker.mqtt.message.SubscriptionDelivery;
@@ -34,8 +37,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
-
-import static io.netty.handler.codec.mqtt.MqttConnectReturnCode.CONNECTION_REFUSED_NOT_AUTHORIZED_5;
 
 /**
  * PUBLISH 消息流程处理
@@ -162,6 +163,31 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
     }
 
     /**
+     * PUBACK/PUBREC 成功路径原因码
+     *
+     * @param matchCount 匹配订阅数
+     * @return 0x10=无匹配订阅，0x00=有匹配
+     */
+    static byte publishSuccessReasonCode(int matchCount) {
+        return matchCount == 0 ? (byte) 0x10 : (byte) 0x00;
+    }
+
+    /**
+     * 构造 v5 成功/失败 PUBACK 或 PUBREC；v3 使用无原因码旧形态
+     */
+    private static MqttMessage publishReply(MqttSession session, MqttQoS qos, int packetId,
+                                            byte reasonCode, MqttProperties diagnostics) {
+        if (session.getProtocolVersion() != MqttVersion.MQTT_5.protocolLevel()) {
+            return qos == MqttQoS.AT_LEAST_ONCE
+                    ? MqttMessageBuilder.publishAckMessage(packetId)
+                    : MqttMessageBuilder.publishRecMessage(packetId);
+        }
+        return qos == MqttQoS.AT_LEAST_ONCE
+                ? MqttMessageBuilder.publishAckMessage(packetId, reasonCode, diagnostics)
+                : MqttMessageBuilder.publishRecMessage(packetId, reasonCode, diagnostics);
+    }
+
+    /**
      * ACL 校验：可能阻塞的 ACL 卸载到独立线程池，完成后回流 jmqx-publish
      *
      * @param wrapper 消息包装
@@ -177,7 +203,8 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
         if (!Boolean.TRUE.equals(session.getIsCluster())) {
             if (!context.getAclExecutor().requiresOffload()) {
                 if (!context.getAclExecutor().checkInline(session, header.topicName(), AclAction.PUBLISH)) {
-                    rejectPublish(session, source, message);
+                    rejectPublish(session, source, message,
+                            (MqttConfiguration) context.getConfiguration());
                     log.debug("mqtt【{}】publish topic 【{}】 acl not authorized ",
                             session.getConnection(), header.topicName());
                     return;
@@ -200,7 +227,8 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
                     .whenComplete((passed, ex) -> scheduleOnPublish(() -> {
                         try {
                             if (!Boolean.TRUE.equals(passed)) {
-                                rejectPublish(session, source, message);
+                                rejectPublish(session, source, message,
+                                        (MqttConfiguration) context.getConfiguration());
                                 log.debug("mqtt【{}】publish topic 【{}】 acl not authorized ",
                                         session.getConnection(), header.topicName());
                                 return;
@@ -227,11 +255,13 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
      * @param session 会话
      * @param source  来源连接
      * @param message 发布消息
+     * @param config  配置
      */
-    private void rejectPublish(MqttSession session, MqttConnection source, MqttPublishMessage message) {
+    private void rejectPublish(MqttSession session, MqttConnection source,
+                               MqttPublishMessage message, MqttConfiguration config) {
         MqttQoS qos = message.fixedHeader().qosLevel();
         int packetId = message.variableHeader().packetId();
-        sendRejectAck(session, qos, packetId);
+        sendRejectAck(session, source, qos, packetId, config);
         releaseInbound(source, qos, packetId);
     }
 
@@ -327,7 +357,8 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
                 // 与 EMQX 等 Broker 的"路由后确认"语义一致，避免 ACK 先于消息路由。
                 send(topics, Boolean.TRUE.equals(session.getIsCluster()) ? null : session.getClientId(),
                         message, messageRegistry, publishProperties, expiryAtMillis);
-                session.write(MqttMessageBuilder.publishAckMessage(header.packetId()), false);
+                session.write(publishReply(session, qos, header.packetId(),
+                        publishSuccessReasonCode(topics.size()), MqttProperties.NO_PROPERTIES), false);
                 releaseInbound(source, qos, header.packetId());
                 return;
             case EXACTLY_ONCE:
@@ -336,8 +367,11 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
                         message.fixedHeader().isRetain(), null),
                         expiryAtMillis)) {
                     if (source != null && source.isV5()) {
-                        session.write(MqttMessageBuilder.publishRecMessage(header.packetId(),
-                                MqttReasonCodes.PubRec.QUOTA_EXCEEDED.byteValue()), false);
+                        MqttProperties diagnostics = ReasonProperties.build(source,
+                                session.getProtocolVersion(), 0x97,
+                                (MqttConfiguration) context.getConfiguration());
+                        session.write(publishReply(session, qos, header.packetId(),
+                                (byte) 0x97, diagnostics), false);
                     } else {
                         MetricsManagerHolder.get().recordDroppedMessage("qos2_quota_exceeded");
                     }
@@ -345,7 +379,8 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
                     return;
                 }
                 // QoS2 配额在 PUBREL/PUBCOMP 路径释放
-                session.write(MqttMessageBuilder.publishRecMessage(header.packetId()), false);
+                session.write(publishReply(session, qos, header.packetId(),
+                        publishSuccessReasonCode(topics.size()), MqttProperties.NO_PROPERTIES), false);
                 return;
             default:
                 send(topics, Boolean.TRUE.equals(session.getIsCluster()) ? null : session.getClientId(),
@@ -384,24 +419,20 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
      * MQTT V5 时发送拒绝确认消息
      *
      * @param session  会话
+     * @param source   来源连接
      * @param qos      QoS
      * @param packetId 消息ID
+     * @param config   配置
      */
-    private void sendRejectAck(MqttSession session, MqttQoS qos, int packetId) {
-        if (session.getProtocolVersion() != MqttVersion.MQTT_5.protocolLevel()) {
+    private void sendRejectAck(MqttSession session, MqttConnection source,
+                               MqttQoS qos, int packetId, MqttConfiguration config) {
+        if (session.getProtocolVersion() != MqttVersion.MQTT_5.protocolLevel()
+                || qos == MqttQoS.AT_MOST_ONCE) {
             return;
         }
-        byte reasonCode = CONNECTION_REFUSED_NOT_AUTHORIZED_5.byteValue();
-        switch (qos) {
-            case AT_LEAST_ONCE:
-                session.write(MqttMessageBuilder.publishAckMessage(packetId, reasonCode), false);
-                break;
-            case EXACTLY_ONCE:
-                session.write(MqttMessageBuilder.publishRecMessage(packetId, reasonCode), false);
-                break;
-            default:
-                break;
-        }
+        MqttProperties diagnostics = ReasonProperties.build(source,
+                session.getProtocolVersion(), 0x87, config);
+        session.write(publishReply(session, qos, packetId, (byte) 0x87, diagnostics), false);
     }
 
     /**

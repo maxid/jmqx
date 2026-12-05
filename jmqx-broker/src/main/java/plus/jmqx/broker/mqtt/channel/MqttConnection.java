@@ -349,8 +349,18 @@ public class MqttConnection {
      * @param reasonCode DISCONNECT reason code
      */
     public void closeWithDisconnect(byte reasonCode) {
+        closeWithDisconnect(reasonCode, MqttProperties.NO_PROPERTIES);
+    }
+
+    /**
+     * 协议错误关闭，携带 DISCONNECT 属性
+     *
+     * @param reasonCode DISCONNECT reason code
+     * @param properties DISCONNECT 属性
+     */
+    public void closeWithDisconnect(byte reasonCode, MqttProperties properties) {
         if (isV5()) {
-            writeAndClose(MqttMessageBuilder.disconnectMessage(reasonCode));
+            writeAndClose(MqttMessageBuilder.disconnectMessage(reasonCode, properties));
         } else {
             close();
         }

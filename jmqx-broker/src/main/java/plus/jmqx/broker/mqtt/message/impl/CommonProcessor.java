@@ -3,9 +3,12 @@ package plus.jmqx.broker.mqtt.message.impl;
 import io.netty.handler.codec.mqtt.MqttMessage;
 import io.netty.handler.codec.mqtt.MqttMessageIdVariableHeader;
 import io.netty.handler.codec.mqtt.MqttMessageType;
+import io.netty.handler.codec.mqtt.MqttProperties;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
+import io.netty.handler.codec.mqtt.MqttVersion;
 import lombok.extern.slf4j.Slf4j;
 import plus.jmqx.broker.metrics.MetricsManagerHolder;
+import plus.jmqx.broker.mqtt.MqttConfiguration;
 import plus.jmqx.broker.mqtt.channel.MqttConnection;
 import plus.jmqx.broker.mqtt.channel.MqttDisconnectInfo;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
@@ -15,6 +18,7 @@ import plus.jmqx.broker.mqtt.message.MessageWrapper;
 import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
 import plus.jmqx.broker.mqtt.message.NamespceMessageProcessor;
 import plus.jmqx.broker.mqtt.message.PublishProperties;
+import plus.jmqx.broker.mqtt.message.ReasonProperties;
 import plus.jmqx.broker.mqtt.message.SessionMessage;
 import plus.jmqx.broker.mqtt.message.SubscriptionDelivery;
 import plus.jmqx.broker.mqtt.message.dispatch.DisconnectMessage;
@@ -199,7 +203,16 @@ public class CommonProcessor extends NamespceMessageProcessor<MqttMessage> {
                     }
                 }
                 // 恢复 3c3c2f2 之前的顺序：先完成扇出，再回 PUBCOMP。
-                session.write(MqttMessageBuilder.publishCompMessage(header2.messageId()), false);
+                if (session.getProtocolVersion() == MqttVersion.MQTT_5.protocolLevel()) {
+                    byte pubCompCode = pubCompReasonCode(cached);
+                    MqttProperties diagnostics = ReasonProperties.build(wrapper.getConnection(),
+                            session.getProtocolVersion(), pubCompCode,
+                            (MqttConfiguration) context.getConfiguration());
+                    session.write(MqttMessageBuilder.publishCompMessage(
+                            header2.messageId(), pubCompCode, diagnostics), false);
+                } else {
+                    session.write(MqttMessageBuilder.publishCompMessage(header2.messageId()), false);
+                }
                 MqttConnection pubrelSource = wrapper.getConnection();
                 if (cached && pubrelSource != null) {
                     pubrelSource.releaseInbound(header2.messageId());
@@ -217,6 +230,16 @@ public class CommonProcessor extends NamespceMessageProcessor<MqttMessage> {
             default:
                 break;
         }
+    }
+
+    /**
+     * PUBCOMP 原因码
+     *
+     * @param cached 是否存在 PUBREL 对应的 QoS2 缓存
+     * @return 0x00=成功，0x92=packetId 不存在
+     */
+    static byte pubCompReasonCode(boolean cached) {
+        return cached ? (byte) 0x00 : (byte) 0x92;
     }
 
     /**

@@ -37,6 +37,12 @@ class PublishProcessorTest {
     }
 
     @Test
+    void noMatchingSubscribersUsesNoMatchingSubscribersReasonCode() {
+        assertEquals((byte) 0x10, PublishProcessor.publishSuccessReasonCode(0));
+        assertEquals((byte) 0x00, PublishProcessor.publishSuccessReasonCode(2));
+    }
+
+    @Test
     void qos2DuplicateIsDetectedBeforeCachingAgain() {
         MqttConnection connection = MqttConnection.init(null, null);
         MqttSession session = connection.currentSession();
