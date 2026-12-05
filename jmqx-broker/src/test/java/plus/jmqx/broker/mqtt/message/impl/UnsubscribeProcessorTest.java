@@ -10,6 +10,7 @@ import plus.jmqx.broker.mqtt.topic.Subscription;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 class UnsubscribeProcessorTest {
 
@@ -25,5 +26,7 @@ class UnsubscribeProcessorTest {
                 List.of("a/b", "missing/topic"));
 
         assertEquals(List.of(0x00, 0x11), codes);
+        assertNull(session.getSubscription("a/b"));
+        assertEquals(0, session.subscriptionCount());
     }
 }
