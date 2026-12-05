@@ -703,10 +703,13 @@ git commit -m "feat(v5): 新增 PUBLISH 属性值对象与过期工具"
         properties.add(new MqttProperties.UserProperty("k", "v2"));
         properties.add(new MqttProperties.IntegerProperty(
                 MqttProperties.MqttPropertyType.PUBLICATION_EXPIRY_INTERVAL.value(), 30));
+        properties.add(new MqttProperties.IntegerProperty(
+                MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value(), 7));
         MqttPublishMessage source = MqttMessageBuilder.publishMessage(false, MqttQoS.AT_LEAST_ONCE,
                 true, 1, "r/t", Unpooled.wrappedBuffer(new byte[]{1}), properties);
         try {
             RetainMessage retain = RetainMessage.of(source, System.currentTimeMillis());
+            assertTrue(retain.getProperties().getSubscriptionIdentifiers().isEmpty());
             MqttSession session = MqttConnection.init(null, null).currentSession();
             session.setClientId("c1");
             session.setProtocolVersion(MqttVersion.MQTT_5.protocolLevel());
@@ -716,6 +719,8 @@ git commit -m "feat(v5): 新增 PUBLISH 属性值对象与过期工具"
                         MqttProperties.MqttPropertyType.USER_PROPERTY.value()).size());
                 assertEquals("r/t", ((MqttProperties.StringProperty) delivery.variableHeader()
                         .properties().getProperty(MqttProperties.MqttPropertyType.RESPONSE_TOPIC.value())).value());
+                assertTrue(delivery.variableHeader().properties().getProperties(
+                        MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value()).isEmpty());
             } finally {
                 MessageUtils.safeRelease(delivery);
             }
@@ -932,6 +937,7 @@ git commit -m "feat(v5): 会话与保留消息承载完整 PUBLISH 属性"
 
 **Files:**
 - Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/channel/MqttSession.java`
+- Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/session/DefaultSessionManager.java`（临时 null 安全，Task 5 再整体替换）
 - Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/impl/ConnectProcessor.java:370-385`
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/channel/MqttSessionQos2CacheTest.java`
 
@@ -1069,6 +1075,20 @@ import plus.jmqx.broker.mqtt.message.PublishProperties;
 
 `ConnectProcessor.parseWill` 的 `messageExpiryInterval(MqttPropertiesUtils.getInt(...))` 现在返回 `Integer`，无需改动。
 
+- [ ] **Step 4b: `DefaultSessionManager.willProperties` 临时 null 安全**
+
+`Will.messageExpiryInterval` 由 `int` 改为 `Integer` 后，原 `!= 0` 会 NPE。将 `DefaultSessionManager.willProperties` 中的判断改为：
+
+```java
+        if (will.getMessageExpiryInterval() != null) {
+            properties.add(new MqttProperties.IntegerProperty(
+                    MqttProperties.MqttPropertyType.PUBLICATION_EXPIRY_INTERVAL.value(),
+                    will.getMessageExpiryInterval()));
+        }
+```
+
+说明：显式 0 现在会写入属性（立即过期语义），缺省 null 不写。Task 5 会用 `PublishProperties.fromWill` 整体替换该方法。
+
 - [ ] **Step 5: 运行测试**
 
 Run: `mvn -pl jmqx-broker -Dtest=MqttSessionQos2CacheTest test`
@@ -1078,6 +1098,7 @@ Expected: 通过。
 
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/channel/MqttSession.java \
+        jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/session/DefaultSessionManager.java \
         jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/channel/MqttSessionQos2CacheTest.java
 git commit -m "feat(v5): QoS2 缓存记录过期时间与 Will 属性模型"
 ```
