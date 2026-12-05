@@ -2365,6 +2365,14 @@ git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/channel/MqttConnection.j
 git commit -m "feat(v5): PUBACK/PUBREC/PUBCOMP 原因码与诊断属性"
 ```
 
+- [ ] **Step 9: 质量审查修复**
+
+1. QoS2 配额分支门禁改 `source != null && session.getProtocolVersion() == MQTT_5`，与 `publishReply` 的报文形态判定一致。
+2. `ReasonProperties.build/buildAlways` 的 config 参数类型改为 `Configuration`，内部 `instanceof MqttConfiguration` 归一，消除调用方强转。
+3. 原因码改用 `MqttReasonCodes.PubAck/PubRec/PubComp` 常量。
+
+提交：`refactor(v5): 统一诊断配置传递与原因码常量`。
+
 ---
 
 ## Task 9: UNSUBACK per-filter Reason Code
