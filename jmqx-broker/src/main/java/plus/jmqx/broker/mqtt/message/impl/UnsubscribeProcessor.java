@@ -3,6 +3,7 @@ package plus.jmqx.broker.mqtt.message.impl;
 import io.netty.handler.codec.mqtt.MqttMessageType;
 import io.netty.handler.codec.mqtt.MqttProperties;
 import io.netty.handler.codec.mqtt.MqttQoS;
+import io.netty.handler.codec.mqtt.MqttReasonCodes;
 import io.netty.handler.codec.mqtt.MqttUnsubscribeMessage;
 import io.netty.handler.codec.mqtt.MqttVersion;
 import plus.jmqx.broker.cluster.ClusterMessage;
@@ -54,7 +55,7 @@ public class UnsubscribeProcessor extends NamespceMessageProcessor<MqttUnsubscri
         List<String> topics = msg.payload().topics();
         List<Integer> reasonCodes = removeSubscriptions(session, topicRegistry, topics);
         for (int i = 0; i < topics.size(); i++) {
-            if (reasonCodes.get(i) == 0x00) {
+            if (reasonCodes.get(i) == MqttReasonCodes.UnsubAck.SUCCESS.byteValue()) {
                 clusterUnsubscribe(context, topics.get(i));
             }
         }
@@ -70,7 +71,7 @@ public class UnsubscribeProcessor extends NamespceMessageProcessor<MqttUnsubscri
      * 删除订阅并返回 per-filter 原因码
      *
      * @param session       会话
-     * @param topicRegistry 主题注册中心，可空（测试）
+     * @param topicRegistry 主题注册中心，可空；null 时不维护 registry（仅测试）
      * @param topics        filter 列表
      * @return 原因码列表，顺序与 topics 一致
      */
@@ -78,12 +79,14 @@ public class UnsubscribeProcessor extends NamespceMessageProcessor<MqttUnsubscri
                                              List<String> topics) {
         List<Integer> reasonCodes = new ArrayList<>(topics.size());
         for (String filter : topics) {
-            boolean existed = session.removeSubscription(filter) != null;
             if (topicRegistry != null) {
                 topicRegistry.removeSubscribeTopic(new SubscribeTopic(
                         filter, MqttQoS.AT_MOST_ONCE, session));
             }
-            reasonCodes.add(existed ? 0x00 : 0x11);
+            boolean existed = session.removeSubscription(filter) != null;
+            reasonCodes.add(existed
+                    ? (int) MqttReasonCodes.UnsubAck.SUCCESS.byteValue()
+                    : (int) MqttReasonCodes.UnsubAck.NO_SUBSCRIPTION_EXISTED.byteValue());
         }
         return reasonCodes;
     }
