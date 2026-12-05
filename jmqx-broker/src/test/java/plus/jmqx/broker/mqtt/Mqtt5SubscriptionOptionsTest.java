@@ -1,9 +1,14 @@
 package plus.jmqx.broker.mqtt;
 
 import io.netty.handler.codec.mqtt.MqttConnAckMessage;
+import io.netty.handler.codec.mqtt.MqttMessage;
+import io.netty.handler.codec.mqtt.MqttMessageBuilders;
+import io.netty.handler.codec.mqtt.MqttMessageType;
 import io.netty.handler.codec.mqtt.MqttProperties;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import io.netty.handler.codec.mqtt.MqttQoS;
+import io.netty.handler.codec.mqtt.MqttReasonCodeAndPropertiesVariableHeader;
+import io.netty.handler.codec.mqtt.MqttSubAckMessage;
 import io.netty.handler.codec.mqtt.MqttSubscriptionOption;
 import io.netty.handler.codec.mqtt.MqttVersion;
 import io.netty.util.ReferenceCountUtil;
@@ -362,6 +367,93 @@ class Mqtt5SubscriptionOptionsTest {
             MqttPublishMessage received = receivePayload(subscriber, "q2-msg");
             try {
                 assertEquals(MqttQoS.EXACTLY_ONCE, received.fixedHeader().qosLevel());
+            } finally {
+                ReferenceCountUtil.release(received);
+            }
+            assertNull(subscriber.awaitMessage(m -> m instanceof MqttPublishMessage, Duration.ofMillis(300)));
+        } finally {
+            broker.shutdown();
+        }
+    }
+
+    @Test
+    void invalidSubscriptionIdentifierDisconnectsWithProtocolError() throws Exception {
+        MqttConfiguration config = config(randomPort());
+        Bootstrap broker = start(config);
+        try (RawMqttClient client = new RawMqttClient(config.getPort())) {
+            client.connect(MqttVersion.MQTT_5, "invalid-id", true, 0, null);
+            client.write(MqttMessageBuilders.subscribe()
+                    .messageId(1)
+                    .addSubscription("bad/topic", option(MqttQoS.AT_MOST_ONCE, false, false,
+                            MqttSubscriptionOption.RetainedHandlingPolicy.SEND_AT_SUBSCRIBE))
+                    .properties(identifier(0))
+                    .build());
+
+            MqttMessage disconnect = client.awaitMessage(
+                    m -> m.fixedHeader().messageType() == MqttMessageType.DISCONNECT, TIMEOUT);
+            assertNotNull(disconnect);
+            int reason = ((MqttReasonCodeAndPropertiesVariableHeader) disconnect.variableHeader())
+                    .reasonCode() & 0xFF;
+            assertEquals(0x82, reason);
+        } finally {
+            broker.shutdown();
+        }
+    }
+
+    @Test
+    void resubscribeWithoutIdentifierClearsOldIdentifier() throws Exception {
+        MqttConfiguration config = config(randomPort());
+        Bootstrap broker = start(config);
+        try (RawMqttClient subscriber = new RawMqttClient(config.getPort());
+             RawMqttClient publisher = new RawMqttClient(config.getPort())) {
+            subscriber.connect(MqttVersion.MQTT_5, "rs-sub", true, 0, null);
+            subscriber.subscribeAndAwait("rs/topic", option(MqttQoS.AT_LEAST_ONCE, false, false,
+                    MqttSubscriptionOption.RetainedHandlingPolicy.SEND_AT_SUBSCRIBE), identifier(5));
+            subscriber.subscribeAndAwait("rs/topic", option(MqttQoS.AT_LEAST_ONCE, false, false,
+                    MqttSubscriptionOption.RetainedHandlingPolicy.SEND_AT_SUBSCRIBE), MqttProperties.NO_PROPERTIES);
+            publisher.connect(MqttVersion.MQTT_5, "rs-pub", true, 0, null);
+            publisher.publishAndAwaitAck("rs/topic", "rs-msg", MqttQoS.AT_LEAST_ONCE);
+
+            MqttPublishMessage received = receivePayload(subscriber, "rs-msg");
+            try {
+                assertTrue(subscriptionIdentifiers(received).isEmpty());
+            } finally {
+                ReferenceCountUtil.release(received);
+            }
+        } finally {
+            broker.shutdown();
+        }
+    }
+
+    @Test
+    void duplicateFilterInSingleSubscribePacketUsesLastOption() throws Exception {
+        MqttConfiguration config = config(randomPort());
+        Bootstrap broker = start(config);
+        try (RawMqttClient subscriber = new RawMqttClient(config.getPort());
+             RawMqttClient publisher = new RawMqttClient(config.getPort())) {
+            subscriber.connect(MqttVersion.MQTT_5, "dup-sub", true, 0, null);
+            subscriber.write(MqttMessageBuilders.subscribe()
+                    .messageId(1)
+                    .addSubscription("dup/topic", option(MqttQoS.AT_MOST_ONCE, false, false,
+                            MqttSubscriptionOption.RetainedHandlingPolicy.SEND_AT_SUBSCRIBE))
+                    .addSubscription("dup/topic", option(MqttQoS.AT_LEAST_ONCE, false, false,
+                            MqttSubscriptionOption.RetainedHandlingPolicy.SEND_AT_SUBSCRIBE))
+                    .properties(MqttProperties.NO_PROPERTIES)
+                    .build());
+            MqttSubAckMessage ack = (MqttSubAckMessage) subscriber.awaitMessage(
+                    m -> m instanceof MqttSubAckMessage
+                            && ((MqttSubAckMessage) m).variableHeader().messageId() == 1, TIMEOUT);
+            assertNotNull(ack);
+            assertEquals(2, ack.payload().grantedQoSLevels().size());
+            assertEquals(0, ack.payload().grantedQoSLevels().get(0));
+            assertEquals(1, ack.payload().grantedQoSLevels().get(1));
+
+            publisher.connect(MqttVersion.MQTT_5, "dup-pub", true, 0, null);
+            publisher.publishAndAwaitAck("dup/topic", "dup-msg", MqttQoS.AT_LEAST_ONCE);
+
+            MqttPublishMessage received = receivePayload(subscriber, "dup-msg");
+            try {
+                assertEquals(MqttQoS.AT_LEAST_ONCE, received.fixedHeader().qosLevel());
             } finally {
                 ReferenceCountUtil.release(received);
             }
