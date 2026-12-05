@@ -99,22 +99,7 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
                     return;
                 }
                 // Response Topic 不得为空或包含通配符；非法时按 Topic Name Invalid 处理
-                if (source.isV5() && hasInvalidResponseTopic(message)) {
-                    MetricsManagerHolder.get().recordDroppedMessage("topic_name_invalid");
-                    int qos = message.fixedHeader().qosLevel().value();
-                    int packetId = header.packetId();
-                    if (qos == 0) {
-                        source.closeWithDisconnect(MqttReasonCodes.Disconnect.PROTOCOL_ERROR.byteValue());
-                    } else {
-                        byte reasonCode = MqttReasonCodes.PubAck.TOPIC_NAME_INVALID.byteValue();
-                        MqttProperties diagnostics = ReasonProperties.build(source,
-                                session.getProtocolVersion(), reasonCode & 0xFF, context.getConfiguration());
-                        session.write(qos == 1
-                                ? MqttMessageBuilder.publishAckMessage(packetId, reasonCode, diagnostics)
-                                : MqttMessageBuilder.publishRecMessage(packetId, reasonCode, diagnostics),
-                                false);
-                        releaseInbound(source, message.fixedHeader().qosLevel(), packetId);
-                    }
+                if (rejectInvalidResponseTopic(source, session, message, context.getConfiguration())) {
                     return;
                 }
                 int qos = message.fixedHeader().qosLevel().value();
@@ -186,6 +171,37 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
         return responseTopic != null
                 && (responseTopic.isEmpty()
                 || responseTopic.indexOf('+') >= 0 || responseTopic.indexOf('#') >= 0);
+    }
+
+    /**
+     * 拒绝非法 Response Topic：v5 QoS0 断开连接，QoS1/2 回 Topic Name Invalid
+     *
+     * @param source  来源连接
+     * @param session 会话
+     * @param message 发布消息
+     * @param config  配置
+     * @return 是否已拒绝
+     */
+    static boolean rejectInvalidResponseTopic(MqttConnection source, MqttSession session,
+                                              MqttPublishMessage message, Configuration config) {
+        if (!source.isV5() || !hasInvalidResponseTopic(message)) {
+            return false;
+        }
+        MetricsManagerHolder.get().recordDroppedMessage("topic_name_invalid");
+        int qos = message.fixedHeader().qosLevel().value();
+        int packetId = message.variableHeader().packetId();
+        if (qos == 0) {
+            source.closeWithDisconnect(MqttReasonCodes.Disconnect.PROTOCOL_ERROR.byteValue());
+        } else {
+            byte reasonCode = MqttReasonCodes.PubAck.TOPIC_NAME_INVALID.byteValue();
+            MqttProperties diagnostics = ReasonProperties.build(source, session.getProtocolVersion(),
+                    reasonCode & 0xFF, config);
+            session.write(qos == 1
+                    ? MqttMessageBuilder.publishAckMessage(packetId, reasonCode, diagnostics)
+                    : MqttMessageBuilder.publishRecMessage(packetId, reasonCode, diagnostics), false);
+            releaseInbound(source, message.fixedHeader().qosLevel(), packetId);
+        }
+        return true;
     }
 
     /**

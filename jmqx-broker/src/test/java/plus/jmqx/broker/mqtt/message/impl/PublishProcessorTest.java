@@ -1,19 +1,42 @@
 package plus.jmqx.broker.mqtt.message.impl;
 
+import io.netty.buffer.ByteBuf;
+import io.netty.buffer.ByteBufAllocator;
 import io.netty.buffer.Unpooled;
+import io.netty.channel.Channel;
+import io.netty.channel.embedded.EmbeddedChannel;
+import io.netty.handler.codec.mqtt.MqttFixedHeader;
+import io.netty.handler.codec.mqtt.MqttMessage;
+import io.netty.handler.codec.mqtt.MqttMessageType;
 import io.netty.handler.codec.mqtt.MqttProperties;
+import io.netty.handler.codec.mqtt.MqttPubReplyMessageVariableHeader;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import io.netty.handler.codec.mqtt.MqttQoS;
+import io.netty.handler.codec.mqtt.MqttReasonCodeAndPropertiesVariableHeader;
 import io.netty.handler.codec.mqtt.MqttVersion;
 import org.junit.jupiter.api.Test;
+import org.reactivestreams.Publisher;
+import plus.jmqx.broker.mqtt.MqttConfiguration;
 import plus.jmqx.broker.mqtt.channel.MqttConnection;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
 import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
 import plus.jmqx.broker.mqtt.session.ServerCapabilities;
 import plus.jmqx.broker.mqtt.util.MessageUtils;
+import reactor.core.publisher.Mono;
+import reactor.netty.Connection;
+import reactor.netty.NettyOutbound;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.function.BiFunction;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PublishProcessorTest {
@@ -128,5 +151,217 @@ class PublishProcessorTest {
             MessageUtils.safeRelease(source);
             MessageUtils.safeRelease(session.removeQos2Msg(7));
         }
+    }
+
+    @Test
+    void nullVariableHeaderIsNotInvalidResponseTopic() {
+        MqttFixedHeader fixedHeader = new MqttFixedHeader(
+                MqttMessageType.PUBLISH, false, MqttQoS.AT_LEAST_ONCE, false, 0);
+        MqttPublishMessage message = new MqttPublishMessage(
+                fixedHeader, null, Unpooled.EMPTY_BUFFER);
+        try {
+            assertFalse(PublishProcessor.hasInvalidResponseTopic(message));
+        } finally {
+            MessageUtils.safeRelease(message);
+        }
+        // MqttPublishVariableHeader 为 final 且构造器把 null 归一化为 NO_PROPERTIES，
+        // properties() == null 分支不可达；生产代码保留该防御以与 hasSubscriptionIdentifier 一致。
+    }
+
+    @Test
+    void rejectsQos0InvalidResponseTopicWithProtocolErrorDisconnect() {
+        EmbeddedChannel channel = new EmbeddedChannel();
+        MqttConnection connection = v5Connection(channel);
+        MqttPublishMessage message = responseTopicMessage(MqttQoS.AT_MOST_ONCE, "bad/+");
+        try {
+            assertTrue(PublishProcessor.rejectInvalidResponseTopic(connection,
+                    connection.currentSession(), message, new MqttConfiguration()));
+            List<MqttMessage> outbound = outbound(channel);
+            assertEquals(1, outbound.size());
+            assertEquals(MqttMessageType.DISCONNECT, outbound.get(0).fixedHeader().messageType());
+            MqttReasonCodeAndPropertiesVariableHeader header =
+                    (MqttReasonCodeAndPropertiesVariableHeader) outbound.get(0).variableHeader();
+            assertEquals((byte) 0x82, header.reasonCode());
+        } finally {
+            MessageUtils.safeRelease(message);
+            channel.finishAndReleaseAll();
+        }
+    }
+
+    @Test
+    void rejectsQos1InvalidResponseTopicWithTopicNameInvalidPubAck() {
+        EmbeddedChannel channel = new EmbeddedChannel();
+        MqttConnection connection = v5Connection(channel);
+        MqttPublishMessage message = responseTopicMessage(MqttQoS.AT_LEAST_ONCE, "bad/#");
+        try {
+            assertTrue(PublishProcessor.rejectInvalidResponseTopic(connection,
+                    connection.currentSession(), message, new MqttConfiguration()));
+            List<MqttMessage> outbound = outbound(channel);
+            assertEquals(1, outbound.size());
+            assertEquals(MqttMessageType.PUBACK, outbound.get(0).fixedHeader().messageType());
+            MqttPubReplyMessageVariableHeader header =
+                    (MqttPubReplyMessageVariableHeader) outbound.get(0).variableHeader();
+            assertEquals((byte) 0x90, header.reasonCode());
+            assertNotNull(header.properties()
+                    .getProperty(MqttProperties.MqttPropertyType.REASON_STRING.value()));
+        } finally {
+            MessageUtils.safeRelease(message);
+            channel.finishAndReleaseAll();
+        }
+    }
+
+    @Test
+    void rejectsQos2InvalidResponseTopicWithTopicNameInvalidPubRec() {
+        EmbeddedChannel channel = new EmbeddedChannel();
+        MqttConnection connection = v5Connection(channel);
+        MqttPublishMessage message = responseTopicMessage(MqttQoS.EXACTLY_ONCE, "bad/+");
+        try {
+            assertTrue(PublishProcessor.rejectInvalidResponseTopic(connection,
+                    connection.currentSession(), message, new MqttConfiguration()));
+            List<MqttMessage> outbound = outbound(channel);
+            assertEquals(1, outbound.size());
+            assertEquals(MqttMessageType.PUBREC, outbound.get(0).fixedHeader().messageType());
+            MqttPubReplyMessageVariableHeader header =
+                    (MqttPubReplyMessageVariableHeader) outbound.get(0).variableHeader();
+            assertEquals((byte) 0x90, header.reasonCode());
+        } finally {
+            MessageUtils.safeRelease(message);
+            channel.finishAndReleaseAll();
+        }
+    }
+
+    @Test
+    void suppressesReasonStringWhenRequestProblemInformationDisabled() {
+        EmbeddedChannel channel = new EmbeddedChannel();
+        MqttConnection connection = v5Connection(channel);
+        connection.setRequestProblemInformation(false);
+        MqttPublishMessage message = responseTopicMessage(MqttQoS.AT_LEAST_ONCE, "bad/+");
+        try {
+            assertTrue(PublishProcessor.rejectInvalidResponseTopic(connection,
+                    connection.currentSession(), message, new MqttConfiguration()));
+            List<MqttMessage> outbound = outbound(channel);
+            assertEquals(1, outbound.size());
+            MqttPubReplyMessageVariableHeader header =
+                    (MqttPubReplyMessageVariableHeader) outbound.get(0).variableHeader();
+            assertEquals((byte) 0x90, header.reasonCode());
+            assertNull(header.properties()
+                    .getProperty(MqttProperties.MqttPropertyType.REASON_STRING.value()));
+        } finally {
+            MessageUtils.safeRelease(message);
+            channel.finishAndReleaseAll();
+        }
+    }
+
+    @Test
+    void ignoresInvalidResponseTopicForV3Session() {
+        EmbeddedChannel channel = new EmbeddedChannel();
+        MqttConnection connection = connection(channel, MqttVersion.MQTT_3_1_1.protocolLevel());
+        MqttPublishMessage message = responseTopicMessage(MqttQoS.AT_LEAST_ONCE, "bad/+");
+        try {
+            assertFalse(PublishProcessor.rejectInvalidResponseTopic(connection,
+                    connection.currentSession(), message, new MqttConfiguration()));
+            assertTrue(outbound(channel).isEmpty());
+        } finally {
+            MessageUtils.safeRelease(message);
+            channel.finishAndReleaseAll();
+        }
+    }
+
+    @Test
+    void acceptsValidResponseTopic() {
+        EmbeddedChannel channel = new EmbeddedChannel();
+        MqttConnection connection = v5Connection(channel);
+        MqttPublishMessage message = responseTopicMessage(MqttQoS.AT_LEAST_ONCE, "reply/t");
+        try {
+            assertFalse(PublishProcessor.rejectInvalidResponseTopic(connection,
+                    connection.currentSession(), message, new MqttConfiguration()));
+            assertTrue(outbound(channel).isEmpty());
+        } finally {
+            MessageUtils.safeRelease(message);
+            channel.finishAndReleaseAll();
+        }
+    }
+
+    private static MqttConnection v5Connection(EmbeddedChannel channel) {
+        return connection(channel, MqttVersion.MQTT_5.protocolLevel());
+    }
+
+    private static MqttConnection connection(EmbeddedChannel channel, byte protocolLevel) {
+        MqttConnection connection = MqttConnection.init(writeThrough(channel), null);
+        connection.currentSession().setProtocolVersion(protocolLevel);
+        return connection;
+    }
+
+    private static MqttPublishMessage responseTopicMessage(MqttQoS qos, String responseTopic) {
+        MqttProperties properties = new MqttProperties();
+        properties.add(new MqttProperties.StringProperty(
+                MqttProperties.MqttPropertyType.RESPONSE_TOPIC.value(), responseTopic));
+        return MqttMessageBuilder.publishMessage(false, qos, false, 7,
+                "p/t", Unpooled.wrappedBuffer(new byte[]{1}), properties);
+    }
+
+    private static List<MqttMessage> outbound(EmbeddedChannel channel) {
+        List<MqttMessage> messages = new ArrayList<>();
+        for (Object message : channel.outboundMessages()) {
+            messages.add((MqttMessage) message);
+        }
+        return messages;
+    }
+
+    /**
+     * 构造可写穿到 {@link EmbeddedChannel} 的连接，用于观察实际出站报文。
+     *
+     * @param channel 嵌入通道
+     * @return 可写连接
+     */
+    private static Connection writeThrough(EmbeddedChannel channel) {
+        return new Connection() {
+            @Override
+            public Channel channel() {
+                return channel;
+            }
+
+            @Override
+            public NettyOutbound outbound() {
+                return new NettyOutbound() {
+                    @Override
+                    public ByteBufAllocator alloc() {
+                        return channel.alloc();
+                    }
+
+                    @Override
+                    public NettyOutbound send(Publisher<? extends ByteBuf> dataStream,
+                                              Predicate<ByteBuf> predicate) {
+                        throw new UnsupportedOperationException();
+                    }
+
+                    @Override
+                    public NettyOutbound sendObject(Publisher<?> dataStream,
+                                                    Predicate<Object> predicate) {
+                        Mono.from(dataStream).subscribe(channel::writeAndFlush);
+                        return this;
+                    }
+
+                    @Override
+                    public NettyOutbound sendObject(Object message) {
+                        channel.writeAndFlush(message);
+                        return this;
+                    }
+
+                    @Override
+                    public <S> NettyOutbound sendUsing(Callable<? extends S> sourceInput,
+                                                       BiFunction<? super Connection, ? super S, ?> mappedInput,
+                                                       Consumer<? super S> sourceCleanup) {
+                        throw new UnsupportedOperationException();
+                    }
+
+                    @Override
+                    public NettyOutbound withConnection(Consumer<? super Connection> withConnection) {
+                        withConnection.accept(writeThrough(channel));
+                        return this;
+                    }
+                };
+            }
+        };
     }
 }
