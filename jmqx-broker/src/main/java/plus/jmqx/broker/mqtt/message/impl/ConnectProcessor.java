@@ -513,6 +513,7 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
             SessionMessage message = messages.get(index);
             MqttPublishMessage publish = message.toPublishMessage(session);
             if (publish == null) {
+                MetricsManagerHolder.get().recordDroppedMessage("message_expired");
                 continue;
             }
             PublishResult result = session.sendPublish(publish, connection);

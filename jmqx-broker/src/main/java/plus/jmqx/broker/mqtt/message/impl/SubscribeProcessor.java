@@ -250,6 +250,7 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
                 MqttPublishMessage publish = delivery.message().toPublishMessage(
                         session, delivery.qos().value(), extras);
                 if (publish == null) {
+                    MetricsManagerHolder.get().recordDroppedMessage("message_expired");
                     continue;
                 }
                 session.write(publish, delivery.qos().value() > 0);

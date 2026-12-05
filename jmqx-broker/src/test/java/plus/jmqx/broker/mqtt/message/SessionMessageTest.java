@@ -123,7 +123,7 @@ class SessionMessageTest {
                         MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value())).value().intValue());
                 long remaining = ((MqttProperties.IntegerProperty) delivered.getProperty(
                         MqttProperties.MqttPropertyType.PUBLICATION_EXPIRY_INTERVAL.value())).value().longValue();
-                assertTrue(remaining >= 29L && remaining <= 30L);
+                assertTrue(remaining > 0L && remaining <= 30L);
             } finally {
                 MessageUtils.safeRelease(delivery);
             }

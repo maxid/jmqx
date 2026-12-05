@@ -1,5 +1,6 @@
 package plus.jmqx.broker.mqtt.message;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import io.netty.buffer.PooledByteBufAllocator;
 import io.netty.handler.codec.mqtt.MqttProperties;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
@@ -44,6 +45,7 @@ public class RetainMessage {
     /**
      * 可持久化 PUBLISH 属性
      */
+    @JsonIgnore
     private PublishProperties properties;
 
     /**
