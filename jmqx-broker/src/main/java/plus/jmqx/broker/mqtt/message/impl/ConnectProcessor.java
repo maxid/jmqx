@@ -26,6 +26,7 @@ import plus.jmqx.broker.mqtt.message.CloseMqttMessage;
 import plus.jmqx.broker.mqtt.message.MessageWrapper;
 import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
 import plus.jmqx.broker.mqtt.message.NamespceMessageProcessor;
+import plus.jmqx.broker.mqtt.message.ReasonProperties;
 import plus.jmqx.broker.mqtt.message.SessionMessage;
 import plus.jmqx.broker.mqtt.message.dispatch.ConnectMessage;
 import plus.jmqx.broker.mqtt.message.dispatch.ConnectionLostMessage;
@@ -93,17 +94,27 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
         if (!supportedVersion(mqttVersion)) {
             dispatchConnectionLost(eventClientId, eventUsername, context, SessionStatus.INIT);
             rejected(source, session, mqttVersion,
-                    MqttConnectReturnCode.CONNECTION_REFUSED_UNACCEPTABLE_PROTOCOL_VERSION);
+                    MqttConnectReturnCode.CONNECTION_REFUSED_UNACCEPTABLE_PROTOCOL_VERSION,
+                    context.getConfiguration());
             return;
         }
 
-        if (mqttVersion == MqttVersion.MQTT_5.protocolLevel()
-                && ClientProperties.parse(header) == null) {
+        ClientProperties clientProperties = mqttVersion == MqttVersion.MQTT_5.protocolLevel()
+                ? ClientProperties.parse(header) : ClientProperties.DEFAULT;
+        if (mqttVersion == MqttVersion.MQTT_5.protocolLevel() && clientProperties == null) {
             MetricsManagerHolder.get().recordDroppedMessage("protocol_error");
             dispatchConnectionLost(eventClientId, eventUsername, context, SessionStatus.INIT);
             rejected(source, session, mqttVersion,
-                    MqttConnectReturnCode.CONNECTION_REFUSED_PROTOCOL_ERROR);
+                    MqttConnectReturnCode.CONNECTION_REFUSED_PROTOCOL_ERROR,
+                    context.getConfiguration());
             return;
+        }
+        if (mqttVersion == MqttVersion.MQTT_5.protocolLevel()) {
+            MqttConnection target = source != null ? source : session.getMqttConnection();
+            if (target != null) {
+                target.setRequestProblemInformation(clientProperties.requestProblemInformation());
+                target.setRequestResponseInformation(clientProperties.requestResponseInformation());
+            }
         }
 
         MqttVersion version = MqttVersion.fromProtocolNameAndLevel(header.name(), mqttVersion);
@@ -112,7 +123,7 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
                 context.getSessionRegistry());
         if (idResult.rejectCode() != null) {
             dispatchConnectionLost(eventClientId, eventUsername, context, SessionStatus.INIT);
-            rejected(source, session, mqttVersion, idResult.rejectCode());
+            rejected(source, session, mqttVersion, idResult.rejectCode(), context.getConfiguration());
             return;
         }
         String clientId = idResult.clientId();
@@ -130,7 +141,8 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
             if (mode == ConnectMode.UNIQUE || withinProtection) {
                 dispatchConnectionLost(eventClientId, eventUsername, context, SessionStatus.INIT);
                 rejected(source, session, mqttVersion,
-                        MqttConnectReturnCode.CONNECTION_REFUSED_IDENTIFIER_REJECTED);
+                        MqttConnectReturnCode.CONNECTION_REFUSED_IDENTIFIER_REJECTED,
+                        context.getConfiguration());
                 return;
             }
         }
@@ -148,7 +160,8 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
                 log.warn("connection rate limit ({}/s) exceeded for [{}]", rateLimit, clientId);
                 MetricsManagerHolder.get().recordDroppedMessage("rate_limit");
                 rejected(source, session, mqttVersion,
-                        MqttConnectReturnCode.CONNECTION_REFUSED_SERVER_UNAVAILABLE);
+                        MqttConnectReturnCode.CONNECTION_REFUSED_SERVER_UNAVAILABLE,
+                        context.getConfiguration());
                 return;
             }
         }
@@ -160,7 +173,8 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
                 markAuthFailed(session);
                 dispatchConnectionLost(eventClientId, eventUsername, context, SessionStatus.AUTH_FAILED);
                 rejected(source, session, mqttVersion,
-                        MqttConnectReturnCode.CONNECTION_REFUSED_BAD_USER_NAME_OR_PASSWORD);
+                        MqttConnectReturnCode.CONNECTION_REFUSED_BAD_USER_NAME_OR_PASSWORD,
+                        context.getConfiguration());
                 return;
             }
             afterAuthenticated(message, session, source, context, header, payload, clientId, assignedClientId,
@@ -173,7 +187,8 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
                         markAuthFailed(session);
                         dispatchConnectionLost(eventClientId, eventUsername, context, SessionStatus.AUTH_FAILED);
                         rejected(source, session, mqttVersion,
-                                MqttConnectReturnCode.CONNECTION_REFUSED_BAD_USER_NAME_OR_PASSWORD);
+                                MqttConnectReturnCode.CONNECTION_REFUSED_BAD_USER_NAME_OR_PASSWORD,
+                                context.getConfiguration());
                         return;
                     }
                     afterAuthenticated(message, session, source, context, header, payload, clientId,
@@ -240,7 +255,8 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
                 && registry instanceof DefaultSessionRegistry dsr && !dsr.hasCapacity()) {
             log.warn("max connections reached ({}), rejecting [{}]", dsr.getMaxConnections(), clientId);
             MetricsManagerHolder.get().recordDroppedMessage("max_connections");
-            rejected(source, placeholder, mqttVersion, MqttConnectReturnCode.CONNECTION_REFUSED_SERVER_UNAVAILABLE);
+            rejected(source, placeholder, mqttVersion, MqttConnectReturnCode.CONNECTION_REFUSED_SERVER_UNAVAILABLE,
+                    context.getConfiguration());
             return;
         }
 
@@ -253,7 +269,7 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
                 ? ClientProperties.parse(header) : ClientProperties.DEFAULT;
         if (clientProperties == null) {
             rejected(source, placeholder, mqttVersion,
-                    MqttConnectReturnCode.CONNECTION_REFUSED_PROTOCOL_ERROR);
+                    MqttConnectReturnCode.CONNECTION_REFUSED_PROTOCOL_ERROR, context.getConfiguration());
             return;
         }
         if (header.willQos() < 0 || header.willQos() > 2
@@ -261,7 +277,8 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
             MetricsManagerHolder.get().recordDroppedMessage("malformed_will_qos");
             if (mqttVersion == MqttVersion.MQTT_5.protocolLevel()) {
                 rejected(source, placeholder, mqttVersion,
-                        MqttConnectReturnCode.CONNECTION_REFUSED_MALFORMED_PACKET);
+                        MqttConnectReturnCode.CONNECTION_REFUSED_MALFORMED_PACKET,
+                        context.getConfiguration());
             } else {
                 // v3 无合法的 malformed packet 返回码，直接关闭 TCP
                 closeConnection(source, placeholder);
@@ -273,7 +290,8 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
             // v5 Will QoS 不得高于服务端 Maximum QoS；v3 保持原行为（无该拒绝码）
             MetricsManagerHolder.get().recordDroppedMessage("qos_not_supported");
             rejected(source, placeholder, mqttVersion,
-                    MqttConnectReturnCode.CONNECTION_REFUSED_QOS_NOT_SUPPORTED);
+                    MqttConnectReturnCode.CONNECTION_REFUSED_QOS_NOT_SUPPORTED,
+                    context.getConfiguration());
             return;
         }
         MqttSession.Will will = parseWill(header, payload);
@@ -287,7 +305,8 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
         } catch (SessionManager.ConnectRejectedException e) {
             MetricsManagerHolder.get().recordDroppedMessage("connect_rejected");
             dispatchConnectionLost(eventClientId, eventUsername, context, SessionStatus.INIT);
-            rejected(source, placeholder, mqttVersion, rejectionCode(mqttVersion, e.reasonCode()));
+            rejected(source, placeholder, mqttVersion, rejectionCode(mqttVersion, e.reasonCode()),
+                    context.getConfiguration());
             return;
         }
         MqttSession session = result.session();
@@ -407,7 +426,10 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
             String assignedClientId = result.assignedClientId();
             boolean expiryChanged = result.sessionExpiryInterval() != session.getConnectSessionExpiry()
                     && result.sessionExpiryInterval() != Long.MAX_VALUE;
-            if (assignedClientId != null || expiryChanged) {
+            String responseInformation = context.getConfiguration().getResponseInformation();
+            boolean includeResponseInformation = connection.isRequestResponseInformation()
+                    && responseInformation != null && !responseInformation.isEmpty();
+            if (assignedClientId != null || expiryChanged || includeResponseInformation) {
                 extra = new MqttProperties();
                 if (assignedClientId != null) {
                     extra.add(new MqttProperties.StringProperty(
@@ -417,6 +439,10 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
                     extra.add(new MqttProperties.IntegerProperty(
                             MqttProperties.MqttPropertyType.SESSION_EXPIRY_INTERVAL.value(),
                             (int) result.sessionExpiryInterval()));
+                }
+                if (includeResponseInformation) {
+                    extra.add(new MqttProperties.StringProperty(
+                            MqttProperties.MqttPropertyType.RESPONSE_INFORMATION.value(), responseInformation));
                 }
             }
         }
@@ -528,8 +554,13 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
     }
 
     private void rejected(MqttConnection source, MqttSession session, byte mqttVersion,
-                          MqttConnectReturnCode code) {
-        MqttConnAckMessage ack = MqttMessageBuilder.connectAckMessage(code, mqttVersion, false, null, null);
+                          MqttConnectReturnCode code, MqttConfiguration config) {
+        MqttProperties diagnostics = null;
+        if (mqttVersion == MqttVersion.MQTT_5.protocolLevel()) {
+            diagnostics = ReasonProperties.buildAlways(mqttVersion, code.byteValue() & 0xFF, config);
+        }
+        MqttConnAckMessage ack = MqttMessageBuilder.connectAckMessage(
+                code, mqttVersion, false, diagnostics, null);
         if (source != null) {
             // flush 完成后再关闭，避免客户端收不到拒绝 CONNACK
             source.writeAndClose(ack);
@@ -579,16 +610,18 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
     /**
      * CONNECT 客户端声明的流控属性
      */
-    record ClientProperties(int maximumPacketSize, int receiveMaximum, int topicAliasMaximum) {
+    record ClientProperties(int maximumPacketSize, int receiveMaximum, int topicAliasMaximum,
+                            boolean requestProblemInformation,
+                            boolean requestResponseInformation) {
 
         static final ClientProperties DEFAULT = new ClientProperties(0,
-                ServerCapabilities.DEFAULT_RECEIVE_MAXIMUM, 0);
+                ServerCapabilities.DEFAULT_RECEIVE_MAXIMUM, 0, true, false);
 
         /**
          * 解析并校验 v5 CONNECT 属性
          *
          * @param header CONNECT 可变头
-         * @return 属性；Receive Maximum=0 或 Maximum Packet Size=0 返回 null
+         * @return 属性；Receive Maximum=0、Maximum Packet Size=0 或信息标志非 0/1 返回 null
          */
         static ClientProperties parse(MqttConnectVariableHeader header) {
             if (header == null) {
@@ -605,6 +638,16 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
             if (receiveMaximum != null && receiveMaximum == 0) {
                 return null;
             }
+            Integer requestProblem = MqttPropertiesUtils.getInt(properties,
+                    MqttProperties.MqttPropertyType.REQUEST_PROBLEM_INFORMATION);
+            if (requestProblem != null && requestProblem != 0 && requestProblem != 1) {
+                return null;
+            }
+            Integer requestResponse = MqttPropertiesUtils.getInt(properties,
+                    MqttProperties.MqttPropertyType.REQUEST_RESPONSE_INFORMATION);
+            if (requestResponse != null && requestResponse != 0 && requestResponse != 1) {
+                return null;
+            }
             Long topicAliasMaximum = MqttPropertiesUtils.getUnsignedInt(properties,
                     MqttProperties.MqttPropertyType.TOPIC_ALIAS_MAXIMUM);
             int maxPacket = maximumPacketSize == null ? 0
@@ -613,7 +656,9 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
                     : (int) Math.min(receiveMaximum, ServerCapabilities.DEFAULT_RECEIVE_MAXIMUM);
             int alias = topicAliasMaximum == null ? 0
                     : (int) Math.min(topicAliasMaximum, ServerCapabilities.MAX_TOPIC_ALIAS_MAXIMUM);
-            return new ClientProperties(maxPacket, receive, alias);
+            return new ClientProperties(maxPacket, receive, alias,
+                    requestProblem == null || requestProblem == 1,
+                    requestResponse != null && requestResponse == 1);
         }
     }
 

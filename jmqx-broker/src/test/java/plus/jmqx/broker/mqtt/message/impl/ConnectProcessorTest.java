@@ -246,6 +246,35 @@ class ConnectProcessorTest {
     }
 
     @Test
+    void parsesRequestInformationFlags() {
+        MqttProperties properties = new MqttProperties();
+        properties.add(new MqttProperties.IntegerProperty(
+                MqttProperties.MqttPropertyType.REQUEST_PROBLEM_INFORMATION.value(), 0));
+        properties.add(new MqttProperties.IntegerProperty(
+                MqttProperties.MqttPropertyType.REQUEST_RESPONSE_INFORMATION.value(), 1));
+        MqttConnectVariableHeader header = new MqttConnectVariableHeader(
+                MqttVersion.MQTT_5.protocolName(), MqttVersion.MQTT_5.protocolLevel(),
+                false, false, false, 0, false, true, 60, properties);
+
+        ConnectProcessor.ClientProperties parsed = ConnectProcessor.ClientProperties.parse(header);
+
+        assertFalse(parsed.requestProblemInformation());
+        assertTrue(parsed.requestResponseInformation());
+    }
+
+    @Test
+    void rejectsInvalidRequestInformationValue() {
+        MqttProperties properties = new MqttProperties();
+        properties.add(new MqttProperties.IntegerProperty(
+                MqttProperties.MqttPropertyType.REQUEST_PROBLEM_INFORMATION.value(), 2));
+        MqttConnectVariableHeader header = new MqttConnectVariableHeader(
+                MqttVersion.MQTT_5.protocolName(), MqttVersion.MQTT_5.protocolLevel(),
+                false, false, false, 0, false, true, 60, properties);
+
+        assertNull(ConnectProcessor.ClientProperties.parse(header));
+    }
+
+    @Test
     void effectiveKeepAliveUsesServerOverrideOnlyForMqtt5() {
         MqttConfiguration config = new MqttConfiguration();
         MqttConnectVariableHeader header = connectHeader(60, MqttProperties.NO_PROPERTIES);
