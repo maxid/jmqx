@@ -22,7 +22,6 @@ import plus.jmqx.broker.mqtt.util.MessageUtils;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.ConcurrentHashMap;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -68,15 +67,16 @@ class DefaultSessionManagerTest {
             assertFalse(created.sessionPresent());
             MqttSession session = created.session();
             session.setStatus(SessionStatus.ONLINE);
-            session.getTopics().add(new plus.jmqx.broker.mqtt.topic.SubscribeTopic(
-                    "t/1", MqttQoS.AT_MOST_ONCE, session));
+            session.putSubscription(new plus.jmqx.broker.mqtt.topic.Subscription(
+                    "t/1", io.netty.handler.codec.mqtt.MqttQoS.AT_MOST_ONCE, false, false,
+                    io.netty.handler.codec.mqtt.MqttSubscriptionOption.RetainedHandlingPolicy.SEND_AT_SUBSCRIBE, null));
             manager.detach(first);
 
             MqttConnection second = MqttConnection.init(null, null);
             ConnectResult resumed = manager.connect(second, request("c1", false, 30));
             assertTrue(resumed.sessionPresent());
             assertSame(session, resumed.session());
-            assertEquals(1, resumed.session().getTopics().size());
+            assertEquals(1, resumed.session().subscriptionCount());
         } finally {
             manager.shutdown();
         }
@@ -350,15 +350,16 @@ class DefaultSessionManagerTest {
         try {
             MqttConnection first = MqttConnection.init(null, null);
             MqttSession session = manager.connect(first, request("c-unique-clean", false, 30)).session();
-            session.getTopics().add(new plus.jmqx.broker.mqtt.topic.SubscribeTopic(
-                    "t/keep", MqttQoS.AT_MOST_ONCE, session));
+            session.putSubscription(new plus.jmqx.broker.mqtt.topic.Subscription(
+                    "t/keep", io.netty.handler.codec.mqtt.MqttQoS.AT_MOST_ONCE, false, false,
+                    io.netty.handler.codec.mqtt.MqttSubscriptionOption.RetainedHandlingPolicy.SEND_AT_SUBSCRIBE, null));
             MqttConnection second = MqttConnection.init(null, null);
 
             assertThrows(SessionManager.ConnectRejectedException.class,
                     () -> manager.connect(second, request("c-unique-clean", true, 30)));
             assertEquals(SessionStatus.ONLINE, session.getStatus());
             assertSame(session, manager.get("c-unique-clean"));
-            assertEquals(1, session.getTopics().size());
+            assertEquals(1, session.subscriptionCount());
         } finally {
             manager.shutdown();
         }
@@ -539,7 +540,6 @@ class DefaultSessionManagerTest {
 
             MqttSession fresh = new MqttSession();
             fresh.setClientId("c9");
-            fresh.setTopics(ConcurrentHashMap.newKeySet());
             fresh.setStatus(SessionStatus.ONLINE);
             registry.registry("c9", fresh);
 
@@ -781,7 +781,6 @@ class DefaultSessionManagerTest {
             }
         };
         subscriber.setClientId("sub-exp-will");
-        subscriber.setTopics(ConcurrentHashMap.newKeySet());
         subscriber.setStatus(SessionStatus.ONLINE);
         subscriber.setProtocolVersion(MqttVersion.MQTT_5.protocolLevel());
         topics.registrySubscribeTopic("w/expired", subscriber, MqttQoS.AT_MOST_ONCE);

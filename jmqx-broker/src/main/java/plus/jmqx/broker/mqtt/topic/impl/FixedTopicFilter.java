@@ -63,7 +63,6 @@ public class FixedTopicFilter implements TopicFilter {
         Set<SubscribeTopic> channels = topicChannels.computeIfAbsent(subscribeTopic.getTopicFilter(), t -> ConcurrentHashMap.newKeySet());
         if (channels.add(subscribeTopic)) {
             subscribeNumber.add(1);
-            subscribeTopic.linkSubscribe();
             //MetricManagerHolder.metricManager.getMetricRegistry().getMetricCounter(CounterType.SUBSCRIBE).increment();
         }
     }
@@ -78,7 +77,6 @@ public class FixedTopicFilter implements TopicFilter {
         Set<SubscribeTopic> channels = topicChannels.computeIfAbsent(subscribeTopic.getTopicFilter(), t -> ConcurrentHashMap.newKeySet());
         if (channels.remove(subscribeTopic)) {
             subscribeNumber.add(-1);
-            subscribeTopic.unLinkSubscribe();
             //MetricManagerHolder.metricManager.getMetricRegistry().getMetricCounter(CounterType.SUBSCRIBE).decrement();
         }
     }

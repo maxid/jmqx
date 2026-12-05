@@ -4,6 +4,7 @@ import cn.hutool.core.collection.CollUtil;
 import io.netty.handler.codec.mqtt.MqttMessageType;
 import io.netty.handler.codec.mqtt.MqttQoS;
 import io.netty.handler.codec.mqtt.MqttSubscribeMessage;
+import io.netty.handler.codec.mqtt.MqttSubscriptionOption;
 import io.netty.handler.codec.mqtt.MqttTopicSubscription;
 import io.netty.handler.codec.mqtt.MqttVersion;
 import lombok.extern.slf4j.Slf4j;
@@ -24,6 +25,7 @@ import plus.jmqx.broker.mqtt.registry.MessageRegistry;
 import plus.jmqx.broker.mqtt.registry.TopicRegistry;
 import plus.jmqx.broker.mqtt.session.ServerCapabilities;
 import plus.jmqx.broker.mqtt.topic.SubscribeTopic;
+import plus.jmqx.broker.mqtt.topic.Subscription;
 import plus.jmqx.broker.concurrent.SchedulerTasks;
 import reactor.util.context.ContextView;
 
@@ -97,7 +99,7 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
         // 提前拷贝订阅列表，避免异步 ACL 完成后依赖可能已释放的报文对象
         List<MqttTopicSubscription> subscriptions = new ArrayList<>(message.payload().topicSubscriptions());
         int messageId = message.variableHeader().messageId();
-        int existingTopicCount = session.getTopics().size();
+        int existingTopicCount = session.subscriptionCount();
 
         MqttConnection connection = session.getMqttConnection();
         int maximumQos = connection != null
@@ -162,6 +164,10 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
         Set<SubscribeTopic> topics = result.topics();
         if (CollUtil.isNotEmpty(topics)) {
             topicRegistry.registrySubscribesTopic(topics);
+            for (SubscribeTopic topic : topics) {
+                session.putSubscription(new Subscription(topic.getTopicFilter(), topic.getQoS(), false, false,
+                        MqttSubscriptionOption.RetainedHandlingPolicy.SEND_AT_SUBSCRIBE, null));
+            }
             clusterSubscribe(context, topics);
             for (int i = 0; i < subscriptions.size(); i++) {
                 if (i < result.reasonCodes().size()) {

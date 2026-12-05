@@ -48,20 +48,6 @@ public class SubscribeTopic {
     }
 
     /**
-     * 绑定订阅到会话
-     */
-    public void linkSubscribe() {
-        session.getTopics().add(this);
-    }
-
-    /**
-     * 从会话解绑订阅
-     */
-    public void unLinkSubscribe() {
-        session.getTopics().remove(this);
-    }
-
-    /**
      * 判断订阅是否相等
      *
      * @param o 对象

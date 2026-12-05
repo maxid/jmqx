@@ -18,7 +18,7 @@ import plus.jmqx.broker.mqtt.retry.TimeAckManager;
 import plus.jmqx.broker.mqtt.session.ConnectRequest;
 import plus.jmqx.broker.mqtt.session.PublishResult;
 import plus.jmqx.broker.mqtt.session.ServerCapabilities;
-import plus.jmqx.broker.mqtt.topic.SubscribeTopic;
+import plus.jmqx.broker.mqtt.topic.Subscription;
 import plus.jmqx.broker.mqtt.util.MessageUtils;
 import reactor.core.Disposable;
 import reactor.netty.Connection;
@@ -98,7 +98,8 @@ public class MqttSession {
     private volatile boolean        connectionCounted;
 
     @JsonIgnore
-    private volatile Set<SubscribeTopic> topics;
+    @Getter(AccessLevel.NONE)
+    private final Map<String, Subscription> subscriptions = new ConcurrentHashMap<>();
 
     @JsonIgnore
     private volatile Boolean        isCluster = false;
@@ -198,7 +199,6 @@ public class MqttSession {
      */
     static MqttSession placeholder(MqttConnection mqttConnection, TimeAckManager timeAckManager) {
         MqttSession session = new MqttSession();
-        session.setTopics(ConcurrentHashMap.newKeySet());
         session.setAtomicInteger(new AtomicInteger(0));
         session.setReplyMqttMessageMap(new ConcurrentHashMap<>());
         session.setQos2MsgCache(new ConcurrentHashMap<>());
@@ -601,9 +601,6 @@ public class MqttSession {
     public void close() {
         MqttConnection current = this.mqttConnection;
         this.clearTransientState();
-        if (!this.sessionPersistent && this.topics != null) {
-            this.topics.clear();
-        }
         if (current != null) {
             current.close();
         }
@@ -799,6 +796,61 @@ public class MqttSession {
 
         private Map<String, String> userProperties;
 
+    }
+
+    /**
+     * 获取指定 filter 的订阅
+     *
+     * @param topicFilter 主题过滤器
+     * @return 订阅；不存在返回 null
+     */
+    public Subscription getSubscription(String topicFilter) {
+        return subscriptions.get(topicFilter);
+    }
+
+    /**
+     * 写入/替换订阅
+     *
+     * @param subscription 订阅
+     * @return 旧订阅；不存在返回 null
+     */
+    public Subscription putSubscription(Subscription subscription) {
+        return subscriptions.put(subscription.getTopicFilter(), subscription);
+    }
+
+    /**
+     * 移除订阅
+     *
+     * @param topicFilter 主题过滤器
+     * @return 被移除的订阅；不存在返回 null
+     */
+    public Subscription removeSubscription(String topicFilter) {
+        return subscriptions.remove(topicFilter);
+    }
+
+    /**
+     * 订阅数量
+     *
+     * @return 数量
+     */
+    public int subscriptionCount() {
+        return subscriptions.size();
+    }
+
+    /**
+     * 当前全部 filter 快照
+     *
+     * @return filter 集合
+     */
+    public Set<String> subscriptionFilters() {
+        return Set.copyOf(subscriptions.keySet());
+    }
+
+    /**
+     * 清空订阅索引
+     */
+    public void clearSubscriptions() {
+        subscriptions.clear();
     }
 
     /**

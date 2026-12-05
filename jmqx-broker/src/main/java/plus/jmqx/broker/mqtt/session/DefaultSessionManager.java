@@ -32,7 +32,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.locks.ReentrantLock;
-import java.util.stream.Collectors;
 
 /**
  * 默认会话生命周期管理
@@ -555,14 +554,9 @@ public class DefaultSessionManager implements SessionManager {
         session.setConnection(null);
 
         sessionRegistry.close(session);
-        Set<SubscribeTopic> topics = session.getTopics();
-        Set<String> topicFilters = topics == null ? Set.of() : topics.stream()
-                .map(SubscribeTopic::getTopicFilter)
-                .collect(Collectors.toSet());
-        if (topics != null) {
-            topicRegistry.clear(session);
-            topics.clear();
-        }
+        Set<String> topicFilters = session.subscriptionFilters();
+        topicRegistry.clear(session);
+        session.clearSubscriptions();
         if (registered) {
             topicFilters.forEach(this::clusterUnsubscribe);
             // 取出并清空离线队列

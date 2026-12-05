@@ -55,6 +55,7 @@ public class UnsubscribeProcessor extends NamespceMessageProcessor<MqttUnsubscri
                 .map(topic -> new SubscribeTopic(topic, MqttQoS.AT_MOST_ONCE, session))
                 .forEach(topic -> {
                     topicRegistry.removeSubscribeTopic(topic);
+                    session.removeSubscription(topic.getTopicFilter());
                     clusterUnsubscribe(context, topic.getTopicFilter());
                 });
         session.write(MqttMessageBuilder.unsubAckMessage(msg.variableHeader().messageId()), false);

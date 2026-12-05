@@ -72,7 +72,6 @@ public class TreeTopicFilter implements TopicFilter {
         if (rootTreeNode.addSubscribeTopic(subscribeTopic)) {
             subscribeNumber.add(1);
             //MetricManagerHolder.metricManager.getMetricRegistry().getMetricCounter(CounterType.SUBSCRIBE).increment();
-            subscribeTopic.linkSubscribe();
             invalidateBucket(subscribeTopic.getTopicFilter());
         }
     }
@@ -87,7 +86,6 @@ public class TreeTopicFilter implements TopicFilter {
         if (rootTreeNode.removeSubscribeTopic(subscribeTopic)) {
             subscribeNumber.add(-1);
             //MetricManagerHolder.metricManager.getMetricRegistry().getMetricCounter(CounterType.SUBSCRIBE).decrement();
-            subscribeTopic.unLinkSubscribe();
             invalidateBucket(subscribeTopic.getTopicFilter());
         }
     }

@@ -80,11 +80,12 @@ public class DefaultTopicRegistry implements TopicRegistry {
      */
     @Override
     public void clear(MqttSession mqttChannel) {
-        Set<SubscribeTopic> topics = mqttChannel.getTopics();
+        Set<String> filters = mqttChannel.subscriptionFilters();
         if (log.isDebugEnabled()) {
-            log.debug("mqttChannel channel {} clear topics {}", mqttChannel, topics);
+            log.debug("mqttChannel channel {} clear topics {}", mqttChannel, filters);
         }
-        topics.forEach(this::removeSubscribeTopic);
+        filters.forEach(filter ->
+                removeSubscribeTopic(new SubscribeTopic(filter, MqttQoS.AT_MOST_ONCE, mqttChannel)));
     }
 
     /**
