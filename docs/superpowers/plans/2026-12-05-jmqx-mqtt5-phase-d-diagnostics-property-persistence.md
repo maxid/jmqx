@@ -2440,12 +2440,15 @@ Expected: 编译失败，方法不存在。
                                              List<String> topics) {
         List<Integer> reasonCodes = new ArrayList<>(topics.size());
         for (String filter : topics) {
-            boolean existed = session.removeSubscription(filter) != null;
+            // registry-first：先删注册表再删会话索引，避免并发重订阅后路由丢失
             if (topicRegistry != null) {
                 topicRegistry.removeSubscribeTopic(new SubscribeTopic(
                         filter, MqttQoS.AT_MOST_ONCE, session));
             }
-            reasonCodes.add(existed ? 0x00 : 0x11);
+            boolean existed = session.removeSubscription(filter) != null;
+            reasonCodes.add(existed
+                    ? (int) MqttReasonCodes.UnsubAck.SUCCESS.byteValue()
+                    : (int) MqttReasonCodes.UnsubAck.NO_SUBSCRIPTION_EXISTED.byteValue());
         }
         return reasonCodes;
     }
