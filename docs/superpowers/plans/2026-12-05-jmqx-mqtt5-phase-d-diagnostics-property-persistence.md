@@ -953,6 +953,8 @@ git commit -m "feat(v5): 会话与保留消息承载完整 PUBLISH 属性"
 - Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/session/DefaultSessionManager.java`（临时 null 安全，Task 5 再整体替换）
 - Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/impl/ConnectProcessor.java:370-385`
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/channel/MqttSessionQos2CacheTest.java`
+- Test: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/channel/MqttSessionFlowControlTest.java`（反射占位 Map 类型修正）
+- Test: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/message/impl/ConnectProcessorTest.java`（parseWill 缺省/0 解析）
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/message/PublishPropertiesTest.java`（Will 缺省/显式 0 区分）
 
 - [ ] **Step 1: 写失败测试**
@@ -1141,6 +1143,17 @@ git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/channel/MqttSession.java
         jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/message/PublishPropertiesTest.java
 git commit -m "feat(v5): QoS2 缓存记录过期时间与 Will 属性模型"
 ```
+
+- [ ] **Step 9: 质量审查修复**
+
+1. `MqttSessionFlowControlTest` 的反射注入 Map 改为 `Map<Integer, MqttSession.Qos2CacheEntry>` 的只读 `AbstractMap`（`containsKey` 恒 true、`entrySet` 为空、`size=65535`），不再向缓存放入 null 值。
+2. `MqttSessionQos2CacheTest` 增加 `closeReleasesCachedMessages`：带 expiry 与不带 expiry 各缓存一条，`session.close()` 后 `refCnt()==0` 且 `existQos2Msg` 为 false。
+3. `MqttSession` 三参数 `cacheQos2Msg` 补 Javadoc：返回 false 时已释放入参，调用方不得再次释放；两参数重载说明委托语义。
+4. `ConnectProcessorTest` 增加 `parseWillDistinguishesAbsentAndZeroExpiry`：反射调用 `parseWill`，断言缺省 → null、显式 0 → 0、显式 5 → 5。
+
+运行：`mvn -pl jmqx-broker -Dtest=MqttSessionQos2CacheTest,PublishPropertiesTest,DefaultSessionManagerTest,ConnectProcessorTest,MqttSessionFlowControlTest test`
+
+提交：`test(v5): 加固 QoS2 缓存释放与 Will 过期解析测试`（4 文件：`MqttSession`、`MqttSessionQos2CacheTest`、`MqttSessionFlowControlTest`、`ConnectProcessorTest`）。
 
 ---
 
