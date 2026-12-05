@@ -2590,57 +2590,130 @@ Expected: 编译失败，record 无新组件。
 ```java
         ClientProperties clientProperties = mqttVersion == MqttVersion.MQTT_5.protocolLevel()
                 ? ClientProperties.parse(header) : ClientProperties.DEFAULT;
-        if (mqttVersion == MqttVersion.MQTT_5.protocolLevel()) {
-            MqttConnection target = source != null ? source : session.getMqttConnection();
-            if (target != null) {
-                target.setRequestProblemInformation(clientProperties.requestProblemInformation());
-                target.setRequestResponseInformation(clientProperties.requestResponseInformation());
-            }
-        }
-```
-
-注意：`process` 开头已经调用过一次 `ClientProperties.parse(header) == null` 检查；可抽出局部变量，避免重复解析。`doAfterAuthenticated` 中再次解析用于流控；标志写入只做一次即可，保留早期写入。
-
-- [ ] **Step 5: CONNACK 增加 Response Information**
-
-修改 `ok(...)` 中构造 `extra` 的逻辑：
-
-```java
-            MqttConfiguration mqttConfig = context.getConfiguration();
-            String responseInformation = mqttConfig.getResponseInformation();
-            boolean includeResponseInformation = connection.isRequestResponseInformation()
-                    && responseInformation != null && !responseInformation.isEmpty();
-            if (assignedClientId != null || expiryChanged || includeResponseInformation) {
-                extra = new MqttProperties();
-                if (assignedClientId != null) { ... }
-                if (expiryChanged) { ... }
-                if (includeResponseInformation) {
-                    extra.add(new MqttProperties.StringProperty(
-                            MqttProperties.MqttPropertyType.RESPONSE_INFORMATION.value(),
-                            responseInformation));
-                }
-            }
-```
-
-- [ ] **Step 6: 拒绝路径附带诊断属性**
-
-`rejected` 改为：
-
-```java
-    private void rejected(MqttConnection source, MqttSession session, byte mqttVersion,
-                          MqttConnectReturnCode code, MqttConfiguration config) {
-        MqttProperties diagnostics = null;
-        if (mqttVersion == MqttVersion.MQTT_5.protocolLevel()) {
-            diagnostics = ReasonProperties.buildAlways(mqttVersion,
-                    code.byteValue() & 0xFF, config);
-        }
-        MqttConnAckMessage ack = MqttMessageBuilder.connectAckMessage(
-                code, mqttVersion, false, diagnostics, null);
         ...
+        if (mqttVersion == MqttVersion.MQTT_5.protocolLevel() && source != null) {
+            applyRequestInformationFlags(source, clientProperties);
+        }
+```
+
+```java
+    /**
+     * 将 CONNECT 的请求信息标志写入来源连接
+     *
+     * @param source     本次 CONNECT 的来源连接
+     * @param properties 客户端属性
+     */
+    static void applyRequestInformationFlags(MqttConnection source, ClientProperties properties) {
+        source.setRequestProblemInformation(properties.requestProblemInformation());
+        source.setRequestResponseInformation(properties.requestResponseInformation());
     }
 ```
 
-更新全部调用点为 `rejected(source, session, mqttVersion, code, context.getConfiguration())`；`context` 在 `process`/`doAfterAuthenticated` 均可用。
+注意：`sourceConnection(...)` 已在入口完成「wrapper 连接，否则会话当前绑定」的一次性快照，这里**只写 `source`**，不得再次读取 `session.getMqttConnection()`——并发 takeover 时二次读取会把本次 CONNECT 的标志写到未发送该报文的另一条连接上。`doAfterAuthenticated` 中再次解析用于流控；标志写入只做一次即可，保留早期写入。
+
+- [ ] **Step 5: CONNACK 增加 Response Information（受报文预算约束）**
+
+Response Information 是服务端可选的响应属性，不得因为加入它而把成功 CONNACK 推过客户端声明的 Maximum Packet Size。把成功 CONNACK 的构造从 `ok(...)` 抽成 `successConnAck(...)`：先构造不含 Response Information 的基础包；仅当附加后的候选包不超限时才采用带该属性的版本；基础包本身超限时仍由 `ok` 关闭连接。
+
+```java
+    static MqttConnAckMessage successConnAck(MqttConnection connection, MqttSession session,
+                                             ConnectResult result, ServerCapabilities capabilities,
+                                             byte mqttVersion, String responseInformation) {
+        MqttProperties extra = null;
+        boolean includeResponseInformation = false;
+        if (mqttVersion == MqttVersion.MQTT_5.protocolLevel()) {
+            String assignedClientId = result.assignedClientId();
+            boolean expiryChanged = result.sessionExpiryInterval() != session.getConnectSessionExpiry()
+                    && result.sessionExpiryInterval() != Long.MAX_VALUE;
+            includeResponseInformation = connection.isRequestResponseInformation()
+                    && responseInformation != null && !responseInformation.isEmpty();
+            if (assignedClientId != null || expiryChanged) {
+                extra = new MqttProperties();
+                if (assignedClientId != null) {
+                    extra.add(new MqttProperties.StringProperty(
+                            MqttProperties.MqttPropertyType.ASSIGNED_CLIENT_IDENTIFIER.value(), assignedClientId));
+                }
+                if (expiryChanged) {
+                    extra.add(new MqttProperties.IntegerProperty(
+                            MqttProperties.MqttPropertyType.SESSION_EXPIRY_INTERVAL.value(),
+                            (int) result.sessionExpiryInterval()));
+                }
+            }
+        }
+        // MQTT 3.1 的 CONNACK byte1 bit0 是保留位，不写 sessionPresent
+        boolean sessionPresent = result.sessionPresent()
+                && mqttVersion != MqttVersion.MQTT_3_1.protocolLevel();
+        MqttConnAckMessage ack = MqttMessageBuilder.connectAckMessage(
+                MqttConnectReturnCode.CONNECTION_ACCEPTED, mqttVersion, sessionPresent, extra, capabilities);
+        if (includeResponseInformation) {
+            MqttProperties withResponse = new MqttProperties();
+            if (extra != null) {
+                for (MqttProperties.MqttProperty<?> property : extra.listAll()) {
+                    withResponse.add(property);
+                }
+            }
+            withResponse.add(new MqttProperties.StringProperty(
+                    MqttProperties.MqttPropertyType.RESPONSE_INFORMATION.value(), responseInformation));
+            MqttConnAckMessage candidate = MqttMessageBuilder.connectAckMessage(
+                    MqttConnectReturnCode.CONNECTION_ACCEPTED, mqttVersion, sessionPresent,
+                    withResponse, capabilities);
+            if (!connAckExceedsLimit(mqttVersion, candidate, connection.getClientMaximumPacketSize())) {
+                ack = candidate;
+            }
+        }
+        return ack;
+    }
+```
+
+`ok(...)` 中相应改为：
+
+```java
+        MqttConnAckMessage ack = successConnAck(connection, session, result, capabilities, mqttVersion,
+                context.getConfiguration().getResponseInformation());
+        int clientMaximumPacketSize = connection.getClientMaximumPacketSize();
+        if (connAckExceedsLimit(mqttVersion, ack, clientMaximumPacketSize)) {
+            ...原有关闭逻辑不变...
+        }
+```
+
+- [ ] **Step 6: 拒绝路径附带诊断属性（先映射后构诊断）**
+
+`rejected` 收到的可能是 v3 语义拒绝码（0x01–0x05），而 `ReasonProperties.buildAlways` 对 `< 0x80` 返回空属性；`connectAckMessage` 的 v3→v5 映射发生在其后。因此必须在构造诊断**之前**完成映射。先在 `MqttMessageBuilder` 抽出映射并让 `connectAckMessage` 复用：
+
+```java
+    public static MqttConnectReturnCode v5ConnectReturnCode(MqttConnectReturnCode connectReturnCode) {
+        switch (connectReturnCode) {
+            case CONNECTION_REFUSED_IDENTIFIER_REJECTED:
+                return MqttConnectReturnCode.CONNECTION_REFUSED_CLIENT_IDENTIFIER_NOT_VALID;
+            case CONNECTION_REFUSED_UNACCEPTABLE_PROTOCOL_VERSION:
+                return MqttConnectReturnCode.CONNECTION_REFUSED_UNSUPPORTED_PROTOCOL_VERSION;
+            case CONNECTION_REFUSED_SERVER_UNAVAILABLE:
+                return MqttConnectReturnCode.CONNECTION_REFUSED_SERVER_UNAVAILABLE_5;
+            case CONNECTION_REFUSED_BAD_USER_NAME_OR_PASSWORD:
+                return MqttConnectReturnCode.CONNECTION_REFUSED_BAD_USERNAME_OR_PASSWORD;
+            case CONNECTION_REFUSED_NOT_AUTHORIZED:
+                return MqttConnectReturnCode.CONNECTION_REFUSED_NOT_AUTHORIZED_5;
+            default:
+                return connectReturnCode;
+        }
+    }
+```
+
+`connectAckMessage` 中原 switch 块替换为 `connectReturnCode = v5ConnectReturnCode(connectReturnCode);`。再把拒绝 ack 构造抽成可测静态方法：
+
+```java
+    static MqttConnAckMessage rejectedConnAck(byte mqttVersion, MqttConnectReturnCode code,
+                                              MqttConfiguration config) {
+        MqttProperties diagnostics = null;
+        if (mqttVersion == MqttVersion.MQTT_5.protocolLevel()) {
+            MqttConnectReturnCode effective = MqttMessageBuilder.v5ConnectReturnCode(code);
+            diagnostics = ReasonProperties.buildAlways(mqttVersion, effective.byteValue() & 0xFF, config);
+        }
+        return MqttMessageBuilder.connectAckMessage(code, mqttVersion, false, diagnostics, null);
+    }
+```
+
+`rejected` 中改为 `MqttConnAckMessage ack = rejectedConnAck(mqttVersion, code, config);`，投递逻辑不变。更新全部调用点为 `rejected(source, session, mqttVersion, code, context.getConfiguration())`；`context` 在 `process`/`doAfterAuthenticated` 均可用。
 
 - [ ] **Step 7: 运行测试**
 
@@ -2651,9 +2724,13 @@ Expected: 通过。
 
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/impl/ConnectProcessor.java \
-        jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/message/impl/ConnectProcessorTest.java
+        jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/MqttMessageBuilder.java \
+        jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/message/impl/ConnectProcessorTest.java \
+        jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/MqttMessageBuilderTest.java
 git commit -m "feat(v5): CONNACK Response Information 与拒绝诊断"
 ```
+
+复审补充的测试（已完成，随修复提交 `3b704f2`）：拒绝 CONNACK 映射后诊断与 User Property、v3 拒绝行为不变、请求标志写入来源连接、成功 CONNACK 三属性合并、Response Information 预算省略且其余属性保留、默认值/非法 Response 标志断言。
 
 ---
 
