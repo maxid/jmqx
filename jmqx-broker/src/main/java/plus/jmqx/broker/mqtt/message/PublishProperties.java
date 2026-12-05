@@ -1,5 +1,11 @@
 package plus.jmqx.broker.mqtt.message;
 
+import com.fasterxml.jackson.annotation.JsonCreator;
+import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.databind.DeserializationContext;
+import com.fasterxml.jackson.databind.JsonDeserializer;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import io.netty.handler.codec.mqtt.MqttProperties;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import io.netty.handler.codec.mqtt.MqttPublishVariableHeader;
@@ -8,6 +14,7 @@ import plus.jmqx.broker.mqtt.util.JacksonUtil;
 import plus.jmqx.broker.mqtt.util.MessageExpiry;
 import plus.jmqx.broker.mqtt.util.MqttPropertiesUtils;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -34,10 +41,20 @@ public final class PublishProperties {
 
     /**
      * 构造属性对象（做防御性拷贝）
+     * <p>
+     * 显式标注 Jackson 构造器，使该值对象可作为集群消息属性跨节点反序列化。
      */
-    public PublishProperties(Integer payloadFormat, String contentType, String responseTopic,
-                             byte[] correlationData, List<UserPropertyPair> userProperties,
-                             Long expiryAtMillis, List<Integer> subscriptionIdentifiers) {
+    @JsonCreator
+    public PublishProperties(
+            @JsonProperty("payloadFormat") Integer payloadFormat,
+            @JsonProperty("contentType") String contentType,
+            @JsonProperty("responseTopic") String responseTopic,
+            @JsonProperty("correlationData") byte[] correlationData,
+            @JsonProperty("userProperties")
+            @JsonDeserialize(contentUsing = UserPropertyPairDeserializer.class)
+            List<UserPropertyPair> userProperties,
+            @JsonProperty("expiryAtMillis") Long expiryAtMillis,
+            @JsonProperty("subscriptionIdentifiers") List<Integer> subscriptionIdentifiers) {
         this.payloadFormat = payloadFormat;
         this.contentType = contentType;
         this.responseTopic = responseTopic;
@@ -273,5 +290,24 @@ public final class PublishProperties {
 
     public List<Integer> getSubscriptionIdentifiers() {
         return subscriptionIdentifiers;
+    }
+
+    /**
+     * 显式反序列化 {@link UserPropertyPair}
+     * <p>
+     * 项目使用的 Jackson 2.11 尚不支持 record 构造器推断，无法直接实例化 record；
+     * 这里按序列化后的 {@code key}/{@code value} 字段还原，保持重复键与顺序不变。
+     */
+    static final class UserPropertyPairDeserializer extends JsonDeserializer<UserPropertyPair> {
+
+        @Override
+        public UserPropertyPair deserialize(JsonParser parser, DeserializationContext context)
+                throws IOException {
+            Map<?, ?> value = parser.readValueAs(Map.class);
+            Object key = value.get("key");
+            Object item = value.get("value");
+            return new UserPropertyPair(key == null ? null : key.toString(),
+                    item == null ? null : item.toString());
+        }
     }
 }

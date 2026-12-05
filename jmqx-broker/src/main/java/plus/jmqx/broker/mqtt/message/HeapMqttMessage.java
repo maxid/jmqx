@@ -1,6 +1,5 @@
 package plus.jmqx.broker.mqtt.message;
 
-import io.netty.handler.codec.mqtt.MqttProperties;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -11,6 +10,9 @@ import java.util.Map;
 
 /**
  * 集群间 MQTT 消息
+ * <p>
+ * {@code properties} 使用可被 Jackson 序列化的 {@link PublishProperties} 值对象，
+ * 而非 Netty 的 {@code MqttProperties}：后者含有抽象类型属性项，跨节点反序列化会失败。
  *
  * @author maxid
  * @since 2025/4/16 17:35
@@ -33,7 +35,7 @@ public class HeapMqttMessage {
 
     private Object message;
 
-    private MqttProperties properties;
+    private PublishProperties properties;
 
     /**
      * 获取消息关键字段映射

@@ -13,6 +13,7 @@ import plus.jmqx.broker.mqtt.context.ReceiveContext;
 import plus.jmqx.broker.mqtt.message.HeapMqttMessage;
 import plus.jmqx.broker.mqtt.message.MessageDispatcher;
 import plus.jmqx.broker.mqtt.message.MessageWrapper;
+import plus.jmqx.broker.mqtt.message.PublishProperties;
 import plus.jmqx.broker.mqtt.util.JacksonUtil;
 import plus.jmqx.broker.mqtt.util.MessageUtils;
 import plus.jmqx.broker.spi.DynamicLoader;
@@ -93,7 +94,9 @@ public class MessageProxy {
                     .topic(header.topicName())
                     .retain(fixedHeader.isRetain())
                     .qos(fixedHeader.qosLevel().value())
-                    .properties(header.properties())
+                    .properties(PublishProperties.fromPublish(message,
+                                    timestamp > 0 ? timestamp : System.currentTimeMillis())
+                            .withSubscriptionIdentifiers(List.of()))
                     .build();
         }
     }

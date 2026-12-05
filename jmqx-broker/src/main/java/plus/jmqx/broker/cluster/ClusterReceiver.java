@@ -2,6 +2,7 @@ package plus.jmqx.broker.cluster;
 
 import io.netty.buffer.Unpooled;
 import io.netty.handler.codec.mqtt.MqttMessage;
+import io.netty.handler.codec.mqtt.MqttProperties;
 import io.netty.handler.codec.mqtt.MqttQoS;
 import lombok.extern.slf4j.Slf4j;
 import plus.jmqx.broker.cluster.impl.DefaultClusterRegistry;
@@ -118,7 +119,9 @@ public class ClusterReceiver {
                 Unpooled.wrappedBuffer(
                         JacksonUtil.dynamicJson(message.getMessage()).getBytes(StandardCharsets.UTF_8)
                 ),
-                message.getProperties()),
+                message.getProperties() == null
+                        ? MqttProperties.NO_PROPERTIES
+                        : message.getProperties().toDeliveryProperties(System.currentTimeMillis(), null)),
                 message.getTimestamp() > 0 ? message.getTimestamp() : System.currentTimeMillis(),
                 Boolean.TRUE
         );
