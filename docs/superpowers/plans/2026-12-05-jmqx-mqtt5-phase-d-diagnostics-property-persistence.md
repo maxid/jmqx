@@ -2178,8 +2178,6 @@ git commit -m "feat(v5): 控制包构造支持属性与 per-filter 原因码"
 ```java
     @Test
     void noMatchingSubscribersUsesNoMatchingSubscribersReasonCode() {
-        MqttSession session = MqttConnection.init(null, null).currentSession();
-        session.setProtocolVersion(MqttVersion.MQTT_5.protocolLevel());
         assertEquals((byte) 0x10, PublishProcessor.publishSuccessReasonCode(0));
         assertEquals((byte) 0x00, PublishProcessor.publishSuccessReasonCode(2));
     }
@@ -2187,14 +2185,23 @@ git commit -m "feat(v5): 控制包构造支持属性与 per-filter 原因码"
 
 新增静态方法后即可通过。网络层会在 Task 12 验证实际报文。
 
-- [ ] **Step 3: 写失败测试 `CommonProcessorTest`**
+- [ ] **Step 3: 新建 `CommonProcessorTest`**
 
 ```java
+package plus.jmqx.broker.mqtt.message.impl;
+
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+class CommonProcessorTest {
+
     @Test
     void missingPubRelCacheUsesPacketIdentifierNotFound() {
         assertEquals((byte) 0x92, CommonProcessor.pubCompReasonCode(false));
         assertEquals((byte) 0x00, CommonProcessor.pubCompReasonCode(true));
     }
+}
 ```
 
 - [ ] **Step 4: 运行测试确认失败**
