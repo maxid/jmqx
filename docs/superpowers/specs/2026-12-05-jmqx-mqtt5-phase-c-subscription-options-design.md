@@ -1,0 +1,259 @@
+# jmqx MQTT v5 Phase C：订阅选项与重叠订阅合并设计
+
+- **日期**: 2026-12-05
+- **状态**: 已定稿，待实现
+- **范围**: `jmqx-broker`；`jmqx-client` 不在本阶段
+- **前置**: Phase B 能力协商与流控已完成（`8924055..f0364ef`）
+- **路线图**: `docs/superpowers/specs/2026-12-02-jmqx-mqtt5-roadmap-and-session-lifecycle-design.md` §2
+
+## 1. 目标与非目标
+
+### 1.1 目标
+
+1. MQTT 5 订阅选项：No Local、Retain As Published（RAP）、Retain Handling（0/1/2）。
+2. Subscription Identifier：SUBSCRIBE 报文属性解析、会话内保存、下发 PUBLISH 时携带。
+3. 重叠订阅合并：同一客户端多条匹配订阅只下发一条 PUBLISH，QoS 取最大、RAP 任一、标识符取并集。
+4. CONNACK 宣告 Wildcard Subscription Available=1、Subscription Identifier Available=1。
+5. v3 行为保持兼容；重叠订阅在 v3 下同样合并（协议允许，重复下发减少）。
+
+### 1.2 非目标
+
+- 共享订阅（Phase E）、完整 PUBLISH 属性持久化与 Message Expiry（Phase D）、增强认证（Phase F）。
+- 服务端可配置关闭通配符/订阅标识符（本阶段固定为支持）。
+- `jmqx-client` 的订阅选项 API。
+- 离线队列持久化 Subscription Identifier（见 §13 残余）。
+
+## 2. 架构与状态模型
+
+```text
+SUBSCRIBE ─► SubscribeProcessor
+  ├─ 解析每 topic 的 MqttSubscriptionOption（v5）或默认值（v3）
+  ├─ 解析报文级 Subscription Identifier（唯一、1..268435455）
+  ├─ ACL / 授予 QoS = min(请求, maximumQos)
+  ├─ 更新 MqttSession.subscriptions（filter → Subscription）
+  ├─ 更新 TopicRegistry（SubscribeTopic: filter + session + qos 索引）
+  └─ Retain Handling 决定是否下发保留消息（合并去重）
+
+PUBLISH / Will / PUBREL ─► SubscriptionDelivery.plan(...)
+  ├─ 按 MqttSession 分组匹配的 SubscribeTopic
+  ├─ 从会话索引取 Subscription（选项/标识符）
+  ├─ No Local 过滤 → 合并 max QoS / RAP 任一 / ID 并集
+  └─ 每会话一条：在线发送或离线入队
+```
+
+状态归属：
+
+- `MqttSession`：`Map<String, Subscription>` 为订阅选项与标识符的唯一事实源。
+- `TopicRegistry`：仍只存 `SubscribeTopic`（filter/session/qos）用于主题匹配；不承载选项语义。
+- `Subscription`：不可变值对象，重订阅整体替换。
+- 扇出合并策略集中在 `SubscriptionDelivery`，避免 `PublishProcessor` / `CommonProcessor` / Will 路径三份实现漂移。
+
+## 3. 订阅状态与注册
+
+### 3.1 `Subscription`（新增）
+
+位置：`jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/topic/Subscription.java`
+
+```java
+public final class Subscription {
+    private final String topicFilter;
+    private final MqttQoS grantedQos;
+    private final boolean noLocal;
+    private final boolean retainAsPublished;
+    private final MqttSubscriptionOption.RetainedHandlingPolicy retainHandling;
+    private final Integer subscriptionIdentifier; // null = 未设置
+}
+```
+
+- 不可变；`equals` 仅按 `topicFilter`（同一会话内 filter 唯一）。
+- 提供 `withGrantedQos(...)` 供降级/测试使用。
+
+### 3.2 `MqttSession`
+
+- 用 `Map<String, Subscription> subscriptions`（`ConcurrentHashMap`）替换现有 `Set<SubscribeTopic> topics`。
+- 方法：`getSubscription(filter)`、`putSubscription(Subscription)` 返回旧值、`removeSubscription(filter)`、`subscriptionCount()`、`subscriptionFilters()`。
+- 非持久会话清理、destroy 清理都改为清空 subscriptions，并按 filter 移除 registry。
+
+### 3.3 SUBSCRIBE 处理（`SubscribeProcessor`）
+
+1. 取 `maximumQos`，解析报文级属性：
+   - `SUBSCRIPTION_IDENTIFIER` 在 `MqttMessageIdAndPropertiesVariableHeader.properties()` 中；
+   - v5 下必须至多一个且值在 1..268435455，否则 DISCONNECT 0x82 并终止；
+   - v3 不读取。
+2. 每个 `MqttTopicSubscription`：
+   - v5 使用 `option()` 的 No Local / RAP / Retain Handling；
+   - v3 使用 Netty 默认值（`onlyFromQos`，NL/RAP=false，RH=0）；
+   - 授予 QoS = `min(请求 QoS, maximumQos)`；
+   - ACL 拒绝沿用现有 SUBACK 原因码。
+3. 订阅上限：只有 filter 原先不在会话索引中才计入 `maxTopicSubscriptions`；重订阅不占新配额。
+4. 应用结果（在 control 线程）：
+   - `boolean existed = session.getSubscription(filter) != null`（RH=1 判定用，必须在 put 之前记录）；
+   - `session.putSubscription(new Subscription(...))`；重订阅整体替换旧值：未携带标识符时清除旧标识符，未声明的选项按本次报文默认值生效；
+   - registry：若 existed，先移除旧 `SubscribeTopic` 再加入新项（`SubscribeTopic.equals` 仅含 filter+session，直接 add 不会替换）；
+   - 集群订阅广播仅对真正新增的 filter 发送（重订阅不发）。
+5. SUBACK 原因码保持现有格式：授予 QoS 0/1/2 或拒绝码。
+
+### 3.4 UNSUBSCRIBE 与销毁
+
+- `UnsubscribeProcessor`：`session.removeSubscription(filter)` + `topicRegistry.removeSubscribeTopic(...)` + 集群反订阅。
+- `DefaultSessionManager.destroyInternal`：用 `session.subscriptionFilters()` 生成集群反订阅列表，`topicRegistry.clear(session)` 后清空索引。
+- 断连/接管不改订阅索引（持久会话保留；非持久会话 destroy 清理）。
+
+## 4. 保留消息与 Retain Handling
+
+在 SUBSCRIBE 结果应用后，对每个成功授予的订阅：
+
+| Retain Handling | 行为 |
+| --- | --- |
+| 0 | 总是下发匹配的保留消息 |
+| 1 | 仅当该 filter 在本次 SUBSCRIBE 前不存在时下发 |
+| 2 | 不下发 |
+
+合并规则（同一 SUBSCRIBE 报文内）：
+
+- 按保留主题去重：同一 topic 被多个 filter 命中只下发一条。
+- QoS = `min(该 topic 所有命中订阅授予 QoS 的最大值, 保留消息 QoS)`。
+- RETAIN 强制为 `1`（保留消息下发语义，不受 RAP 影响）。
+- Subscription Identifier 取命中订阅的非空 ID 并集。
+- No Local 不适用于保留消息下发（保留消息不是当前客户端刚发布的消息）。
+- 保留消息下发走 `session.sendPublish`，遵守出站配额与包大小检查。
+
+## 5. 统一扇出合并（`SubscriptionDelivery`）
+
+位置：`jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/SubscriptionDelivery.java`（包内可见策略类）。
+
+### 5.1 输入与输出
+
+```java
+record Delivery(
+        MqttSession session,
+        MqttQoS qos,
+        boolean retain,
+        int packetId,          // 由调用方/本类生成；QoS0 为 0
+        MqttProperties properties) {
+}
+
+static List<Delivery> plan(Set<SubscribeTopic> matches,
+                           String publisherClientId,
+                           MqttQoS publishQos,
+                           boolean publishRetain,
+                           MqttProperties sourceProperties);
+```
+
+### 5.2 算法
+
+1. 按 `session` 分组；对每个 `SubscribeTopic` 从 `session.getSubscription(filter)` 取 `Subscription`；取不到视为陈旧索引并跳过。
+2. No Local：`publisherClientId != null && publisherClientId.equals(session.getClientId()) && subscription.noLocal` → 跳过。
+3. 剩余订阅：
+   - `maxGranted = max(subscription.grantedQos)`；
+   - `deliveryQos = min(publishQos, maxGranted)`；
+   - `retain = any(subscription.retainAsPublished) ? publishRetain : false`；
+   - `identifiers = LinkedHashSet` 收集非空 `subscriptionIdentifier`。
+4. v5 会话：复制 `sourceProperties`，为每个 identifier 追加 `SUBSCRIPTION_IDENTIFIER` 整数属性；v3 会话：`NO_PROPERTIES`。
+5. 生成 packetId：QoS0 = 0；QoS>0 调用 `session.generateMessageId()`，失败（-1）则跳过该会话并告警。
+6. 调用方决定在线发送或离线入队。
+
+### 5.3 接入点
+
+- `PublishProcessor` QoS0/QoS1 扇出（含定向投递 `send(clientId, ...)`，先按目标 clientId 过滤匹配集再走 plan）。
+- `CommonProcessor` PUBREL 的 QoS2 扇出：`pmsg` 为缓存源消息，plan 后逐 Delivery 发送；`pmsg` 释放纪律不变。
+- `DefaultSessionManager.publishWill`：发布者 clientId = will 所属会话 clientId；`publishRetain = will.isRetain()`；RAP 任一规则生效；No Local 可抑制自遗愿。离线订阅者保持现有“不下发 Will”的行为。
+- 离线会话（普通 PUBLISH）：每会话只保存一条合并后的 `SessionMessage`（packetId 0）；Subscription Identifier 不入离线队列（§13）。
+
+### 5.4 消息构建
+
+- 新增 `MessageUtils.wrapPublishMessage(message, qos, packetId, protocolVersion, retain, extraProperties)` 重载：
+  - v5 使用源 Properties 副本并追加 extra；v3 用 `NO_PROPERTIES`；
+  - RETAIN 由参数控制；
+  - payload 仍 `copy()`，所有权与原实现一致。
+- 旧 4 参数重载保留并委托（retain=false、无 extra）。
+
+## 6. CONNACK 与兼容性
+
+- `ServerCapabilities` 新增 `wildcardSubscriptionAvailable`、`subscriptionIdentifierAvailable`，默认均为 `true`。
+  - 为减少既有 7 参数构造调用改动，保留 7 参数便捷构造器委托到 9 参数 canonical 构造器（两者为 true）。
+  - `toConnackProperties()` 新增 `WILDCARD_SUBSCRIPTION_AVAILABLE=1`、`SUBSCRIPTION_IDENTIFIER_AVAILABLE=1`。
+- v3：CONNACK 不输出属性；订阅选项取默认值；无 Subscription Identifier；重叠订阅合并同样生效（行为变化：不再重复下发，MQTT 3.1.1 允许）。
+- 保留现有 `MqttSession.write` / `sendPublish` 所有权与流控契约；PUBLISH 构建统一走新的重载。
+
+## 7. 错误处理
+
+| 场景 | v5 | v3 |
+| --- | --- | --- |
+| SUBSCRIBE 中 Subscription Identifier 为 0 | DISCONNECT 0x82 + 关闭 | 不适用 |
+| SUBSCRIBE 中多个 Subscription Identifier | DISCONNECT 0x82 + 关闭 | 不适用 |
+| Subscription Identifier > 268435455 | DISCONNECT 0x82 + 关闭 | 不适用 |
+| 订阅选项保留位非法 | 由 Netty 解码器按畸形包处理（DISCONNECT 0x81） | 不适用 |
+| ACL 拒绝 | SUBACK 0x87 | SUBACK 0x80 |
+| 超出 `maxTopicSubscriptions` | SUBACK 拒绝码（现有行为） | 同左 |
+
+- 指标：`subscription_identifier_invalid`；日志带 clientId/filter/messageId。
+- 服务端主动 DISCONNECT 沿用 `closeWithDisconnect`（先写后关）。
+
+## 8. 并发与一致性
+
+- SUBSCRIBE/UNSUBSCRIBE 在同一连接的控制通道串行执行；会话索引使用 `ConcurrentHashMap`，fan-out 读无锁。
+- 重订阅替换顺序：先更新会话索引，再替换 registry 项；fan-out 若在两步之间读到旧 registry 项，会因索引已更新为新订阅而使用新选项（filter 相同，语义可接受）。
+- registry 与索引可能短暂不一致（陈旧项/缺失项）：fan-out 以会话索引为准，取不到订阅即跳过；注销时两处都清理。
+- 会话被接管时订阅属于会话，不随连接清理；destroy 统一清理索引与 registry。
+
+## 9. 性能
+
+- 合并按 `Set<SubscribeTopic>` 分组，典型订阅数下 O(matches)；分组使用 `LinkedHashMap` 保持稳定顺序。
+- 每会话最多一条 PUBLISH，重叠订阅场景减少复制与网络开销。
+- 标识符并集只在该会话有 Subscription Identifier 时分配集合；无标识符走无额外分配快路径。
+- 基准验收：`MqttLoadBenchmarkTest` ≥ Phase C 前基线 90%。
+
+## 10. 测试与验收
+
+### 10.1 单元测试
+
+- `SubscriptionTest` / `SubscribeProcessorTest`：v5 选项解析、v3 默认值、标识符唯一性与边界、0x82 分支、重订阅替换与配额、SUBACK 授予。
+- `SubscribeRetainHandlingTest`：RH 0/1/2；同报文重叠 filter 的保留消息去重、QoS/ID 合并、RETAIN=1。
+- `SubscriptionDeliveryTest`：No Local 过滤、max QoS、RAP 任一、ID 并集与顺序、陈旧索引跳过、v3 无属性、packetId 耗尽跳过。
+- `MqttSession` 索引单测：put/remove/count/filters。
+- 既有 `ServerCapabilitiesTest` / `MqttMessageBuilderTest` 更新新属性断言。
+
+### 10.2 网络测试（`jmqx.network.tests`）
+
+新增 `Mqtt5SubscriptionOptionsTest`：
+- 重叠订阅 `a/#` QoS0 + `a/b` QoS1，携带不同 ID：只收到一条 QoS1，包含两个 Subscription Identifier。
+- No Local=1：客户端收不到自己发布的消息，另一客户端正常收到。
+- RAP=1 与 RAP=0 对 RETAIN 标志的影响（保留发布 + 在线扇出）。
+- RH=0 每次重订阅都收保留消息；RH=1 首次收、重订阅不收；RH=2 从不收。
+- Subscription Identifier 出现在下发 PUBLISH 中；CONNACK Wildcard/Subscription Identifier Available=1。
+- v3：无新属性，重叠订阅合并后只收一条。
+- 离线重连：合并后每会话一条（ID 缺失按残余说明，不在此断言 ID）。
+
+### 10.3 回归与验收
+
+- `mvn -pl jmqx-broker test`、`-Djmqx.network.tests=true`、`-Djmqx.integration.tests=true` 全绿；
+- client IT 全绿；
+- `MqttLoadBenchmarkTest` ≥ Phase C 前基线 90%；
+- 验收清单：
+  - [ ] No Local / RAP / Retain Handling 有测试闭环；
+  - [ ] Subscription Identifier 有测试闭环；
+  - [ ] 重叠订阅合并语义有测试闭环；
+  - [ ] CONNACK Wildcard / Subscription Identifier Available 正确；
+  - [ ] v3 兼容性测试通过。
+
+## 11. 文件影响（预估）
+
+- 新增：`Subscription`、`SubscriptionDelivery`、对应测试。
+- 修改：`MqttSession`、`SubscribeProcessor`、`UnsubscribeProcessor`、`PublishProcessor`、`CommonProcessor`、`DefaultSessionManager`、`ServerCapabilities`、`MessageUtils`、`SubscribeTopic`（可选清理）、`jmqx-broker/README.md`。
+- 不修改：`jmqx-client`、集群协议、公开 SPI。
+
+## 12. 实现拆分建议
+
+1. **C1 订阅状态与选项解析**：`Subscription`、`MqttSession` 索引、SUBSCRIBE 解析/校验/替换、UNSUBSCRIBE、CONNACK 能力位。
+2. **C2 保留消息与 RH**：RH 三态、保留消息合并去重。
+3. **C3 扇出合并**：`SubscriptionDelivery`、PUBLISH/PUBREL/Will/定向投递接入、离线合并。
+4. **C4 网络闭环与回归**：网络测试、v3 兼容、基准与文档。
+
+## 13. 已知残余（实现前声明）
+
+- 离线队列 `SessionMessage` 不持久化 Subscription Identifier；离线重连回放的下发消息不带标识符，待 Phase D 完整属性持久化解决。
+- 集群转发的消息没有本地发布者 clientId；No Local 对这类消息不抑制（与“消息不是该客户端直接发布”一致）。
+- 重叠订阅合并后，若标识符并集导致 PUBLISH 超过客户端 Maximum Packet Size，按 Phase B 出站规则丢弃并记 `outbound_packet_too_large`（不截断标识符）。
+- 同一客户端分多个 SUBSCRIBE 报文订阅重叠 filter 时，保留消息按每次订阅分别下发；只有同一报文内的保留消息去重。
+- Subscription Identifier Available / Wildcard Available 固定宣告为 1，不提供关闭配置。
