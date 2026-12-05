@@ -18,6 +18,7 @@ import plus.jmqx.broker.mqtt.context.ReceiveContext;
 import plus.jmqx.broker.mqtt.message.MessageWrapper;
 import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
 import plus.jmqx.broker.mqtt.message.NamespceMessageProcessor;
+import plus.jmqx.broker.mqtt.message.PublishProperties;
 import plus.jmqx.broker.mqtt.message.RetainMessage;
 import plus.jmqx.broker.mqtt.message.SessionMessage;
 import plus.jmqx.broker.mqtt.message.SubscriptionDelivery;
@@ -282,11 +283,14 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
                                    MqttConnection source,
                                    MqttPublishMessage message,
                                    MqttPublishVariableHeader header) {
+        long receivedAt = wrapper.getTimestamp() > 0 ? wrapper.getTimestamp() : System.currentTimeMillis();
+        PublishProperties publishProperties = PublishProperties.fromPublish(message, receivedAt);
+        Long expiryAtMillis = publishProperties.expiryAtMillis();
         // === 定向投递分支：平台向指定 clientId 设备下发消息 ===
         String clientId = wrapper.getClientId();
         if (clientId != null) {
             send(clientId, Boolean.TRUE.equals(session.getIsCluster()) ? null : session.getClientId(),
-                    message, context);
+                    message, context, publishProperties, expiryAtMillis);
             return;
         }
 
@@ -307,12 +311,12 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
         }
         // 缓存 Retain 消息
         if (message.fixedHeader().isRetain()) {
-            messageRegistry.saveRetainMessage(RetainMessage.of(message));
+            messageRegistry.saveRetainMessage(RetainMessage.of(message, publishProperties));
         }
         // 集群节点消息广播
         if (session.getIsCluster()) {
             send(topics, Boolean.TRUE.equals(session.getIsCluster()) ? null : session.getClientId(),
-                    message, messageRegistry);
+                    message, messageRegistry, publishProperties, expiryAtMillis);
             return;
         }
         // MQTT QoS 处理
@@ -322,14 +326,15 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
                 // 恢复 3c3c2f2 之前的行为：先完成扇出，再回 PUBACK；
                 // 与 EMQX 等 Broker 的"路由后确认"语义一致，避免 ACK 先于消息路由。
                 send(topics, Boolean.TRUE.equals(session.getIsCluster()) ? null : session.getClientId(),
-                        message, messageRegistry);
+                        message, messageRegistry, publishProperties, expiryAtMillis);
                 session.write(MqttMessageBuilder.publishAckMessage(header.packetId()), false);
                 releaseInbound(source, qos, header.packetId());
                 return;
             case EXACTLY_ONCE:
                 if (!session.cacheQos2Msg(header.packetId(), MessageUtils.wrapPublishMessage(
                         message, qos, 0, session.getProtocolVersion(),
-                        message.fixedHeader().isRetain(), null))) {
+                        message.fixedHeader().isRetain(), null),
+                        expiryAtMillis)) {
                     if (source != null && source.isV5()) {
                         session.write(MqttMessageBuilder.publishRecMessage(header.packetId(),
                                 MqttReasonCodes.PubRec.QUOTA_EXCEEDED.byteValue()), false);
@@ -344,7 +349,7 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
                 return;
             default:
                 send(topics, Boolean.TRUE.equals(session.getIsCluster()) ? null : session.getClientId(),
-                        message, messageRegistry);
+                        message, messageRegistry, publishProperties, expiryAtMillis);
                 return;
         }
     }
@@ -356,9 +361,12 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
      * @param publisherClientId 发布者 clientId，可空
      * @param message           MQTT 发布消息
      * @param context           接收上下文
+     * @param publishProperties 可持久化发布属性
+     * @param expiryAtMillis    绝对过期时间，可空
      */
     private void send(String clientId, String publisherClientId, MqttPublishMessage message,
-                      ReceiveContext<?> context) {
+                      ReceiveContext<?> context, PublishProperties publishProperties,
+                      Long expiryAtMillis) {
         MqttSession session = context.getSessionRegistry().get(clientId);
         if (session == null || !session.active()) {
             return;
@@ -369,7 +377,7 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
                 .stream()
                 .filter(t -> clientId.equals(t.getSession().getClientId()))
                 .collect(Collectors.toSet());
-        send(matches, publisherClientId, message, context.getMessageRegistry());
+        send(matches, publisherClientId, message, context.getMessageRegistry(), publishProperties, expiryAtMillis);
     }
 
     /**
@@ -403,26 +411,34 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
      * @param publisherClientId 发布者 clientId，可空
      * @param message           发布消息
      * @param messageRegistry   消息注册中心
+     * @param publishProperties 可持久化发布属性
+     * @param expiryAtMillis    绝对过期时间，可空
      */
     private void send(Set<SubscribeTopic> subscribeTopics, String publisherClientId,
-                      MqttPublishMessage message, MessageRegistry messageRegistry) {
+                      MqttPublishMessage message, MessageRegistry messageRegistry,
+                      PublishProperties publishProperties, Long expiryAtMillis) {
         if (subscribeTopics.isEmpty()) {
             return;
         }
         List<SubscriptionDelivery.Delivery> deliveries = SubscriptionDelivery.plan(
                 subscribeTopics, publisherClientId, message.fixedHeader().qosLevel(),
                 message.fixedHeader().isRetain());
+        long now = System.currentTimeMillis();
         for (SubscriptionDelivery.Delivery delivery : deliveries) {
             MqttSession target = delivery.session();
             SessionStatus status = target.getStatus();
             if (status == SessionStatus.DESTROYED) {
                 continue;
             }
+            PublishProperties targetProperties = publishProperties.withSubscriptionIdentifiers(
+                    new ArrayList<>(delivery.identifiers()));
             if (status != SessionStatus.ONLINE) {
                 MqttPublishMessage offline = MessageUtils.wrapPublishMessage(message, delivery.qos(), 0,
-                        target.getProtocolVersion(), delivery.retain(), delivery.extraProperties());
+                        target.getProtocolVersion(), delivery.retain(), delivery.extraProperties(),
+                        expiryAtMillis, now);
                 try {
-                    messageRegistry.saveSessionMessage(SessionMessage.of(target.getClientId(), offline));
+                    messageRegistry.saveSessionMessage(
+                            SessionMessage.of(target.getClientId(), offline, targetProperties));
                 } finally {
                     MessageUtils.safeRelease(offline);
                 }
@@ -439,7 +455,7 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
             }
             MqttPublishMessage publish = MessageUtils.wrapPublishMessage(message, delivery.qos(),
                     packetId, target.getProtocolVersion(), delivery.retain(),
-                    delivery.extraProperties());
+                    delivery.extraProperties(), expiryAtMillis, now);
             target.write(publish, delivery.qos().value() > 0);
         }
     }

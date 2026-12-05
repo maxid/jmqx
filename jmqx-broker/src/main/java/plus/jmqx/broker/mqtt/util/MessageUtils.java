@@ -119,6 +119,36 @@ public class MessageUtils {
     public static MqttPublishMessage wrapPublishMessage(MqttPublishMessage message, MqttQoS mqttQoS,
                                                         int messageId, byte protocolVersion,
                                                         boolean retain, MqttProperties extraProperties) {
+        return wrapPublishMessage(message, mqttQoS, messageId, protocolVersion, retain,
+                extraProperties, false, null, 0L);
+    }
+
+    /**
+     * 按目标协议版本包装发布消息，并按绝对过期时间回填剩余 Publication Expiry Interval
+     *
+     * @param message         源发布消息
+     * @param mqttQoS         下发 QoS
+     * @param messageId       消息 ID
+     * @param protocolVersion 目标协议版本
+     * @param retain          下发 retain 标志
+     * @param extraProperties 附加属性
+     * @param expiryAtMillis  绝对过期时间；null=不带过期属性
+     * @param nowMillis       当前时刻
+     * @return 发布消息
+     */
+    public static MqttPublishMessage wrapPublishMessage(MqttPublishMessage message, MqttQoS mqttQoS,
+                                                        int messageId, byte protocolVersion,
+                                                        boolean retain, MqttProperties extraProperties,
+                                                        Long expiryAtMillis, long nowMillis) {
+        return wrapPublishMessage(message, mqttQoS, messageId, protocolVersion, retain,
+                extraProperties, true, expiryAtMillis, nowMillis);
+    }
+
+    private static MqttPublishMessage wrapPublishMessage(MqttPublishMessage message, MqttQoS mqttQoS,
+                                                         int messageId, byte protocolVersion,
+                                                         boolean retain, MqttProperties extraProperties,
+                                                         boolean rewriteExpiry, Long expiryAtMillis,
+                                                         long nowMillis) {
         MqttPublishVariableHeader srcVariableHeader = message.variableHeader();
         MqttFixedHeader srcFixedHeader = message.fixedHeader();
         MqttFixedHeader fixedHeader = new MqttFixedHeader(srcFixedHeader.messageType(), false,
@@ -130,10 +160,20 @@ public class MessageUtils {
                 for (MqttProperties.MqttProperty<?> property : srcVariableHeader.properties().listAll()) {
                     int propertyId = property.propertyId();
                     if (propertyId == MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value()
-                            || propertyId == MqttProperties.MqttPropertyType.TOPIC_ALIAS.value()) {
+                            || propertyId == MqttProperties.MqttPropertyType.TOPIC_ALIAS.value()
+                            || (rewriteExpiry && propertyId
+                            == MqttProperties.MqttPropertyType.PUBLICATION_EXPIRY_INTERVAL.value())) {
                         continue;
                     }
                     properties.add(property);
+                }
+            }
+            if (rewriteExpiry && expiryAtMillis != null) {
+                Long remaining = MessageExpiry.remainingSeconds(expiryAtMillis, nowMillis);
+                if (remaining != null) {
+                    properties.add(new MqttProperties.IntegerProperty(
+                            MqttProperties.MqttPropertyType.PUBLICATION_EXPIRY_INTERVAL.value(),
+                            remaining.intValue()));
                 }
             }
             if (extraProperties != null) {
