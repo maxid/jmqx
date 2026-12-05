@@ -11,6 +11,10 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * 服务端 MQTT 5 能力集（每次 CONNECT 从配置派生）
  *
+ * <p>{@code wildcardSubscriptionAvailable} 与 {@code subscriptionIdentifierAvailable}
+ * 在 {@link #DEFAULTS} 与 {@link #from(MqttConfiguration)} 中固定为 {@code true}，
+ * 不从配置派生。</p>
+ *
  * @author maxid
  * @since 2026/12/3
  */
@@ -25,6 +29,12 @@ public record ServerCapabilities(
         boolean wildcardSubscriptionAvailable,
         boolean subscriptionIdentifierAvailable) {
 
+    /**
+     * 7 参数便捷构造器：保留给向后兼容与测试使用，两个新能力固定为 {@code true}。
+     *
+     * <p>新生产代码应使用 {@link #from(MqttConfiguration)}；测试可直接使用 9 参数规范构造器
+     * 以覆盖能力开关的取值。</p>
+     */
     public ServerCapabilities(int maximumPacketSize, int receiveMaximum, int maximumQos,
                               int topicAliasMaximum, Long serverKeepAliveSeconds,
                               boolean retainAvailable, boolean sharedSubscriptionAvailable) {

@@ -10,7 +10,9 @@ import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.RECEIV
 import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.RETAIN_AVAILABLE;
 import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.SERVER_KEEP_ALIVE;
 import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.SHARED_SUBSCRIPTION_AVAILABLE;
+import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER_AVAILABLE;
 import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.TOPIC_ALIAS_MAXIMUM;
+import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.WILDCARD_SUBSCRIPTION_AVAILABLE;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -33,6 +35,8 @@ class ServerCapabilitiesTest {
         assertNull(capabilities.serverKeepAliveSeconds());
         assertTrue(capabilities.retainAvailable());
         assertFalse(capabilities.sharedSubscriptionAvailable());
+        assertTrue(capabilities.wildcardSubscriptionAvailable());
+        assertTrue(capabilities.subscriptionIdentifierAvailable());
     }
 
     @Test
@@ -145,5 +149,16 @@ class ServerCapabilitiesTest {
                 MqttProperties.MqttPropertyType.WILDCARD_SUBSCRIPTION_AVAILABLE.value())).value());
         assertEquals(1, ((MqttProperties.IntegerProperty) properties.getProperty(
                 MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER_AVAILABLE.value())).value());
+    }
+
+    @Test
+    void connackPropertiesReflectExplicitCapabilityFlags() {
+        ServerCapabilities capabilities =
+                new ServerCapabilities(1024, 10, 2, 4, null, true, false, true, false);
+
+        MqttProperties properties = capabilities.toConnackProperties();
+
+        assertEquals(1, intProperty(properties, WILDCARD_SUBSCRIPTION_AVAILABLE));
+        assertEquals(0, intProperty(properties, SUBSCRIPTION_IDENTIFIER_AVAILABLE));
     }
 }
