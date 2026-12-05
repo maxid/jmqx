@@ -110,8 +110,10 @@ class PublishProcessorTest {
 
     @Test
     void noMatchingSubscribersUsesNoMatchingSubscribersReasonCode() {
-        assertEquals((byte) 0x10, PublishProcessor.publishSuccessReasonCode(0));
-        assertEquals((byte) 0x00, PublishProcessor.publishSuccessReasonCode(2));
+        assertEquals(MqttReasonCodes.PubAck.NO_MATCHING_SUBSCRIBERS.byteValue(),
+                PublishProcessor.publishSuccessReasonCode(0));
+        assertEquals(MqttReasonCodes.PubAck.SUCCESS.byteValue(),
+                PublishProcessor.publishSuccessReasonCode(2));
     }
 
     @Test
@@ -336,9 +338,10 @@ class PublishProcessorTest {
                     (MqttPubReplyMessageVariableHeader) outbound.get(0).variableHeader();
             assertEquals(MqttReasonCodes.PubAck.TOPIC_NAME_INVALID.byteValue() & 0xFF,
                     header.reasonCode() & 0xFF);
-            // 拒绝先于 ACL 与 tryAcquireInbound，未消耗入站配额
-            assertEquals(MqttConnection.InboundQuota.ACQUIRED, connection.tryAcquireInbound(1));
+            // 拒绝先于 ACL 与 tryAcquireInbound：packetId 7 未被登记，应可再次获取
+            assertEquals(MqttConnection.InboundQuota.ACQUIRED, connection.tryAcquireInbound(7));
         } finally {
+            connection.releaseInbound(7);
             MessageUtils.safeRelease(message);
             channel.finishAndReleaseAll();
         }
