@@ -31,8 +31,10 @@ import plus.jmqx.broker.concurrent.SchedulerTasks;
 import reactor.util.context.ContextView;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import static io.netty.handler.codec.mqtt.MqttConnectReturnCode.CONNECTION_REFUSED_NOT_AUTHORIZED_5;
@@ -105,7 +107,8 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
         MqttConnection connection = session.getMqttConnection();
         int maximumQos = connection != null
                 ? connection.getMaximumQos() : ServerCapabilities.defaults().maximumQos();
-        long expectedGeneration = session.getGeneration();
+        // 使用 dispatcher 入队时快照并被其校验过的 generation，避免重新读取时放宽窗口
+        long expectedGeneration = wrapper.getGeneration();
 
         context.getAclExecutor().supply(
                 () -> evaluateSubscriptions(aclManager, session, subscriptions, subscriptionLimit,
@@ -172,17 +175,16 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
         Set<SubscribeTopic> topics = result.topics();
         if (CollUtil.isNotEmpty(topics)) {
             // 先写会话索引再写 registry：并发 fan-out 不得看到“有注册项、无索引项”的状态
+            Map<String, Subscription> previous = new HashMap<>();
             for (SubscribeTopic topic : topics) {
-                session.putSubscription(new Subscription(topic.getTopicFilter(), topic.getQoS(), false, false,
-                        MqttSubscriptionOption.RetainedHandlingPolicy.SEND_AT_SUBSCRIBE, null));
+                previous.put(topic.getTopicFilter(), session.putSubscription(
+                        new Subscription(topic.getTopicFilter(), topic.getQoS(), false, false,
+                                MqttSubscriptionOption.RetainedHandlingPolicy.SEND_AT_SUBSCRIBE, null)));
             }
             topicRegistry.registrySubscribesTopic(topics);
-            // 注册表写入后再次校验；失败则回滚，避免已销毁会话的 registry 项泄漏
+            // 注册表写入后再次校验；失败则补偿回滚，避免已销毁会话的 registry 项泄漏
             if (!canApplySubscribe(session, expectedGeneration)) {
-                for (SubscribeTopic topic : topics) {
-                    topicRegistry.removeSubscribeTopic(topic);
-                    session.removeSubscription(topic.getTopicFilter());
-                }
+                rollbackSubscribe(session, topicRegistry, topics, previous);
                 return;
             }
             clusterSubscribe(context, topics);
@@ -209,6 +211,31 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
     static boolean canApplySubscribe(MqttSession session, long expectedGeneration) {
         return session.getStatus() != SessionStatus.DESTROYED
                 && session.getGeneration() == expectedGeneration;
+    }
+
+    /**
+     * 订阅应用失败时补偿回滚会话索引与 registry
+     * <p>
+     * 未销毁且存在旧订阅时恢复旧订阅（registry 中原条目本就存在，无需改动）；
+     * 已销毁或无旧订阅时同时移除 registry 条目与会话索引。
+     *
+     * @param session       会话
+     * @param topicRegistry 主题注册中心
+     * @param topics        本次尝试注册的订阅
+     * @param previous      各 filter 在本次写入前的旧订阅（可能为 null）
+     */
+    static void rollbackSubscribe(MqttSession session, TopicRegistry topicRegistry,
+                                  Set<SubscribeTopic> topics, Map<String, Subscription> previous) {
+        boolean destroyed = session.getStatus() == SessionStatus.DESTROYED;
+        for (SubscribeTopic topic : topics) {
+            Subscription old = previous.get(topic.getTopicFilter());
+            if (!destroyed && old != null) {
+                session.putSubscription(old);
+                continue;
+            }
+            topicRegistry.removeSubscribeTopic(topic);
+            session.removeSubscription(topic.getTopicFilter());
+        }
     }
 
     private static SubscribeAclResult emptyResult(int size, int denyReasonCode) {

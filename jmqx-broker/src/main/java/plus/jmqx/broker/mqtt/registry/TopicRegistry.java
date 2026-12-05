@@ -56,6 +56,9 @@ public interface TopicRegistry {
     /**
      * registryTopicConnection
      * 取消订阅关系
+     * <p>
+     * 与 {@link #registrySubscribeTopic(SubscribeTopic)} 配对使用：调用方应先移除 registry 条目，
+     * 再以相同 filter 移除会话索引，保证 registry 不是会话索引的超集。
      *
      * @param subscribeTopic 订阅对象
      */
@@ -72,6 +75,9 @@ public interface TopicRegistry {
 
     /**
      * 绑定订阅关系
+     * <p>
+     * 每个订阅都必须先写入对应会话索引（{@link MqttSession#putSubscription}）再注册 registry，
+     * 保持 filter/session 一致，避免 registry 成为会话索引的超集。
      *
      * @param subscribeTopics 订阅集合
      */

@@ -3,6 +3,7 @@ package plus.jmqx.broker.mqtt.message.impl;
 import io.netty.buffer.Unpooled;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import io.netty.handler.codec.mqtt.MqttQoS;
+import io.netty.handler.codec.mqtt.MqttSubscriptionOption;
 import io.netty.handler.codec.mqtt.MqttTopicSubscription;
 import org.junit.jupiter.api.Test;
 import plus.jmqx.broker.acl.AclManager;
@@ -11,13 +12,21 @@ import plus.jmqx.broker.mqtt.channel.MqttSession;
 import plus.jmqx.broker.mqtt.channel.SessionStatus;
 import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
 import plus.jmqx.broker.mqtt.message.RetainMessage;
+import plus.jmqx.broker.mqtt.registry.TopicRegistry;
+import plus.jmqx.broker.mqtt.registry.impl.DefaultTopicRegistry;
 import plus.jmqx.broker.mqtt.topic.SubscribeTopic;
+import plus.jmqx.broker.mqtt.topic.Subscription;
 import plus.jmqx.broker.mqtt.util.MessageUtils;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SubscribeProcessorTest {
@@ -86,6 +95,48 @@ class SubscribeProcessorTest {
 
         session.setStatus(SessionStatus.DESTROYED);
         assertFalse(SubscribeProcessor.canApplySubscribe(session, generation + 1));
+    }
+
+    @Test
+    void rollbackRestoresPreviousSubscriptionWhenSessionAlive() {
+        MqttSession session = MqttConnection.init(null, null).currentSession();
+        session.setStatus(SessionStatus.ONLINE);
+        Subscription old = new Subscription("a/b", MqttQoS.AT_LEAST_ONCE, false, false,
+                MqttSubscriptionOption.RetainedHandlingPolicy.SEND_AT_SUBSCRIBE, null);
+        Subscription attempted = new Subscription("a/b", MqttQoS.EXACTLY_ONCE, false, false,
+                MqttSubscriptionOption.RetainedHandlingPolicy.SEND_AT_SUBSCRIBE, null);
+        session.putSubscription(old);
+        Map<String, Subscription> previous = new HashMap<>();
+        previous.put("a/b", session.putSubscription(attempted));
+        TopicRegistry registry = new DefaultTopicRegistry();
+        registry.registrySubscribeTopic("a/b", session, MqttQoS.EXACTLY_ONCE);
+
+        SubscribeProcessor.rollbackSubscribe(session, registry,
+                Set.of(new SubscribeTopic("a/b", MqttQoS.EXACTLY_ONCE, session)), previous);
+
+        assertSame(old, session.getSubscription("a/b"));
+        assertEquals(1, registry.getSubscribesByTopic("a/b", MqttQoS.AT_MOST_ONCE).size());
+    }
+
+    @Test
+    void rollbackRemovesEntriesWhenSessionDestroyed() {
+        MqttSession session = MqttConnection.init(null, null).currentSession();
+        Subscription old = new Subscription("a/b", MqttQoS.AT_LEAST_ONCE, false, false,
+                MqttSubscriptionOption.RetainedHandlingPolicy.SEND_AT_SUBSCRIBE, null);
+        Subscription attempted = new Subscription("a/b", MqttQoS.EXACTLY_ONCE, false, false,
+                MqttSubscriptionOption.RetainedHandlingPolicy.SEND_AT_SUBSCRIBE, null);
+        session.putSubscription(old);
+        Map<String, Subscription> previous = new HashMap<>();
+        previous.put("a/b", session.putSubscription(attempted));
+        session.setStatus(SessionStatus.DESTROYED);
+        TopicRegistry registry = new DefaultTopicRegistry();
+        registry.registrySubscribeTopic("a/b", session, MqttQoS.EXACTLY_ONCE);
+
+        SubscribeProcessor.rollbackSubscribe(session, registry,
+                Set.of(new SubscribeTopic("a/b", MqttQoS.EXACTLY_ONCE, session)), previous);
+
+        assertNull(session.getSubscription("a/b"));
+        assertTrue(registry.getSubscribesByTopic("a/b", MqttQoS.AT_MOST_ONCE).isEmpty());
     }
 
     @Test
