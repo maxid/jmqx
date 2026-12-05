@@ -569,10 +569,25 @@ public class MqttSession {
     public record Qos2CacheEntry(MqttPublishMessage message, Long expiryAtMillis) {
     }
 
+    /**
+     * 缓存 QoS 2 消息（委托三参数重载，不设置过期时间）
+     *
+     * @param messageId      消息 ID
+     * @param publishMessage 发布消息
+     * @return true 缓存成功；false 配额拒绝，此时已释放 publishMessage
+     */
     public boolean cacheQos2Msg(int messageId, MqttPublishMessage publishMessage) {
         return cacheQos2Msg(messageId, publishMessage, null);
     }
 
+    /**
+     * 缓存 QoS 2 消息并记录绝对过期时间
+     *
+     * @param messageId      消息 ID
+     * @param publishMessage 发布消息
+     * @param expiryAtMillis 绝对过期时间；null=不过期
+     * @return true 缓存成功；false 配额拒绝，此时已释放 publishMessage，调用方不得再次释放
+     */
     public boolean cacheQos2Msg(int messageId, MqttPublishMessage publishMessage, Long expiryAtMillis) {
         if (maxInflightQos2 > 0 && qos2MsgCache.size() >= maxInflightQos2) {
             log.warn("QoS2 inflight limit reached for [{}], max={}, dropping msgId={}",

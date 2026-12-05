@@ -1,6 +1,7 @@
 package plus.jmqx.broker.mqtt.message.impl;
 
 import io.netty.handler.codec.mqtt.MqttConnAckMessage;
+import io.netty.handler.codec.mqtt.MqttConnectPayload;
 import io.netty.handler.codec.mqtt.MqttConnectReturnCode;
 import io.netty.handler.codec.mqtt.MqttConnectVariableHeader;
 import io.netty.handler.codec.mqtt.MqttProperties;
@@ -20,6 +21,8 @@ import plus.jmqx.broker.mqtt.session.ConnectRequest;
 import plus.jmqx.broker.mqtt.session.DefaultSessionManager;
 import plus.jmqx.broker.mqtt.session.ServerCapabilities;
 import plus.jmqx.broker.mqtt.util.MqttPacketSize;
+
+import java.lang.reflect.Method;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -350,6 +353,36 @@ class ConnectProcessorTest {
         } finally {
             manager.shutdown();
         }
+    }
+
+    @Test
+    void parseWillDistinguishesAbsentAndZeroExpiry() throws Exception {
+        Method parseWill = ConnectProcessor.class.getDeclaredMethod(
+                "parseWill", MqttConnectVariableHeader.class, MqttConnectPayload.class);
+        parseWill.setAccessible(true);
+        ConnectProcessor processor = new ConnectProcessor();
+        MqttConnectVariableHeader header = new MqttConnectVariableHeader(
+                MqttVersion.MQTT_5.protocolName(), MqttVersion.MQTT_5.protocolLevel(),
+                false, false, false, 0, true, true, 60);
+
+        assertNull(((MqttSession.Will) parseWill.invoke(processor, header, payload(new MqttProperties())))
+                .getMessageExpiryInterval());
+
+        MqttProperties zero = new MqttProperties();
+        zero.add(new MqttProperties.IntegerProperty(
+                MqttProperties.MqttPropertyType.PUBLICATION_EXPIRY_INTERVAL.value(), 0));
+        assertEquals(0, ((MqttSession.Will) parseWill.invoke(processor, header, payload(zero)))
+                .getMessageExpiryInterval().intValue());
+
+        MqttProperties five = new MqttProperties();
+        five.add(new MqttProperties.IntegerProperty(
+                MqttProperties.MqttPropertyType.PUBLICATION_EXPIRY_INTERVAL.value(), 5));
+        assertEquals(5, ((MqttSession.Will) parseWill.invoke(processor, header, payload(five)))
+                .getMessageExpiryInterval().intValue());
+    }
+
+    private static MqttConnectPayload payload(MqttProperties willProperties) {
+        return new MqttConnectPayload("c", willProperties, "w/t", new byte[]{1}, null, null);
     }
 
     private static MqttConnectVariableHeader connectHeader(int keepAlive, MqttProperties properties) {

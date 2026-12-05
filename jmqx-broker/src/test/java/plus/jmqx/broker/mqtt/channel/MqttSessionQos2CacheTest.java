@@ -40,4 +40,21 @@ class MqttSessionQos2CacheTest {
         assertNull(session.removeQos2CacheEntry(8).expiryAtMillis());
         message.release();
     }
+
+    @Test
+    void closeReleasesCachedMessages() {
+        MqttSession session = MqttConnection.init(null, null).currentSession();
+        MqttPublishMessage withExpiry = MqttMessageBuilder.publishMessage(false, MqttQoS.EXACTLY_ONCE,
+                false, 9, "q2/t", Unpooled.wrappedBuffer(new byte[]{1}));
+        MqttPublishMessage noExpiry = MqttMessageBuilder.publishMessage(false, MqttQoS.EXACTLY_ONCE,
+                false, 10, "q2/t", Unpooled.wrappedBuffer(new byte[]{2}));
+
+        assertTrue(session.cacheQos2Msg(9, withExpiry, 5000L));
+        assertTrue(session.cacheQos2Msg(10, noExpiry));
+        session.close();
+
+        assertEquals(0, withExpiry.refCnt());
+        assertEquals(0, noExpiry.refCnt());
+        assertFalse(session.existQos2Msg(9));
+    }
 }

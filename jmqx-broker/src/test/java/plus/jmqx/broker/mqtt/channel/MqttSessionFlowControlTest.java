@@ -233,11 +233,23 @@ class MqttSessionFlowControlTest {
         // 让 generateMessageId 在扫描 65535 个 id 后返回 -1
         java.lang.reflect.Field cacheField = MqttSession.class.getDeclaredField("qos2MsgCache");
         cacheField.setAccessible(true);
-        // ConcurrentHashMap 不允许 null 值，改用 HashMap 占位以模拟 ID 全占满
-        java.util.Map<Integer, MqttPublishMessage> cache = new java.util.HashMap<>();
-        for (int id = 1; id <= 65535; id++) {
-            cache.put(id, null);
-        }
+        // 用只读占位 Map 模拟 ID 全占满，避免违反缓存元素契约
+        java.util.Map<Integer, MqttSession.Qos2CacheEntry> cache = new java.util.AbstractMap<>() {
+            @Override
+            public boolean containsKey(Object key) {
+                return true;
+            }
+
+            @Override
+            public java.util.Set<Entry<Integer, MqttSession.Qos2CacheEntry>> entrySet() {
+                return java.util.Collections.emptySet();
+            }
+
+            @Override
+            public int size() {
+                return 65535;
+            }
+        };
         cacheField.set(session, cache);
 
         session.sendPublish(publish("t/1", MqttQoS.AT_LEAST_ONCE, 1));
