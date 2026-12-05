@@ -10,7 +10,7 @@
 
 ### 1.1 目标
 
-1. **PUBLISH 属性全量保真**：在线扇出、保留消息、离线队列、QoS2 缓存、Will 全链路保留 Payload Format、Content Type、Response Topic、Correlation Data、User Property、Subscription Identifier。
+1. **PUBLISH 属性全量保真**：在线扇出、离线队列、QoS2 缓存与 Will 全链路保留 Payload Format、Content Type、Response Topic、Correlation Data、User Property；Subscription Identifier 在在线/离线投递时按匹配订阅生成，保留消息按规范剥离、Will 不适用。
 2. **Message Expiry**：按接收时刻计算绝对过期时间，投递时回填剩余秒数；过期消息不再下发，保留消息惰性清理。
 3. **Reason Code 完整化**：PUBACK/PUBREC 成功路径区分 `0x00` 与 `0x10`，UNSUBACK 按 filter 回 `0x00/0x11`，PUBCOMP 对未知 packetId 回 `0x92`，并补齐 Topic Name Invalid 等错误路径。
 4. **诊断属性**：仅在错误/非成功路径附带 Reason String 与 broker 配置的 User Property；尊重 CONNECT `Request Problem Information=0`。
