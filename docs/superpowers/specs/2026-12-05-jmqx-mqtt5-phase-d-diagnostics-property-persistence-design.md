@@ -60,7 +60,7 @@
         └─ 追加 broker 构造的 Subscription Identifier
 
 控制包
-   └─ ReasonProperties.build(session, reasonCode, defaultReason, config)
+   └─ ReasonProperties.build(connection, reasonCode, defaultReason, config)
         ├─ Request Problem Information=0 → 省略
         ├─ reasonStringEnabled → Reason String
         └─ serverUserProperties → User Property
@@ -213,7 +213,7 @@ record Qos2CacheEntry(MqttPublishMessage message, Long expiryAtMillis) {}
 新增 `plus.jmqx.broker.mqtt.message.ReasonProperties`（或 `ControlPacketProperties`）工具：
 
 ```java
-static MqttProperties build(MqttSession session, int reasonCode,
+static MqttProperties build(MqttConnection connection, int reasonCode,
                             String defaultReason,
                             MqttConfiguration config)
 ```
@@ -237,12 +237,13 @@ static MqttProperties build(MqttSession session, int reasonCode,
 
 ## 7. Request/Response
 
-- `MqttSession` 新增 `boolean requestProblemInformation`（默认 true）与 `boolean requestResponseInformation`（默认 false）。
+- `MqttConnection` 新增 `boolean requestProblemInformation`（默认 true）与 `boolean requestResponseInformation`（默认 false）。两者属于 CONNECT 所在网络连接，不写入共享会话，避免会话复用/接管后继承旧连接的声明。
 - CONNECT 解析：
   - `Request Problem Information` 缺省为 1；显式 0 时保存 false。
   - `Request Response Information` 缺省为 0；显式 1 时保存 true。
+  - 解析发生在鉴权前，写入本次 CONNECT 的 `source` 连接；拒绝路径同样可读取。
 - CONNACK：
-  - 仅当 `requestResponseInformation == true` 且 `config.responseInformation` 非空时，写入 `Response Information` 字符串属性。
+  - 仅当来源连接的 `requestResponseInformation == true` 且 `config.responseInformation` 非空时，写入 `Response Information` 字符串属性。
   - 拒绝路径不写 Response Information。
 - PUBLISH：
   - Response Topic 必须非空且不含 `+`/`#`；非法时 v5 QoS1/2 回 `0x90` + 诊断属性，QoS0 发 DISCONNECT `0x82` 并关闭；v3 不校验（v3 无该属性）。
@@ -274,7 +275,7 @@ static MqttProperties build(MqttSession session, int reasonCode,
 
 ### 9.2 修改
 
-- `SessionMessage`、`RetainMessage`、`MqttSession`（QoS2 entry、请求标志）、`MqttSession.Will`
+- `SessionMessage`、`RetainMessage`、`MqttSession`（QoS2 entry）、`MqttConnection`（请求标志）、`MqttSession.Will`
 - `PublishProcessor`、`CommonProcessor`、`UnsubscribeProcessor`、`ConnectProcessor`
 - `MqttMessageBuilder`、`MessageUtils`、`DefaultMessageRegistry`
 - `DefaultSessionManager`（Will 过期与 retained Will）
