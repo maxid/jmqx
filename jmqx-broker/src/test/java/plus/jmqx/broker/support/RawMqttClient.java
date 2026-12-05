@@ -12,6 +12,7 @@ import io.netty.handler.codec.mqtt.MqttEncoder;
 import io.netty.handler.codec.mqtt.MqttFixedHeader;
 import io.netty.handler.codec.mqtt.MqttMessage;
 import io.netty.handler.codec.mqtt.MqttMessageBuilders;
+import io.netty.handler.codec.mqtt.MqttMessageIdVariableHeader;
 import io.netty.handler.codec.mqtt.MqttMessageType;
 import io.netty.handler.codec.mqtt.MqttProperties;
 import io.netty.handler.codec.mqtt.MqttPubAckMessage;
@@ -20,6 +21,7 @@ import io.netty.handler.codec.mqtt.MqttPublishVariableHeader;
 import io.netty.handler.codec.mqtt.MqttQoS;
 import io.netty.handler.codec.mqtt.MqttSubAckMessage;
 import io.netty.handler.codec.mqtt.MqttSubscribeMessage;
+import io.netty.handler.codec.mqtt.MqttSubscriptionOption;
 import io.netty.handler.codec.mqtt.MqttVersion;
 import io.netty.resolver.NoopAddressResolverGroup;
 import io.netty.util.ReferenceCounted;
@@ -178,6 +180,22 @@ public final class RawMqttClient implements AutoCloseable {
                 .addSubscription(qos, topic)
                 .build();
         writeAndFlush(subscribe);
+        return awaitSubAck(topic, messageId);
+    }
+
+    public MqttSubAckMessage subscribeAndAwait(String topic, MqttSubscriptionOption option,
+                                               MqttProperties properties) {
+        int messageId = nextPacketId();
+        MqttSubscribeMessage subscribe = MqttMessageBuilders.subscribe()
+                .messageId(messageId)
+                .addSubscription(topic, option)
+                .properties(properties == null ? MqttProperties.NO_PROPERTIES : properties)
+                .build();
+        writeAndFlush(subscribe);
+        return awaitSubAck(topic, messageId);
+    }
+
+    private MqttSubAckMessage awaitSubAck(String topic, int messageId) {
         MqttSubAckMessage ack = (MqttSubAckMessage) awaitMessage(
                 msg -> msg instanceof MqttSubAckMessage
                         && ((MqttSubAckMessage) msg).variableHeader().messageId() == messageId,
@@ -201,8 +219,12 @@ public final class RawMqttClient implements AutoCloseable {
     }
 
     public int publish(String topic, byte[] payload, MqttQoS qos, MqttProperties properties) {
+        return publish(topic, payload, qos, properties, false);
+    }
+
+    public int publish(String topic, byte[] payload, MqttQoS qos, MqttProperties properties, boolean retain) {
         int messageId = qos == MqttQoS.AT_MOST_ONCE ? 0 : nextPacketId();
-        MqttFixedHeader fixed = new MqttFixedHeader(MqttMessageType.PUBLISH, false, qos, false, 0);
+        MqttFixedHeader fixed = new MqttFixedHeader(MqttMessageType.PUBLISH, false, qos, retain, 0);
         MqttPublishVariableHeader header = new MqttPublishVariableHeader(topic, messageId, properties);
         writeAndFlush(new MqttPublishMessage(fixed, header, Unpooled.wrappedBuffer(payload)));
         return messageId;
@@ -219,6 +241,35 @@ public final class RawMqttClient implements AutoCloseable {
     public int publishAndAwaitAck(String topic, String payload, MqttQoS qos) {
         int messageId = publish(topic, payload, qos);
         awaitPubAck(messageId);
+        return messageId;
+    }
+
+    /**
+     * 发布 QoS2 消息并完成 PUBREC → PUBREL → PUBCOMP 握手
+     *
+     * @param topic   主题
+     * @param payload 负载
+     * @return 报文标识
+     */
+    public int publishQos2AndAwaitComplete(String topic, String payload) {
+        int messageId = publish(topic, payload.getBytes(StandardCharsets.UTF_8),
+                MqttQoS.EXACTLY_ONCE, MqttProperties.NO_PROPERTIES);
+        MqttMessage pubRec = awaitMessage(msg -> msg.fixedHeader().messageType() == MqttMessageType.PUBREC
+                        && ((MqttMessageIdVariableHeader) msg.variableHeader()).messageId() == messageId,
+                Duration.ofSeconds(5));
+        if (pubRec == null) {
+            throw new IllegalStateException("PUBREC timeout: " + messageId);
+        }
+        MqttMessage pubRel = new MqttMessage(
+                new MqttFixedHeader(MqttMessageType.PUBREL, false, MqttQoS.AT_LEAST_ONCE, false, 2),
+                MqttMessageIdVariableHeader.from(messageId));
+        writeAndFlush(pubRel);
+        MqttMessage pubComp = awaitMessage(msg -> msg.fixedHeader().messageType() == MqttMessageType.PUBCOMP
+                        && ((MqttMessageIdVariableHeader) msg.variableHeader()).messageId() == messageId,
+                Duration.ofSeconds(5));
+        if (pubComp == null) {
+            throw new IllegalStateException("PUBCOMP timeout: " + messageId);
+        }
         return messageId;
     }
 
