@@ -478,25 +478,6 @@ public class DefaultSessionManager implements SessionManager {
                         delivery.extraProperties());
                 subscriber.write(message, delivery.qos().value() > 0);
             }
-            // 兼容仅有 registry 索引、缺少会话订阅元数据的条目：plan 会忽略这类条目，
-            // 而旧实现直接按索引投递，这里保持既有 Will 投递行为。
-            for (SubscribeTopic target : targets) {
-                MqttSession subscriber = target.getSession();
-                if (subscriber.getSubscription(target.getTopicFilter()) != null) {
-                    continue;
-                }
-                if (subscriber.getStatus() != SessionStatus.ONLINE) {
-                    continue;
-                }
-                int packetId = target.getQoS() == MqttQoS.AT_MOST_ONCE ? 0 : subscriber.generateMessageId();
-                if (packetId < 0) {
-                    continue;
-                }
-                MqttPublishMessage message = MessageUtils.wrapPublishMessage(source, target.getQoS(),
-                        packetId, subscriber.getProtocolVersion(), will.isRetain(),
-                        MqttProperties.NO_PROPERTIES);
-                subscriber.write(message, target.getQoS().value() > 0);
-            }
         } finally {
             MessageUtils.safeRelease(source);
         }

@@ -5,6 +5,7 @@ import io.netty.handler.codec.mqtt.MqttConnectReturnCode;
 import io.netty.handler.codec.mqtt.MqttMessage;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import io.netty.handler.codec.mqtt.MqttQoS;
+import io.netty.handler.codec.mqtt.MqttSubscriptionOption;
 import io.netty.handler.codec.mqtt.MqttVersion;
 import org.junit.jupiter.api.Test;
 import plus.jmqx.broker.config.ConnectMode;
@@ -18,6 +19,7 @@ import plus.jmqx.broker.mqtt.message.SessionMessage;
 import plus.jmqx.broker.mqtt.registry.impl.DefaultMessageRegistry;
 import plus.jmqx.broker.mqtt.registry.impl.DefaultSessionRegistry;
 import plus.jmqx.broker.mqtt.registry.impl.DefaultTopicRegistry;
+import plus.jmqx.broker.mqtt.topic.Subscription;
 import plus.jmqx.broker.mqtt.util.MessageUtils;
 
 import java.util.ArrayList;
@@ -784,6 +786,8 @@ class DefaultSessionManagerTest {
         subscriber.setStatus(SessionStatus.ONLINE);
         subscriber.setProtocolVersion(MqttVersion.MQTT_5.protocolLevel());
         topics.registrySubscribeTopic("w/expired", subscriber, MqttQoS.AT_MOST_ONCE);
+        subscriber.putSubscription(new Subscription("w/expired", MqttQoS.AT_MOST_ONCE, false, false,
+                MqttSubscriptionOption.RetainedHandlingPolicy.SEND_AT_SUBSCRIBE, null));
         try {
             MqttConnection first = MqttConnection.init(null, null);
             MqttSession old = manager.connect(first, request("c-exp-will", false, 1)).session();
