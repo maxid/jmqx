@@ -13,18 +13,23 @@ import io.netty.handler.codec.mqtt.MqttPubReplyMessageVariableHeader;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import io.netty.handler.codec.mqtt.MqttQoS;
 import io.netty.handler.codec.mqtt.MqttReasonCodeAndPropertiesVariableHeader;
+import io.netty.handler.codec.mqtt.MqttReasonCodes;
 import io.netty.handler.codec.mqtt.MqttVersion;
 import org.junit.jupiter.api.Test;
 import org.reactivestreams.Publisher;
 import plus.jmqx.broker.mqtt.MqttConfiguration;
 import plus.jmqx.broker.mqtt.channel.MqttConnection;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
+import plus.jmqx.broker.mqtt.context.ReceiveContext;
+import plus.jmqx.broker.mqtt.message.MessageWrapper;
 import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
 import plus.jmqx.broker.mqtt.session.ServerCapabilities;
 import plus.jmqx.broker.mqtt.util.MessageUtils;
 import reactor.core.publisher.Mono;
 import reactor.netty.Connection;
 import reactor.netty.NettyOutbound;
+import reactor.util.context.Context;
+import reactor.util.context.ContextView;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -181,7 +186,8 @@ class PublishProcessorTest {
             assertEquals(MqttMessageType.DISCONNECT, outbound.get(0).fixedHeader().messageType());
             MqttReasonCodeAndPropertiesVariableHeader header =
                     (MqttReasonCodeAndPropertiesVariableHeader) outbound.get(0).variableHeader();
-            assertEquals((byte) 0x82, header.reasonCode());
+            assertEquals(MqttReasonCodes.Disconnect.PROTOCOL_ERROR.byteValue() & 0xFF,
+                    header.reasonCode() & 0xFF);
         } finally {
             MessageUtils.safeRelease(message);
             channel.finishAndReleaseAll();
@@ -193,15 +199,18 @@ class PublishProcessorTest {
         EmbeddedChannel channel = new EmbeddedChannel();
         MqttConnection connection = v5Connection(channel);
         MqttPublishMessage message = responseTopicMessage(MqttQoS.AT_LEAST_ONCE, "bad/#");
+        MqttConfiguration config = new MqttConfiguration();
+        config.setReasonStringEnabled(true);
         try {
             assertTrue(PublishProcessor.rejectInvalidResponseTopic(connection,
-                    connection.currentSession(), message, new MqttConfiguration()));
+                    connection.currentSession(), message, config));
             List<MqttMessage> outbound = outbound(channel);
             assertEquals(1, outbound.size());
             assertEquals(MqttMessageType.PUBACK, outbound.get(0).fixedHeader().messageType());
             MqttPubReplyMessageVariableHeader header =
                     (MqttPubReplyMessageVariableHeader) outbound.get(0).variableHeader();
-            assertEquals((byte) 0x90, header.reasonCode());
+            assertEquals(MqttReasonCodes.PubAck.TOPIC_NAME_INVALID.byteValue() & 0xFF,
+                    header.reasonCode() & 0xFF);
             assertNotNull(header.properties()
                     .getProperty(MqttProperties.MqttPropertyType.REASON_STRING.value()));
         } finally {
@@ -223,7 +232,8 @@ class PublishProcessorTest {
             assertEquals(MqttMessageType.PUBREC, outbound.get(0).fixedHeader().messageType());
             MqttPubReplyMessageVariableHeader header =
                     (MqttPubReplyMessageVariableHeader) outbound.get(0).variableHeader();
-            assertEquals((byte) 0x90, header.reasonCode());
+            assertEquals(MqttReasonCodes.PubAck.TOPIC_NAME_INVALID.byteValue() & 0xFF,
+                    header.reasonCode() & 0xFF);
         } finally {
             MessageUtils.safeRelease(message);
             channel.finishAndReleaseAll();
@@ -236,14 +246,17 @@ class PublishProcessorTest {
         MqttConnection connection = v5Connection(channel);
         connection.setRequestProblemInformation(false);
         MqttPublishMessage message = responseTopicMessage(MqttQoS.AT_LEAST_ONCE, "bad/+");
+        MqttConfiguration config = new MqttConfiguration();
+        config.setReasonStringEnabled(true);
         try {
             assertTrue(PublishProcessor.rejectInvalidResponseTopic(connection,
-                    connection.currentSession(), message, new MqttConfiguration()));
+                    connection.currentSession(), message, config));
             List<MqttMessage> outbound = outbound(channel);
             assertEquals(1, outbound.size());
             MqttPubReplyMessageVariableHeader header =
                     (MqttPubReplyMessageVariableHeader) outbound.get(0).variableHeader();
-            assertEquals((byte) 0x90, header.reasonCode());
+            assertEquals(MqttReasonCodes.PubAck.TOPIC_NAME_INVALID.byteValue() & 0xFF,
+                    header.reasonCode() & 0xFF);
             assertNull(header.properties()
                     .getProperty(MqttProperties.MqttPropertyType.REASON_STRING.value()));
         } finally {
@@ -276,6 +289,55 @@ class PublishProcessorTest {
             assertFalse(PublishProcessor.rejectInvalidResponseTopic(connection,
                     connection.currentSession(), message, new MqttConfiguration()));
             assertTrue(outbound(channel).isEmpty());
+        } finally {
+            MessageUtils.safeRelease(message);
+            channel.finishAndReleaseAll();
+        }
+    }
+
+    @Test
+    void rejectionDoesNotReleaseAnotherInflightQuota() {
+        EmbeddedChannel channel = new EmbeddedChannel();
+        MqttConnection connection = v5Connection(channel);
+        connection.configureFlowControl(
+                new ServerCapabilities(0, 1, 2, 16, null, true, false), 0, 0, 0);
+        assertEquals(MqttConnection.InboundQuota.ACQUIRED, connection.tryAcquireInbound(7));
+        MqttPublishMessage message = responseTopicMessage(MqttQoS.AT_LEAST_ONCE, "bad/+");
+        try {
+            assertTrue(PublishProcessor.rejectInvalidResponseTopic(connection,
+                    connection.currentSession(), message, new MqttConfiguration()));
+            // 拒绝发生在 acquire 之前，不能误删同 packetId 的他人配额
+            assertEquals(MqttConnection.InboundQuota.EXCEEDED, connection.tryAcquireInbound(8));
+        } finally {
+            connection.releaseInbound(7);
+            MessageUtils.safeRelease(message);
+            channel.finishAndReleaseAll();
+        }
+    }
+
+    @Test
+    void processRejectsInvalidResponseTopicBeforeAclAndQuota() {
+        EmbeddedChannel channel = new EmbeddedChannel();
+        MqttConnection connection = v5Connection(channel);
+        MqttPublishMessage message = responseTopicMessage(MqttQoS.AT_LEAST_ONCE, "bad/+");
+        MqttConfiguration config = new MqttConfiguration();
+        config.setReasonStringEnabled(true);
+        ReceiveContext<MqttConfiguration> context = new RejectingContext(config);
+        MessageWrapper<MqttPublishMessage> wrapper = new MessageWrapper<>(
+                message, System.currentTimeMillis(), false);
+        wrapper.setConnection(connection);
+        ContextView view = Context.of(ReceiveContext.class, context);
+        try {
+            new PublishProcessor().process(wrapper, connection.currentSession(), view);
+            List<MqttMessage> outbound = outbound(channel);
+            assertEquals(1, outbound.size());
+            assertEquals(MqttMessageType.PUBACK, outbound.get(0).fixedHeader().messageType());
+            MqttPubReplyMessageVariableHeader header =
+                    (MqttPubReplyMessageVariableHeader) outbound.get(0).variableHeader();
+            assertEquals(MqttReasonCodes.PubAck.TOPIC_NAME_INVALID.byteValue() & 0xFF,
+                    header.reasonCode() & 0xFF);
+            // 拒绝先于 ACL 与 tryAcquireInbound，未消耗入站配额
+            assertEquals(MqttConnection.InboundQuota.ACQUIRED, connection.tryAcquireInbound(1));
         } finally {
             MessageUtils.safeRelease(message);
             channel.finishAndReleaseAll();
@@ -363,5 +425,85 @@ class PublishProcessorTest {
                 };
             }
         };
+    }
+
+    /**
+     * 最小接收上下文替身：ACL 一旦被访问即失败。
+     */
+    private static final class RejectingContext implements ReceiveContext<MqttConfiguration> {
+
+        private final MqttConfiguration config;
+
+        private RejectingContext(MqttConfiguration config) {
+            this.config = config;
+        }
+
+        @Override
+        public MqttConfiguration getConfiguration() {
+            return config;
+        }
+
+        @Override
+        public plus.jmqx.broker.mqtt.retry.TimeAckManager getTimeAckManager() {
+            return null;
+        }
+
+        @Override
+        public plus.jmqx.broker.cluster.ClusterRegistry getClusterRegistry() {
+            return null;
+        }
+
+        @Override
+        public plus.jmqx.broker.mqtt.registry.EventRegistry getEventRegistry() {
+            return null;
+        }
+
+        @Override
+        public plus.jmqx.broker.mqtt.registry.SessionRegistry getSessionRegistry() {
+            return null;
+        }
+
+        @Override
+        public plus.jmqx.broker.mqtt.registry.TopicRegistry getTopicRegistry() {
+            return null;
+        }
+
+        @Override
+        public plus.jmqx.broker.mqtt.registry.MessageRegistry getMessageRegistry() {
+            return null;
+        }
+
+        @Override
+        public plus.jmqx.broker.mqtt.message.MessageDispatcher getMessageDispatcher() {
+            return null;
+        }
+
+        @Override
+        public plus.jmqx.broker.acl.AclManager getAclManager() {
+            return null;
+        }
+
+        @Override
+        public plus.jmqx.broker.acl.AclExecutor getAclExecutor() {
+            throw new AssertionError("ACL should not be reached");
+        }
+
+        @Override
+        public plus.jmqx.broker.auth.AuthManager getAuthManager() {
+            return null;
+        }
+
+        @Override
+        public plus.jmqx.broker.auth.AuthExecutor getAuthExecutor() {
+            return null;
+        }
+
+        @Override
+        public void dispatch(Consumer<plus.jmqx.broker.mqtt.message.dispatch.PlatformDispatcher> consumer) {
+        }
+
+        @Override
+        public void accept(MqttSession session, MessageWrapper<MqttMessage> wrapper) {
+        }
     }
 }

@@ -195,11 +195,10 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
         } else {
             byte reasonCode = MqttReasonCodes.PubAck.TOPIC_NAME_INVALID.byteValue();
             MqttProperties diagnostics = ReasonProperties.build(source, session.getProtocolVersion(),
-                    reasonCode & 0xFF, config);
+                    reasonCode, config);
             session.write(qos == 1
                     ? MqttMessageBuilder.publishAckMessage(packetId, reasonCode, diagnostics)
                     : MqttMessageBuilder.publishRecMessage(packetId, reasonCode, diagnostics), false);
-            releaseInbound(source, message.fixedHeader().qosLevel(), packetId);
         }
         return true;
     }
