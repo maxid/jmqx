@@ -37,6 +37,50 @@ class PublishProcessorTest {
     }
 
     @Test
+    void detectsInvalidResponseTopics() {
+        MqttProperties valid = new MqttProperties();
+        valid.add(new MqttProperties.StringProperty(
+                MqttProperties.MqttPropertyType.RESPONSE_TOPIC.value(), "r/t"));
+        MqttProperties wildcard = new MqttProperties();
+        wildcard.add(new MqttProperties.StringProperty(
+                MqttProperties.MqttPropertyType.RESPONSE_TOPIC.value(), "r/+"));
+        MqttProperties multiWildcard = new MqttProperties();
+        multiWildcard.add(new MqttProperties.StringProperty(
+                MqttProperties.MqttPropertyType.RESPONSE_TOPIC.value(), "r/#"));
+        MqttProperties empty = new MqttProperties();
+        empty.add(new MqttProperties.StringProperty(
+                MqttProperties.MqttPropertyType.RESPONSE_TOPIC.value(), ""));
+
+        MqttPublishMessage validMessage = message(valid);
+        MqttPublishMessage wildcardMessage = message(wildcard);
+        MqttPublishMessage multiWildcardMessage = message(multiWildcard);
+        MqttPublishMessage emptyMessage = message(empty);
+        MqttPublishMessage noResponseTopic = message(new MqttProperties());
+        MqttPublishMessage noProperties = MqttMessageBuilder.publishMessage(false,
+                MqttQoS.AT_LEAST_ONCE, 1, "p/t", Unpooled.wrappedBuffer(new byte[]{1}));
+        try {
+            assertFalse(PublishProcessor.hasInvalidResponseTopic(validMessage));
+            assertTrue(PublishProcessor.hasInvalidResponseTopic(wildcardMessage));
+            assertTrue(PublishProcessor.hasInvalidResponseTopic(multiWildcardMessage));
+            assertTrue(PublishProcessor.hasInvalidResponseTopic(emptyMessage));
+            assertFalse(PublishProcessor.hasInvalidResponseTopic(noResponseTopic));
+            assertFalse(PublishProcessor.hasInvalidResponseTopic(noProperties));
+        } finally {
+            MessageUtils.safeRelease(validMessage);
+            MessageUtils.safeRelease(wildcardMessage);
+            MessageUtils.safeRelease(multiWildcardMessage);
+            MessageUtils.safeRelease(emptyMessage);
+            MessageUtils.safeRelease(noResponseTopic);
+            MessageUtils.safeRelease(noProperties);
+        }
+    }
+
+    private static MqttPublishMessage message(MqttProperties properties) {
+        return MqttMessageBuilder.publishMessage(false, MqttQoS.AT_LEAST_ONCE, false, 1,
+                "p/t", Unpooled.wrappedBuffer(new byte[]{1}), properties);
+    }
+
+    @Test
     void noMatchingSubscribersUsesNoMatchingSubscribersReasonCode() {
         assertEquals((byte) 0x10, PublishProcessor.publishSuccessReasonCode(0));
         assertEquals((byte) 0x00, PublishProcessor.publishSuccessReasonCode(2));

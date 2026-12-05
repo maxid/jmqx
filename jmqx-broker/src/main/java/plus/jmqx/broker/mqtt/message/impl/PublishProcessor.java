@@ -31,6 +31,7 @@ import plus.jmqx.broker.mqtt.registry.TopicRegistry;
 import plus.jmqx.broker.mqtt.registry.impl.Event;
 import plus.jmqx.broker.mqtt.topic.SubscribeTopic;
 import plus.jmqx.broker.mqtt.util.MessageUtils;
+import plus.jmqx.broker.mqtt.util.MqttPropertiesUtils;
 import reactor.util.context.ContextView;
 
 import java.util.ArrayList;
@@ -97,6 +98,25 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
                     source.closeWithDisconnect(MqttReasonCodes.Disconnect.PROTOCOL_ERROR.byteValue());
                     return;
                 }
+                // Response Topic 不得为空或包含通配符；非法时按 Topic Name Invalid 处理
+                if (source.isV5() && hasInvalidResponseTopic(message)) {
+                    MetricsManagerHolder.get().recordDroppedMessage("topic_name_invalid");
+                    int qos = message.fixedHeader().qosLevel().value();
+                    int packetId = header.packetId();
+                    if (qos == 0) {
+                        source.closeWithDisconnect(MqttReasonCodes.Disconnect.PROTOCOL_ERROR.byteValue());
+                    } else {
+                        byte reasonCode = MqttReasonCodes.PubAck.TOPIC_NAME_INVALID.byteValue();
+                        MqttProperties diagnostics = ReasonProperties.build(source,
+                                session.getProtocolVersion(), reasonCode & 0xFF, context.getConfiguration());
+                        session.write(qos == 1
+                                ? MqttMessageBuilder.publishAckMessage(packetId, reasonCode, diagnostics)
+                                : MqttMessageBuilder.publishRecMessage(packetId, reasonCode, diagnostics),
+                                false);
+                        releaseInbound(source, message.fixedHeader().qosLevel(), packetId);
+                    }
+                    return;
+                }
                 int qos = message.fixedHeader().qosLevel().value();
                 if (qos > source.getMaximumQos()) {
                     MetricsManagerHolder.get().recordDroppedMessage("qos_not_supported");
@@ -148,6 +168,24 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
         }
         return !header.properties()
                 .getProperties(MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value()).isEmpty();
+    }
+
+    /**
+     * 判断 Response Topic 是否非法（空或包含通配符）
+     *
+     * @param message 发布消息
+     * @return 是否非法
+     */
+    static boolean hasInvalidResponseTopic(MqttPublishMessage message) {
+        MqttPublishVariableHeader header = message.variableHeader();
+        if (header == null || header.properties() == null) {
+            return false;
+        }
+        String responseTopic = MqttPropertiesUtils.getString(header.properties(),
+                MqttProperties.MqttPropertyType.RESPONSE_TOPIC);
+        return responseTopic != null
+                && (responseTopic.isEmpty()
+                || responseTopic.indexOf('+') >= 0 || responseTopic.indexOf('#') >= 0);
     }
 
     /**
