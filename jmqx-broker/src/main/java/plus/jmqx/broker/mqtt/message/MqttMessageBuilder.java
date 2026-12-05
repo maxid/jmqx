@@ -253,6 +253,7 @@ public class MqttMessageBuilder {
      */
     public static MqttPubAckMessage publishRelMessage(int messageId, byte reasonCode,
                                                       MqttProperties properties) {
+        // 不能复用 ackMessage：PUBREL 需要 QoS1 + 0x02 的 fixed header
         MqttFixedHeader fixed = new MqttFixedHeader(MqttMessageType.PUBREL, false,
                 MqttQoS.AT_LEAST_ONCE, false, 0x02);
         return new MqttPubAckMessage(fixed, new MqttPubReplyMessageVariableHeader(
@@ -340,6 +341,9 @@ public class MqttMessageBuilder {
 
     /**
      * 创建 UNSUBACK 消息（带属性与逐过滤器原因码）
+     * <p>
+     * 仅用于 MQTT 5；v3.1.1 使用 {@link #unsubAckMessage(int)}。{@code reasonCodes}
+     * 数量须与 topic filter 数一致，合法码为 0x00/0x11/0x80/0x83/0x87/0x8F/0x91。
      *
      * @param messageId   消息 ID
      * @param reasonCodes 逐过滤器原因码列表
@@ -497,7 +501,7 @@ public class MqttMessageBuilder {
      * @return DISCONNECT 消息
      */
     public static MqttMessage disconnectMessage(byte reasonCode) {
-        return MqttMessageBuilders.disconnect().reasonCode(reasonCode).build();
+        return disconnectMessage(reasonCode, MqttProperties.NO_PROPERTIES);
     }
 
     /**
@@ -508,7 +512,7 @@ public class MqttMessageBuilder {
      * @return DISCONNECT 消息
      */
     public static MqttMessage disconnectMessage(byte reasonCode, MqttProperties properties) {
-        return io.netty.handler.codec.mqtt.MqttMessageBuilders.disconnect()
+        return MqttMessageBuilders.disconnect()
                 .reasonCode(reasonCode)
                 .properties(properties == null ? MqttProperties.NO_PROPERTIES : properties)
                 .build();

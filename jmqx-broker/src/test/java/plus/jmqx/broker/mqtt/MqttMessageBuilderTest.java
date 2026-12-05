@@ -2,9 +2,14 @@ package plus.jmqx.broker.mqtt;
 
 import io.netty.handler.codec.mqtt.MqttConnAckMessage;
 import io.netty.handler.codec.mqtt.MqttConnectReturnCode;
+import io.netty.handler.codec.mqtt.MqttMessage;
+import io.netty.handler.codec.mqtt.MqttMessageType;
 import io.netty.handler.codec.mqtt.MqttProperties;
 import io.netty.handler.codec.mqtt.MqttPubAckMessage;
 import io.netty.handler.codec.mqtt.MqttPubReplyMessageVariableHeader;
+import io.netty.handler.codec.mqtt.MqttQoS;
+import io.netty.handler.codec.mqtt.MqttReasonCodeAndPropertiesVariableHeader;
+import io.netty.handler.codec.mqtt.MqttSubAckMessage;
 import io.netty.handler.codec.mqtt.MqttUnsubAckMessage;
 import io.netty.handler.codec.mqtt.MqttUnsubAckPayload;
 import io.netty.handler.codec.mqtt.MqttVersion;
@@ -175,13 +180,40 @@ class MqttMessageBuilderTest {
                 MqttProperties.MqttPropertyType.REASON_STRING.value())).value());
 
         MqttUnsubAckMessage unsubAck = MqttMessageBuilder.unsubAckMessage(2,
-                List.of(0x00, 0x11), diagnostics);
+                List.of(0x00, 0x87), diagnostics);
         MqttUnsubAckPayload payload = (MqttUnsubAckPayload) unsubAck.payload();
-        assertEquals(List.of((short) 0x00, (short) 0x11),
+        assertEquals(List.of((short) 0x00, (short) 0x87),
                 payload.unsubscribeReasonCodes());
         assertEquals("boom", ((MqttProperties.StringProperty) unsubAck
                 .idAndPropertiesVariableHeader().properties().getProperty(
                         MqttProperties.MqttPropertyType.REASON_STRING.value())).value());
+
+        MqttPubAckMessage pubRel = MqttMessageBuilder.publishRelMessage(3, (byte) 0x92, diagnostics);
+        assertEquals(MqttQoS.AT_LEAST_ONCE, pubRel.fixedHeader().qosLevel());
+        assertEquals(0x92, ((MqttPubReplyMessageVariableHeader) pubRel.variableHeader())
+                .reasonCode() & 0xFF);
+
+        MqttPubAckMessage pubRec = MqttMessageBuilder.publishRecMessage(4, (byte) 0x97, diagnostics);
+        assertEquals(MqttMessageType.PUBREC, pubRec.fixedHeader().messageType());
+        assertEquals(0x97, ((MqttPubReplyMessageVariableHeader) pubRec.variableHeader())
+                .reasonCode() & 0xFF);
+
+        MqttPubAckMessage pubComp = MqttMessageBuilder.publishCompMessage(5, (byte) 0x92, diagnostics);
+        assertEquals(MqttMessageType.PUBCOMP, pubComp.fixedHeader().messageType());
+        assertEquals(0x92, ((MqttPubReplyMessageVariableHeader) pubComp.variableHeader())
+                .reasonCode() & 0xFF);
+
+        MqttSubAckMessage subAck = MqttMessageBuilder.subAckMessage(6, List.of(0, 1), diagnostics);
+        assertEquals("boom", ((MqttProperties.StringProperty) subAck
+                .idAndPropertiesVariableHeader().properties().getProperty(
+                        MqttProperties.MqttPropertyType.REASON_STRING.value())).value());
+
+        MqttMessage disconnect = MqttMessageBuilder.disconnectMessage((byte) 0x8E, diagnostics);
+        MqttReasonCodeAndPropertiesVariableHeader disconnectHeader =
+                (MqttReasonCodeAndPropertiesVariableHeader) disconnect.variableHeader();
+        assertEquals(0x8E, disconnectHeader.reasonCode() & 0xFF);
+        assertEquals("boom", ((MqttProperties.StringProperty) disconnectHeader.properties()
+                .getProperty(MqttProperties.MqttPropertyType.REASON_STRING.value())).value());
     }
 
     private static int intProperty(MqttProperties properties, MqttProperties.MqttPropertyType type) {
