@@ -608,6 +608,9 @@ git commit -m "feat(v5): 新增 PUBLISH 属性值对象与过期工具"
 **Files:**
 - Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/SessionMessage.java`
 - Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/RetainMessage.java`
+- Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/channel/MqttSession.java`（待发队列 null 处理）
+- Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/impl/ConnectProcessor.java`（离线回放 null 处理）
+- Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/impl/SubscribeProcessor.java`（保留消息 null 处理）
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/message/SessionMessageTest.java`
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/message/RetainMessageTest.java`
 
@@ -759,6 +762,7 @@ Expected: 编译失败或断言失败（尚无 `properties` 字段/新重载）�
      * @param properties 属性（调用方负责过期时间语义）
      * @return 会话消息
      */
+    @SuppressWarnings("deprecation")
     public static SessionMessage of(String clientId, MqttPublishMessage message,
                                     PublishProperties properties) {
         MqttPublishVariableHeader header = message.variableHeader();
@@ -796,10 +800,6 @@ Expected: 编译失败或断言失败（尚无 `properties` 字段/新重载）�
         }
         if (session.getProtocolVersion() == MqttVersion.MQTT_5.protocolLevel()) {
             MqttProperties deliveryProperties = effective.toDeliveryProperties(now, null);
-            for (Integer identifier : effective.getSubscriptionIdentifiers()) {
-                deliveryProperties.add(new MqttProperties.IntegerProperty(
-                        MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value(), identifier));
-            }
             return MqttMessageBuilder.publishMessage(false, deliveryQos, retain, packetId, topic,
                     PooledByteBufAllocator.DEFAULT.directBuffer().writeBytes(body), deliveryProperties);
         }
@@ -829,15 +829,18 @@ Expected: 编译失败或断言失败（尚无 `properties` 字段/新重载）�
         return of(message, PublishProperties.fromPublish(message, receivedAtMillis));
     }
 
+    @SuppressWarnings("deprecation")
     public static RetainMessage of(MqttPublishMessage message, PublishProperties properties) {
         MqttPublishVariableHeader header = message.variableHeader();
+        // 保留消息是主题级数据，不携带发布者侧的 Subscription Identifier
+        PublishProperties retained = properties.withSubscriptionIdentifiers(List.of());
         return RetainMessage.builder()
                 .topic(header.topicName())
                 .qos(message.fixedHeader().qosLevel().value())
                 .retain(message.fixedHeader().isRetain())
                 .body(MessageUtils.copyByteBuf(message.payload()))
-                .properties(properties)
-                .userProperties(properties.userPropertiesAsJson())
+                .properties(retained)
+                .userProperties(retained.userPropertiesAsJson())
                 .build();
     }
 
@@ -915,6 +918,9 @@ Expected: 全部通过。
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/SessionMessage.java \
         jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/RetainMessage.java \
+        jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/channel/MqttSession.java \
+        jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/impl/ConnectProcessor.java \
+        jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/impl/SubscribeProcessor.java \
         jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/message/SessionMessageTest.java \
         jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/message/RetainMessageTest.java
 git commit -m "feat(v5): 会话与保留消息承载完整 PUBLISH 属性"
