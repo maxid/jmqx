@@ -1,6 +1,7 @@
 package plus.jmqx.broker.mqtt.message.impl;
 
 import io.netty.buffer.Unpooled;
+import io.netty.handler.codec.mqtt.MqttProperties;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import io.netty.handler.codec.mqtt.MqttQoS;
 import io.netty.handler.codec.mqtt.MqttVersion;
@@ -16,6 +17,24 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PublishProcessorTest {
+
+    @Test
+    void detectsClientInjectedSubscriptionIdentifier() {
+        MqttPublishMessage plain = MqttMessageBuilder.publishMessage(false, MqttQoS.AT_MOST_ONCE,
+                1, "t/plain", Unpooled.wrappedBuffer(new byte[]{1}));
+        MqttProperties properties = new MqttProperties();
+        properties.add(new MqttProperties.IntegerProperty(
+                MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value(), 1));
+        MqttPublishMessage withIdentifier = MqttMessageBuilder.publishMessage(false,
+                MqttQoS.AT_MOST_ONCE, false, 2, "t/id", Unpooled.wrappedBuffer(new byte[]{2}), properties);
+        try {
+            assertFalse(PublishProcessor.hasSubscriptionIdentifier(plain));
+            assertTrue(PublishProcessor.hasSubscriptionIdentifier(withIdentifier));
+        } finally {
+            MessageUtils.safeRelease(plain);
+            MessageUtils.safeRelease(withIdentifier);
+        }
+    }
 
     @Test
     void qos2DuplicateIsDetectedBeforeCachingAgain() {

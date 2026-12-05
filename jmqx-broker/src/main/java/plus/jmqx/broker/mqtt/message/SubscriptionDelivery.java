@@ -3,17 +3,20 @@ package plus.jmqx.broker.mqtt.message;
 import io.netty.handler.codec.mqtt.MqttProperties;
 import io.netty.handler.codec.mqtt.MqttQoS;
 import io.netty.handler.codec.mqtt.MqttVersion;
+import lombok.extern.slf4j.Slf4j;
+import plus.jmqx.broker.metrics.MetricsManagerHolder;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
 import plus.jmqx.broker.mqtt.channel.SessionStatus;
 import plus.jmqx.broker.mqtt.topic.SubscribeTopic;
 import plus.jmqx.broker.mqtt.topic.Subscription;
 
 import java.util.ArrayList;
-import java.util.Collection;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -22,6 +25,7 @@ import java.util.Set;
  * @author maxid
  * @since 2026/12/5
  */
+@Slf4j
 public final class SubscriptionDelivery {
 
     private SubscriptionDelivery() {
@@ -30,36 +34,38 @@ public final class SubscriptionDelivery {
     /**
      * 单个会话的投递计划
      *
-     * @param session     目标会话
-     * @param qos         合并后的下发 QoS
-     * @param retain      下发 retain 标志
-     * @param packetId    报文标识；离线会话为 0，由调用方入队时分配
-     * @param properties  下发的 MQTT 属性
-     * @param identifiers 合并后的订阅标识集合
+     * @param session         目标会话
+     * @param qos             合并后的下发 QoS
+     * @param retain          下发 retain 标志
+     * @param packetId        报文标识；离线会话为 0，由调用方入队时分配
+     * @param extraProperties 仅包含 broker 追加的订阅标识属性；可能为
+     *                        {@link MqttProperties#NO_PROPERTIES}。源消息属性由
+     *                        {@code MessageUtils.wrapPublishMessage} 单独复制，避免重复
+     * @param identifiers     合并后的订阅标识集合（不可修改）
      */
     public record Delivery(MqttSession session, MqttQoS qos, boolean retain,
-                           int packetId, MqttProperties properties, Set<Integer> identifiers) {
+                           int packetId, MqttProperties extraProperties, Set<Integer> identifiers) {
     }
 
     /**
      * 按会话合并重叠订阅并生成投递计划
      * <p>
      * 仅合并同会话内仍存在于订阅索引中的 filter：索引缺失的匹配项被忽略；
-     * No Local 命中发布者时该 filter 不参与合并。本方法不发送消息、不管理消息引用；
-     * 离线会话不生成报文标识，由调用方以 packetId=0 入队。
+     * No Local 命中发布者时该 filter 不参与合并；已销毁会话直接跳过。
+     * 本方法不发送消息、不管理消息引用；离线会话不生成报文标识，由调用方以 packetId=0 入队。
      *
      * @param matches           主题匹配得到的订阅集合
      * @param publisherClientId 发布者 clientId，可空
      * @param publishQos        发布 QoS
      * @param publishRetain     发布 retain 标志
-     * @param sourceProperties  源消息属性，可空
      * @return 每个会话至多一条投递计划
      */
     public static List<Delivery> plan(Set<SubscribeTopic> matches,
                                       String publisherClientId,
                                       MqttQoS publishQos,
-                                      boolean publishRetain,
-                                      MqttProperties sourceProperties) {
+                                      boolean publishRetain) {
+        Objects.requireNonNull(matches, "matches");
+        Objects.requireNonNull(publishQos, "publishQos");
         Map<MqttSession, List<SubscribeTopic>> grouped = new LinkedHashMap<>();
         for (SubscribeTopic match : matches) {
             grouped.computeIfAbsent(match.getSession(), s -> new ArrayList<>()).add(match);
@@ -67,6 +73,9 @@ public final class SubscriptionDelivery {
         List<Delivery> deliveries = new ArrayList<>(grouped.size());
         for (Map.Entry<MqttSession, List<SubscribeTopic>> entry : grouped.entrySet()) {
             MqttSession session = entry.getKey();
+            if (session.getStatus() == SessionStatus.DESTROYED) {
+                continue;
+            }
             int maxGranted = -1;
             boolean anyRap = false;
             Set<Integer> identifiers = new LinkedHashSet<>();
@@ -94,12 +103,17 @@ public final class SubscriptionDelivery {
             if (deliveryQos.value() > 0 && session.getStatus() == SessionStatus.ONLINE) {
                 packetId = session.generateMessageId();
                 if (packetId < 0) {
+                    log.warn("skip delivery to [{}]: no available packet ID", session.getClientId());
+                    MetricsManagerHolder.get().recordDroppedMessage("packet_id_exhausted");
                     continue;
                 }
             }
             boolean retain = anyRap && publishRetain;
-            MqttProperties properties = properties(session, sourceProperties, identifiers);
-            deliveries.add(new Delivery(session, deliveryQos, retain, packetId, properties, identifiers));
+            Set<Integer> deliveryIdentifiers =
+                    Collections.unmodifiableSet(new LinkedHashSet<>(identifiers));
+            MqttProperties extraProperties = subscriptionIdentifiers(session, identifiers);
+            deliveries.add(new Delivery(session, deliveryQos, retain, packetId,
+                    extraProperties, deliveryIdentifiers));
         }
         return deliveries;
     }
@@ -116,27 +130,6 @@ public final class SubscriptionDelivery {
             return MqttProperties.NO_PROPERTIES;
         }
         MqttProperties properties = new MqttProperties();
-        for (Integer identifier : identifiers) {
-            properties.add(new MqttProperties.IntegerProperty(
-                    MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value(), identifier));
-        }
-        return properties;
-    }
-
-    private static MqttProperties properties(MqttSession session, MqttProperties source,
-                                             Set<Integer> identifiers) {
-        if (session.getProtocolVersion() != MqttVersion.MQTT_5.protocolLevel()) {
-            return MqttProperties.NO_PROPERTIES;
-        }
-        // Netty 4.1.119 的 MqttProperties.isEmpty() 只检查普通属性，
-        // 忽略 subscriptionIds/userProperties 独立存储，故按实际来源判断是否为空
-        Collection<? extends MqttProperties.MqttProperty> sourceProperties =
-                source == null ? List.of() : source.listAll();
-        if (sourceProperties.isEmpty() && identifiers.isEmpty()) {
-            return MqttProperties.NO_PROPERTIES;
-        }
-        MqttProperties properties = new MqttProperties();
-        sourceProperties.forEach(properties::add);
         for (Integer identifier : identifiers) {
             properties.add(new MqttProperties.IntegerProperty(
                     MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value(), identifier));

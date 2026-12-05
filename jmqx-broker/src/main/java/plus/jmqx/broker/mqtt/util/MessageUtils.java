@@ -102,9 +102,11 @@ public class MessageUtils {
     /**
      * 按目标协议版本包装发布消息，并覆写 retain 标志与附加属性
      * <p>
-     * v5 目标先复制源消息属性再追加 {@code extraProperties}；v3 目标统一使用
-     * {@link MqttProperties#NO_PROPERTIES}。返回消息持有源 payload 的副本，
-     * 调用方需自行释放。
+     * v5 目标先复制源消息属性再追加 {@code extraProperties}；源消息中的
+     * Subscription Identifier 与 Topic Alias 属于客户端到服务端方向的属性，
+     * 下发时一律剥离；{@code extraProperties} 由 broker 构造，原样追加。
+     * v3 目标统一使用 {@link MqttProperties#NO_PROPERTIES}。返回消息持有源 payload
+     * 的副本，调用方需自行释放。
      *
      * @param message         源发布消息
      * @param mqttQoS         下发 QoS
@@ -125,7 +127,14 @@ public class MessageUtils {
         if (MqttVersion.MQTT_5.protocolLevel() == protocolVersion) {
             properties = new MqttProperties();
             if (srcVariableHeader.properties() != null) {
-                srcVariableHeader.properties().listAll().forEach(properties::add);
+                for (MqttProperties.MqttProperty<?> property : srcVariableHeader.properties().listAll()) {
+                    int propertyId = property.propertyId();
+                    if (propertyId == MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value()
+                            || propertyId == MqttProperties.MqttPropertyType.TOPIC_ALIAS.value()) {
+                        continue;
+                    }
+                    properties.add(property);
+                }
             }
             if (extraProperties != null) {
                 extraProperties.listAll().forEach(properties::add);

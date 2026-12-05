@@ -2,6 +2,7 @@ package plus.jmqx.broker.mqtt.message.impl;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.handler.codec.mqtt.MqttMessageType;
+import io.netty.handler.codec.mqtt.MqttProperties;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import io.netty.handler.codec.mqtt.MqttPublishVariableHeader;
 import io.netty.handler.codec.mqtt.MqttQoS;
@@ -87,6 +88,12 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
             boolean external = source != null && !Boolean.TRUE.equals(session.getIsCluster());
 
             if (external) {
+                // Subscription Identifier 只允许服务端下发，客户端 PUBLISH 携带即为协议错误
+                if (source.isV5() && hasSubscriptionIdentifier(message)) {
+                    MetricsManagerHolder.get().recordDroppedMessage("protocol_error");
+                    source.closeWithDisconnect(MqttReasonCodes.Disconnect.PROTOCOL_ERROR.byteValue());
+                    return;
+                }
                 int qos = message.fixedHeader().qosLevel().value();
                 if (qos > source.getMaximumQos()) {
                     MetricsManagerHolder.get().recordDroppedMessage("qos_not_supported");
@@ -123,6 +130,21 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
         } catch (Exception e) {
             log.error("error ", e);
         }
+    }
+
+    /**
+     * 判断 PUBLISH 是否携带客户端注入的 Subscription Identifier
+     *
+     * @param message 发布消息
+     * @return 是否携带
+     */
+    static boolean hasSubscriptionIdentifier(MqttPublishMessage message) {
+        MqttPublishVariableHeader header = message.variableHeader();
+        if (header == null || header.properties() == null) {
+            return false;
+        }
+        return !header.properties()
+                .getProperties(MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value()).isEmpty();
     }
 
     /**
