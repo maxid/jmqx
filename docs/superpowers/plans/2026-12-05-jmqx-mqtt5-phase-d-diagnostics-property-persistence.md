@@ -940,6 +940,7 @@ git commit -m "feat(v5): 会话与保留消息承载完整 PUBLISH 属性"
 - Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/session/DefaultSessionManager.java`（临时 null 安全，Task 5 再整体替换）
 - Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/impl/ConnectProcessor.java:370-385`
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/channel/MqttSessionQos2CacheTest.java`
+- Test: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/message/PublishPropertiesTest.java`（Will 缺省/显式 0 区分）
 
 - [ ] **Step 1: 写失败测试**
 
@@ -989,10 +990,28 @@ class MqttSessionQos2CacheTest {
 }
 ```
 
+在 `PublishPropertiesTest` 增加（验证 Will 过期“缺省”与“显式 0”可区分，修复 Task 1 审查发现的缺陷）：
+
+```java
+    @Test
+    void willExpiryDistinguishesAbsentFromZero() {
+        MqttSession.Will absent = MqttSession.Will.builder()
+                .willTopic("w/t")
+                .build();
+        assertNull(PublishProperties.fromWill(absent, 1000L).expiryAtMillis());
+
+        MqttSession.Will zero = MqttSession.Will.builder()
+                .willTopic("w/t")
+                .messageExpiryInterval(0)
+                .build();
+        assertEquals(1000L, PublishProperties.fromWill(zero, 1000L).expiryAtMillis());
+    }
+```
+
 - [ ] **Step 2: 运行测试确认失败**
 
-Run: `mvn -pl jmqx-broker -Dtest=MqttSessionQos2CacheTest test`
-Expected: 编译失败，`cacheQos2Msg(int, MqttPublishMessage, Long)`/`Qos2CacheEntry` 不存在。
+Run: `mvn -pl jmqx-broker -Dtest=MqttSessionQos2CacheTest,PublishPropertiesTest test`
+Expected: 编译失败/断言失败，`cacheQos2Msg(int, MqttPublishMessage, Long)`/`Qos2CacheEntry` 不存在，且 Will 缺省过期被误判为 1000。
 
 - [ ] **Step 3: 修改 `MqttSession`**
 
@@ -1073,7 +1092,12 @@ Expected: 编译失败，`cacheQos2Msg(int, MqttPublishMessage, Long)`/`Qos2Cach
 import plus.jmqx.broker.mqtt.message.PublishProperties;
 ```
 
-`ConnectProcessor.parseWill` 的 `messageExpiryInterval(MqttPropertiesUtils.getInt(...))` 现在返回 `Integer`，无需改动。
+`ConnectProcessor.parseWill` 目前用的是带默认值的 `getInt(properties, type, 0)`（返回 `int`），会把“未设置”与“显式 0”都变成 0。改为可空重载，保留缺省语义：
+
+```java
+                .messageExpiryInterval(MqttPropertiesUtils.getInt(properties,
+                        MqttProperties.MqttPropertyType.PUBLICATION_EXPIRY_INTERVAL))
+```
 
 - [ ] **Step 4b: `DefaultSessionManager.willProperties` 临时 null 安全**
 
@@ -1091,15 +1115,17 @@ import plus.jmqx.broker.mqtt.message.PublishProperties;
 
 - [ ] **Step 5: 运行测试**
 
-Run: `mvn -pl jmqx-broker -Dtest=MqttSessionQos2CacheTest test`
+Run: `mvn -pl jmqx-broker -Dtest=MqttSessionQos2CacheTest,PublishPropertiesTest test`
 Expected: 通过。
 
 - [ ] **Step 6: 提交**
 
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/channel/MqttSession.java \
+        jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/impl/ConnectProcessor.java \
         jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/session/DefaultSessionManager.java \
-        jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/channel/MqttSessionQos2CacheTest.java
+        jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/channel/MqttSessionQos2CacheTest.java \
+        jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/message/PublishPropertiesTest.java
 git commit -m "feat(v5): QoS2 缓存记录过期时间与 Will 属性模型"
 ```
 
