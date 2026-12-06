@@ -191,6 +191,8 @@ public class CommonProcessor extends NamespceMessageProcessor<MqttMessage> {
                                         delivery.extraProperties(), expiryAtMillis, now),
                                         delivery.qos().value() > 0);
                             }
+                            context.getSharedSubscriptionDispatcher().dispatch(
+                                    pmsg, session, publishProperties, expiryAtMillis, false);
                         }
                         Optional.ofNullable(context.getTimeAckManager().getAck(
                                 session.generateId(MqttMessageType.PUBREC, header2.messageId())))

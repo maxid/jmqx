@@ -490,29 +490,33 @@ public class DefaultSessionManager implements SessionManager {
             Set<SubscribeTopic> targets = topicRegistry.getSubscribesByTopic(
                     will.getWillTopic(), willQoS);
             if (targets.isEmpty()) {
-                log.debug("no subscribers for will topic [{}], skip fan-out", will.getWillTopic());
-                return;
-            }
-            List<SubscriptionDelivery.Delivery> deliveries = SubscriptionDelivery.plan(
-                    targets, session.getClientId(), willQoS, will.isRetain());
-            for (SubscriptionDelivery.Delivery delivery : deliveries) {
-                MqttSession subscriber = delivery.session();
-                SessionStatus status = subscriber.getStatus();
-                if (status != SessionStatus.ONLINE) {
-                    continue;
-                }
-                int packetId = delivery.packetId();
-                if (delivery.qos().value() > 0 && packetId <= 0) {
-                    packetId = subscriber.generateMessageId();
-                    if (packetId < 0) {
+                log.debug("no normal subscribers for will topic [{}], skip normal fan-out",
+                        will.getWillTopic());
+            } else {
+                List<SubscriptionDelivery.Delivery> deliveries = SubscriptionDelivery.plan(
+                        targets, session.getClientId(), willQoS, will.isRetain());
+                for (SubscriptionDelivery.Delivery delivery : deliveries) {
+                    MqttSession subscriber = delivery.session();
+                    SessionStatus status = subscriber.getStatus();
+                    if (status != SessionStatus.ONLINE) {
                         continue;
                     }
+                    int packetId = delivery.packetId();
+                    if (delivery.qos().value() > 0 && packetId <= 0) {
+                        packetId = subscriber.generateMessageId();
+                        if (packetId < 0) {
+                            continue;
+                        }
+                    }
+                    MqttPublishMessage message = MessageUtils.wrapPublishMessage(source,
+                            delivery.qos(), packetId, subscriber.getProtocolVersion(),
+                            delivery.retain(), delivery.extraProperties(),
+                            willProperties.expiryAtMillis(), publishedAt);
+                    subscriber.write(message, delivery.qos().value() > 0);
                 }
-                MqttPublishMessage message = MessageUtils.wrapPublishMessage(source, delivery.qos(),
-                        packetId, subscriber.getProtocolVersion(), delivery.retain(),
-                        delivery.extraProperties(), willProperties.expiryAtMillis(), publishedAt);
-                subscriber.write(message, delivery.qos().value() > 0);
             }
+            sharedDispatcher.dispatch(source, session, willProperties,
+                    willProperties.expiryAtMillis(), false);
         } finally {
             MessageUtils.safeRelease(source);
             if (!expired) {

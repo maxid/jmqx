@@ -957,6 +957,55 @@ class DefaultSessionManagerTest {
     }
 
     @Test
+    void publishWillDispatchesToSharedMember() {
+        MqttConfiguration config = config();
+        config.setSessionExpirySweepIntervalMillis(60_000L);
+        DefaultSharedSubscriptionRegistry shared = new DefaultSharedSubscriptionRegistry();
+        SharedSubscriptionRegistry.SharedKey key =
+                new SharedSubscriptionRegistry.SharedKey("g", "w/shared");
+        SharedSubscriptionDispatcher dispatcher =
+                new SharedSubscriptionDispatcher(config, null, shared);
+        DefaultSessionManager manager = new DefaultSessionManager(config, new DefaultSessionRegistry(),
+                new DefaultTopicRegistry(), new DefaultMessageRegistry(), null, session -> {
+        }, shared, dispatcher);
+        List<MqttMessage> captured = new ArrayList<>();
+        MqttSession subscriber = new MqttSession() {
+            @Override
+            public boolean write(MqttMessage message, boolean retry) {
+                captured.add(message);
+                return true;
+            }
+        };
+        subscriber.setClientId("shared-will-sub");
+        subscriber.setStatus(SessionStatus.ONLINE);
+        subscriber.setProtocolVersion(MqttVersion.MQTT_5.protocolLevel());
+        subscriber.putSubscription(new Subscription("$share/g/w/shared", MqttQoS.AT_MOST_ONCE,
+                false, false,
+                MqttSubscriptionOption.RetainedHandlingPolicy.SEND_AT_SUBSCRIBE, null));
+        shared.register(key, subscriber);
+        try {
+            MqttConnection connection = MqttConnection.init(null, null);
+            MqttSession session = manager.connect(connection,
+                    request("c-shared-will", false, 0)).session();
+            session.setWill(MqttSession.Will.builder()
+                    .willTopic("w/shared")
+                    .willMessage(new byte[]{1})
+                    .mqttQoS(MqttQoS.AT_MOST_ONCE)
+                    .build());
+
+            manager.detach(connection);
+
+            assertEquals(1, captured.size());
+            MqttPublishMessage publish = (MqttPublishMessage) captured.get(0);
+            assertEquals("w/shared", publish.variableHeader().topicName());
+            assertEquals(1, publish.payload().readableBytes());
+            MessageUtils.safeRelease(publish);
+        } finally {
+            manager.shutdown();
+        }
+    }
+
+    @Test
     void destroyClearsSessionIndexAndRegistry() {
         DefaultTopicRegistry topics = new DefaultTopicRegistry();
         DefaultSessionManager manager = new DefaultSessionManager(config(), new DefaultSessionRegistry(),
