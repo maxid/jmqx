@@ -142,15 +142,25 @@ class SharedSubscriptionDispatcherTest {
         SharedSubscriptionDispatcher dispatcher = dispatcher(registry, cluster, config);
 
         MqttPublishMessage message = publish("t/1", false);
+        MqttPublishMessage unrelated = publish("u/x", false);
         try {
-            dispatcher.dispatch(message, local, PublishProperties.fromPublish(
-                    message, System.currentTimeMillis()), null, false);
-            dispatcher.dispatch(message, local, PublishProperties.fromPublish(
-                    message, System.currentTimeMillis()), null, false);
+            assertEquals(1, dispatcher.dispatch(message, local, PublishProperties.fromPublish(
+                    message, System.currentTimeMillis()), null, false));
+
+            // 无关主题走快路径，不得重置共享组游标
+            cluster.routes = List.of();
+            assertEquals(0, dispatcher.dispatch(unrelated, local, PublishProperties.fromPublish(
+                    unrelated, System.currentTimeMillis()), null, false));
+            cluster.routes = List.of(new ClusterRegistry.SharedRoute(
+                    "g", "t/+", Set.of("ns:node-2")));
+
+            assertEquals(1, dispatcher.dispatch(message, local, PublishProperties.fromPublish(
+                    message, System.currentTimeMillis()), null, false));
 
             assertEquals(1, local.written.size());
             assertEquals(1, cluster.spread.size());
         } finally {
+            MessageUtils.safeRelease(unrelated);
             release(message, local);
         }
     }

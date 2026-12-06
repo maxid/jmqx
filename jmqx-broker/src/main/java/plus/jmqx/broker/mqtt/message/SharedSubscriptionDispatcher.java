@@ -44,7 +44,7 @@ public final class SharedSubscriptionDispatcher {
     private static final Candidate LOCAL = new Candidate(true, null);
 
     /**
-     * 节点游标表上限，超过后整体清空（仅重置轮询位置，不影响选路正确性）。
+     * 节点游标表基准上限；仅在超过两倍时整体清空（滞回，避免频繁重置轮询位置）。
      */
     private static final int NODE_CURSOR_LIMIT = 4096;
 
@@ -89,9 +89,6 @@ public final class SharedSubscriptionDispatcher {
         List<SharedKey> localKeys = sharedRegistry.match(topic);
         Map<SharedKey, Set<String>> remote = remoteRoutes(topic);
         if (localKeys.isEmpty() && remote.isEmpty()) {
-            if (!nodeCursors.isEmpty()) {
-                nodeCursors.clear();
-            }
             return 0;
         }
         Set<SharedKey> keys = new LinkedHashSet<>(localKeys.size() + remote.size());
@@ -217,7 +214,7 @@ public final class SharedSubscriptionDispatcher {
     }
 
     private AtomicInteger nodeCursor(SharedKey key) {
-        if (nodeCursors.size() > NODE_CURSOR_LIMIT) {
+        if (nodeCursors.size() > NODE_CURSOR_LIMIT * 2) {
             nodeCursors.clear();
         }
         return nodeCursors.computeIfAbsent(key, ignored -> new AtomicInteger());
