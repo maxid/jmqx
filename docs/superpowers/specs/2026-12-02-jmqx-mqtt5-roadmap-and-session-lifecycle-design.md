@@ -2,7 +2,7 @@
 
 - **日期**: 2026-12-02
 - **状态**: Phase A、B、C、D、E 已实现并通过验收（A 2026-12-03；B 2026-12-04；C 2026-12-05；D 2026-12-06；E 2026-12-06）；F 待启动
-- **实现**: `jmqx-broker`，Phase A `0a37c90..26455f6`，遗留加固 `8571ec5..6e962cd`；Phase E `1eb0610` 至 `115255d`（dev，未推送）；Phase A 验收证据见 §11，Phase B/C/D/E 验收证据见 §2
+- **实现**: `jmqx-broker`，Phase A `0a37c90..26455f6`，遗留加固 `8571ec5..6e962cd`；Phase E `1eb0610` 至 `5d24359`（dev，未推送）；Phase A 验收证据见 §11，Phase B/C/D/E 验收证据见 §2
 - **范围**: `jmqx-broker`（首期）；`jmqx-client` 仅在后续阶段跟进
 - **关联**: OASIS MQTT v5.0 §3.1 / §3.14、`jmqx-broker/README.md` MQTT v5 特性表、ADR-0002 线程模型
 
@@ -98,7 +98,7 @@
 
 - 状态：已完成（2026-12-06）
 - 交付：`$share/{shareName}/{filter}` 解析与校验、组内轮询、集群 best-effort 定向 `PUBLISH_SHARED`、CONNACK `Shared Subscription Available=1`；目标节点无成员或退出时该组丢弃，不重选、不回退广播
-- 实现：提交 `1eb0610` 至 `115255d`（含两端）；设计见 `2026-12-06-jmqx-mqtt5-phase-e-shared-subscriptions-design.md`
+- 实现：提交 `1eb0610` 至 `5d24359`（含两端）；设计见 `2026-12-06-jmqx-mqtt5-phase-e-shared-subscriptions-design.md`
 - 验收：broker 单元 469/0/84、网络 469/0/7、集成 469/0/78；client `-am` 集成 broker 469/0/78 + client 41/0/0；client IT 39/0/4；cluster 单元 22/0/9；网络共享订阅 13/13；集群共享集成 10 条发布 5/5 均分且无重复；无共享订阅基准中位数 7239 msg/s（Phase D 基线 `284aaea` 7101 msg/s 的 101.94%，≥90%）
 - 环境与抖动说明：`Darwin 27.2.0 arm64`、OpenJDK `17.0.17` LTS、Apple M1 Max；网络全量与 client `-am` 首轮曾因 macOS 本地连接/临时端口压力出现连接错误，隔离复跑相关用例均通过，整套重跑全绿；集群集成全量中的 `clusterDispatcher01/02` 与 `MassiveConnectionTest` 失败属既有固定 namespace/端口测试隔离问题（见 §11.2），与本阶段实现无关
 
