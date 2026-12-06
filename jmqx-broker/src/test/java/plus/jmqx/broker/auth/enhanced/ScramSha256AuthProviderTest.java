@@ -82,15 +82,21 @@ class ScramSha256AuthProviderTest {
     @Test
     void unknownUserSaltIsStableAcrossSessions() {
         ScramSha256AuthProvider provider = new ScramSha256AuthProvider(username -> null);
+        String firstClientFirst = "n,,n=" + USER + ",r=nonce-a";
+        String secondClientFirst = "n,,n=" + USER + ",r=nonce-b";
         EnhancedAuthSession session = provider.start(context(USER));
-        String serverFirst = utf8(session.next(utf8(CLIENT_FIRST)).data());
+        String serverFirst = utf8(session.next(utf8(firstClientFirst)).data());
         String repeatedServerFirst = utf8(provider.start(context(USER))
-                .next(utf8(CLIENT_FIRST)).data());
+                .next(utf8(secondClientFirst)).data());
+        assertTrue(serverFirst.startsWith("r=nonce-a"));
+        assertTrue(repeatedServerFirst.startsWith("r=nonce-b"));
+        assertNotEquals(ScramTestSupport.attribute(serverFirst, "r"),
+                ScramTestSupport.attribute(repeatedServerFirst, "r"));
         assertEquals(ScramTestSupport.attribute(serverFirst, "s"),
                 ScramTestSupport.attribute(repeatedServerFirst, "s"));
 
         ScramTestSupport.Exchange exchange = ScramTestSupport.exchange(
-                PASSWORD, SALT, 4096, CLIENT_FIRST, serverFirst);
+                PASSWORD, SALT, 4096, firstClientFirst, serverFirst);
         AuthStep step = session.next(utf8(exchange.clientFinal()));
         assertEquals(AuthStep.Status.FAILURE, step.status());
         assertEquals((byte) 0x87, step.reasonCode());
@@ -99,8 +105,8 @@ class ScramSha256AuthProviderTest {
     @Test
     void differentUnknownUsersHaveDifferentSalts() {
         ScramSha256AuthProvider provider = new ScramSha256AuthProvider(username -> null);
-        String userClientFirst = "n,,n=user,r=" + CLIENT_NONCE;
-        String otherClientFirst = "n,,n=other,r=" + CLIENT_NONCE;
+        String userClientFirst = "n,,n=user,r=nonce-a";
+        String otherClientFirst = "n,,n=other,r=nonce-b";
         EnhancedAuthSession userSession = provider.start(context("user"));
         String userServerFirst = utf8(userSession.next(utf8(userClientFirst)).data());
         EnhancedAuthSession otherSession = provider.start(context("other"));
