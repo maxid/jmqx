@@ -18,6 +18,8 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * 默认共享订阅注册表。
@@ -38,10 +40,20 @@ public class DefaultSharedSubscriptionRegistry implements SharedSubscriptionRegi
 
     private final TreeNode root = new TreeNode("root");
 
-    private final Map<String, List<SharedKey>> matchCache =
-            Collections.synchronizedMap(new LinkedHashMap<String, List<SharedKey>>(64, 0.75f, true) {
+    /**
+     * 串行化全部写操作（注册、注销、会话清理），避免 groups/sessionGroups 的 check-then-act 丢失并发更新
+     */
+    private final ReentrantLock writeLock = new ReentrantLock();
+
+    /**
+     * 匹配缓存版本；每次写操作递增，用于丢弃并发读写窗口内产生的旧缓存
+     */
+    private final AtomicLong cacheVersion = new AtomicLong();
+
+    private final Map<String, CachedMatch> matchCache =
+            Collections.synchronizedMap(new LinkedHashMap<String, CachedMatch>(64, 0.75f, true) {
                 @Override
-                protected boolean removeEldestEntry(Map.Entry<String, List<SharedKey>> eldest) {
+                protected boolean removeEldestEntry(Map.Entry<String, CachedMatch> eldest) {
                     return size() > MATCH_CACHE_LIMIT;
                 }
             });
@@ -56,15 +68,30 @@ public class DefaultSharedSubscriptionRegistry implements SharedSubscriptionRegi
     public void register(SharedKey key, MqttSession session) {
         Objects.requireNonNull(key, "key");
         Objects.requireNonNull(session, "session");
-        Group group = groups.computeIfAbsent(key, ignored -> new Group());
-        group.members.addIfAbsent(session);
-        sessionGroups.computeIfAbsent(session, ignored -> ConcurrentHashMap.newKeySet()).add(key);
+        writeLock.lock();
+        try {
+            if (session.getStatus() == SessionStatus.DESTROYED) {
+                return;
+            }
+            groups.compute(key, (ignored, group) -> {
+                Group target = group == null ? new Group() : group;
+                target.members.addIfAbsent(session);
+                return target;
+            });
+            sessionGroups.compute(session, (ignored, keys) -> {
+                Set<SharedKey> target = keys == null ? ConcurrentHashMap.newKeySet() : keys;
+                target.add(key);
+                return target;
+            });
 
-        Subscription subscription = session.getSubscription(fullFilter(key));
-        MqttQoS qos = subscription == null ? MqttQoS.AT_MOST_ONCE : subscription.getGrantedQos();
-        root.addSubscribeTopic(new SharedSubscribeTopic(
-                key.baseFilter(), qos, session, key.shareName()));
-        invalidateMatchCache();
+            Subscription subscription = session.getSubscription(fullFilter(key));
+            MqttQoS qos = subscription == null ? MqttQoS.AT_MOST_ONCE : subscription.getGrantedQos();
+            root.addSubscribeTopic(new SharedSubscribeTopic(
+                    key.baseFilter(), qos, session, key.shareName()));
+            invalidateMatchCache();
+        } finally {
+            writeLock.unlock();
+        }
     }
 
     /**
@@ -78,38 +105,48 @@ public class DefaultSharedSubscriptionRegistry implements SharedSubscriptionRegi
         if (key == null || session == null) {
             return;
         }
-        Group group = groups.get(key);
-        if (group != null) {
-            group.members.remove(session);
-            if (group.members.isEmpty()) {
-                groups.remove(key, group);
-            }
+        writeLock.lock();
+        try {
+            groups.computeIfPresent(key, (ignored, group) -> {
+                group.members.remove(session);
+                return group.members.isEmpty() ? null : group;
+            });
+            sessionGroups.computeIfPresent(session, (ignored, keys) -> {
+                keys.remove(key);
+                return keys.isEmpty() ? null : keys;
+            });
+            root.removeSubscribeTopic(new SharedSubscribeTopic(
+                    key.baseFilter(), MqttQoS.AT_MOST_ONCE, session, key.shareName()));
+            invalidateMatchCache();
+        } finally {
+            writeLock.unlock();
         }
-        Set<SharedKey> keys = sessionGroups.get(session);
-        if (keys != null) {
-            keys.remove(key);
-            if (keys.isEmpty()) {
-                sessionGroups.remove(session, keys);
-            }
-        }
-        root.removeSubscribeTopic(new SharedSubscribeTopic(
-                key.baseFilter(), MqttQoS.AT_MOST_ONCE, session, key.shareName()));
-        invalidateMatchCache();
     }
 
     /**
      * 移除会话的全部共享成员关系。
      *
+     * <p>应在会话销毁流程中、且该会话不再接受新订阅之后调用；写锁保证与并发
+     * {@link #register(SharedKey, MqttSession)} 串行化，避免清理过程中重新建立成员关系。</p>
+     *
      * @param session 会话
      */
     @Override
     public void removeSession(MqttSession session) {
-        Set<SharedKey> keys = sessionGroups.remove(session);
-        if (keys == null || keys.isEmpty()) {
+        if (session == null) {
             return;
         }
-        for (SharedKey key : List.copyOf(keys)) {
-            unregister(key, session);
+        writeLock.lock();
+        try {
+            Set<SharedKey> keys = sessionGroups.remove(session);
+            if (keys == null || keys.isEmpty()) {
+                return;
+            }
+            for (SharedKey key : List.copyOf(keys)) {
+                unregister(key, session);
+            }
+        } finally {
+            writeLock.unlock();
         }
     }
 
@@ -124,23 +161,25 @@ public class DefaultSharedSubscriptionRegistry implements SharedSubscriptionRegi
         if (topicName == null || topicName.isEmpty() || groups.isEmpty()) {
             return List.of();
         }
-        List<SharedKey> cached = matchCache.get(topicName);
-        if (cached != null) {
-            return cached;
+        CachedMatch cached = matchCache.get(topicName);
+        long version = cacheVersion.get();
+        if (cached != null && cached.version() == version) {
+            return cached.keys();
         }
         List<SubscribeTopic> matched = root.getSubscribeByTopic(topicName);
+        List<SharedKey> result;
         if (matched.isEmpty()) {
-            List<SharedKey> empty = List.of();
-            matchCache.put(topicName, empty);
-            return empty;
+            result = List.of();
+        } else {
+            Set<SharedKey> keys = new LinkedHashSet<>();
+            for (SubscribeTopic topic : matched) {
+                if (topic instanceof SharedSubscribeTopic shared) {
+                    keys.add(new SharedKey(shared.getShareName(), shared.getTopicFilter()));
+                }
+            }
+            result = List.copyOf(keys);
         }
-        Set<SharedKey> keys = new LinkedHashSet<>();
-        for (SubscribeTopic topic : matched) {
-            SharedSubscribeTopic shared = (SharedSubscribeTopic) topic;
-            keys.add(new SharedKey(shared.getShareName(), shared.getTopicFilter()));
-        }
-        List<SharedKey> result = List.copyOf(keys);
-        matchCache.put(topicName, result);
+        matchCache.put(topicName, new CachedMatch(version, result));
         return result;
     }
 
@@ -152,6 +191,9 @@ public class DefaultSharedSubscriptionRegistry implements SharedSubscriptionRegi
      */
     @Override
     public Selection select(SharedKey key) {
+        if (key == null) {
+            return null;
+        }
         Group group = groups.get(key);
         if (group == null) {
             return null;
@@ -184,6 +226,9 @@ public class DefaultSharedSubscriptionRegistry implements SharedSubscriptionRegi
      */
     @Override
     public boolean hasMembers(SharedKey key) {
+        if (key == null) {
+            return false;
+        }
         Group group = groups.get(key);
         return group != null && !group.members.isEmpty();
     }
@@ -196,6 +241,9 @@ public class DefaultSharedSubscriptionRegistry implements SharedSubscriptionRegi
      */
     @Override
     public boolean hasOnlineMember(SharedKey key) {
+        if (key == null) {
+            return false;
+        }
         Group group = groups.get(key);
         if (group == null) {
             return false;
@@ -225,7 +273,17 @@ public class DefaultSharedSubscriptionRegistry implements SharedSubscriptionRegi
     }
 
     private void invalidateMatchCache() {
+        cacheVersion.incrementAndGet();
         matchCache.clear();
+    }
+
+    /**
+     * 带版本的匹配缓存条目。
+     *
+     * @param version 生成该结果时的缓存版本
+     * @param keys    匹配到的共享组
+     */
+    private record CachedMatch(long version, List<SharedKey> keys) {
     }
 
     private static final class Group {

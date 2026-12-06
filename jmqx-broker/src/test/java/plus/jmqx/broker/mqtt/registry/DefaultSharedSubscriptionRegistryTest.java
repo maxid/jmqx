@@ -10,12 +10,17 @@ import plus.jmqx.broker.mqtt.channel.SessionStatus;
 import plus.jmqx.broker.mqtt.registry.impl.DefaultSharedSubscriptionRegistry;
 import plus.jmqx.broker.mqtt.topic.Subscription;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DefaultSharedSubscriptionRegistryTest {
@@ -115,6 +120,109 @@ class DefaultSharedSubscriptionRegistryTest {
 
         registry.unregister(key("h", "#"), h);
         assertEquals(List.of(key("g", "t/+")), registry.match("t/1"));
+    }
+
+    @Test
+    void negativeCacheIsInvalidatedOnRegistration() {
+        DefaultSharedSubscriptionRegistry registry = new DefaultSharedSubscriptionRegistry();
+        registry.register(key("h", "other/#"), session("c1", "$share/h/other/#"));
+        assertTrue(registry.match("t/1").isEmpty());
+
+        MqttSession session = session("c2", "$share/g/t/+");
+        registry.register(key("g", "t/+"), session);
+        assertTrue(registry.match("t/1").contains(key("g", "t/+")));
+    }
+
+    @Test
+    void unregisterAndRemoveSessionAreIdempotent() {
+        DefaultSharedSubscriptionRegistry registry = new DefaultSharedSubscriptionRegistry();
+        MqttSession session = session("c1", "$share/g/t/+");
+        registry.register(key("g", "t/+"), session);
+
+        registry.unregister(key("g", "t/+"), session);
+        registry.unregister(key("g", "t/+"), session);
+        registry.removeSession(session);
+        registry.removeSession(session);
+
+        assertEquals(0, registry.count());
+        assertTrue(registry.match("t/1").isEmpty());
+    }
+
+    @Test
+    void selectSkipsMembersMissingSharedSubscription() {
+        DefaultSharedSubscriptionRegistry registry = new DefaultSharedSubscriptionRegistry();
+        MqttSession stale = session("c1", "$share/g/t");
+        MqttSession valid = session("c2", "$share/g/t");
+        registry.register(key("g", "t"), stale);
+        registry.register(key("g", "t"), valid);
+
+        stale.removeSubscription("$share/g/t");
+
+        assertSame(valid, registry.select(key("g", "t")).session());
+        assertTrue(registry.hasOnlineMember(key("g", "t")));
+
+        registry.unregister(key("g", "t"), valid);
+        assertNull(registry.select(key("g", "t")));
+        assertFalse(registry.hasOnlineMember(key("g", "t")));
+        assertTrue(registry.hasMembers(key("g", "t")));
+    }
+
+    @Test
+    void matchDeduplicatesSameGroupForMultipleMembers() {
+        DefaultSharedSubscriptionRegistry registry = new DefaultSharedSubscriptionRegistry();
+        registry.register(key("g", "t/+"), session("c1", "$share/g/t/+"));
+        registry.register(key("g", "t/+"), session("c2", "$share/g/t/+"));
+
+        assertEquals(List.of(key("g", "t/+")), registry.match("t/1"));
+    }
+
+    @Test
+    void concurrentRegisterUnregisterKeepsRegistryConsistent() throws Exception {
+        DefaultSharedSubscriptionRegistry registry = new DefaultSharedSubscriptionRegistry();
+        SharedSubscriptionRegistry.SharedKey key = key("g", "t/+");
+        int threadCount = 4;
+        int iterations = 50;
+        List<MqttSession> sessions = new ArrayList<>();
+        List<Callable<Void>> tasks = new ArrayList<>();
+        for (int i = 0; i < threadCount; i++) {
+            MqttSession session = session("c" + i, "$share/g/t/+");
+            sessions.add(session);
+            tasks.add(() -> {
+                for (int round = 0; round < iterations; round++) {
+                    registry.register(key, session);
+                    registry.unregister(key, session);
+                }
+                return null;
+            });
+        }
+        ExecutorService executor = Executors.newFixedThreadPool(threadCount);
+        try {
+            executor.invokeAll(tasks);
+        } finally {
+            executor.shutdownNow();
+        }
+        for (MqttSession session : sessions) {
+            registry.removeSession(session);
+        }
+
+        assertEquals(0, registry.count());
+        assertFalse(registry.hasMembers(key));
+        assertTrue(registry.match("t").isEmpty());
+        assertTrue(registry.match("t/1").isEmpty());
+    }
+
+    @Test
+    void nullKeysAndInvalidSharedKeysAreSafe() {
+        DefaultSharedSubscriptionRegistry registry = new DefaultSharedSubscriptionRegistry();
+        assertNull(registry.select(null));
+        assertFalse(registry.hasMembers(null));
+        assertFalse(registry.hasOnlineMember(null));
+        assertTrue(registry.match(null).isEmpty());
+
+        assertThrows(IllegalArgumentException.class,
+                () -> new SharedSubscriptionRegistry.SharedKey(null, "t"));
+        assertThrows(IllegalArgumentException.class,
+                () -> new SharedSubscriptionRegistry.SharedKey("g", ""));
     }
 
     private static SharedSubscriptionRegistry.SharedKey key(String shareName, String filter) {

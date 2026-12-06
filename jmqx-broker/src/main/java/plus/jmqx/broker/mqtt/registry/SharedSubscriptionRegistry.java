@@ -23,6 +23,24 @@ public interface SharedSubscriptionRegistry {
      * @param baseFilter 基础主题过滤器
      */
     record SharedKey(String shareName, String baseFilter) {
+
+        /**
+         * 校验共享组键。
+         *
+         * <p>空 baseFilter 会让 {@code TreeNode} 在拆分主题后越界，必须在入口拒绝，
+         * 避免部分注册状态残留。</p>
+         *
+         * @param shareName  共享组名
+         * @param baseFilter 基础主题过滤器
+         */
+        public SharedKey {
+            if (shareName == null || shareName.isEmpty()) {
+                throw new IllegalArgumentException("shareName must not be empty");
+            }
+            if (baseFilter == null || baseFilter.isEmpty()) {
+                throw new IllegalArgumentException("baseFilter must not be empty");
+            }
+        }
     }
 
     /**
