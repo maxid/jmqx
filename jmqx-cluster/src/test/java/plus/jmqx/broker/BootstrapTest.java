@@ -47,8 +47,10 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * 集群测试用例
@@ -152,6 +154,70 @@ public class BootstrapTest {
         } finally {
             exec.shutdown();
         }
+    }
+
+    @Test
+    void testSharedSubscriptionClusterRoundRobin() throws Exception {
+        LoggerContext loggerContext = (LoggerContext) LoggerFactory.getILoggerFactory();
+        loggerContext.getLogger("root").setLevel(Level.INFO);
+        loggerContext.getLogger("plus.jmqx.broker").setLevel(Level.INFO);
+
+        String namespace = "jmqx-shared-cluster-" + UUID.randomUUID().toString().split("-")[0];
+        String topic = "cluster/shared";
+        String node1 = "node-1";
+        String node2 = "node-2";
+        String clusterUrls = "127.0.0.1:7771,127.0.0.1:7772";
+        ExecutorService exec = Executors.newFixedThreadPool(2);
+        exec.submit(() -> cluster(namespace, node1, clusterUrls, 7771, 10,
+                true, 1883, 8883, 1884, 8884));
+        exec.submit(() -> cluster(namespace, node2, clusterUrls, 7772, 10,
+                true, 2883, 9883, 2884, 9884));
+        Thread.sleep(3000);
+        try {
+            ReceiveContext<?> context1 = NamespaceContextHolder.get(namespace, node1).getContext();
+            MqttDevice first = connect("shared-cluster-a", 1883);
+            first.subscribe("$share/g/" + topic, MqttQoS.AT_MOST_ONCE);
+            MqttDevice second = connect("shared-cluster-b", 2883);
+            second.subscribe("$share/g/" + topic, MqttQoS.AT_MOST_ONCE);
+
+            long deadline = System.currentTimeMillis() + 5000;
+            while (System.currentTimeMillis() < deadline
+                    && context1.getClusterRegistry().resolveSharedRoutes(topic).isEmpty()) {
+                Thread.sleep(50);
+            }
+            assertFalse(context1.getClusterRegistry().resolveSharedRoutes(topic).isEmpty(),
+                    "shared route not propagated");
+
+            MqttDevice publisher = connect("shared-cluster-pub", 1883);
+            for (int i = 0; i < 10; i++) {
+                publisher.connection.channel().writeAndFlush(MqttMessageBuilder.publishMessage(
+                        false, MqttQoS.AT_MOST_ONCE, 0, topic,
+                        Unpooled.wrappedBuffer(("m" + i).getBytes(StandardCharsets.UTF_8))));
+            }
+
+            int firstCount = countPublishes(first, 8000);
+            int secondCount = countPublishes(second, 8000);
+            assertEquals(10, firstCount + secondCount);
+            assertTrue(firstCount >= 1 && secondCount >= 1);
+            assertTrue(Math.abs(firstCount - secondCount) <= 1);
+        } finally {
+            exec.shutdownNow();
+        }
+    }
+
+    private static int countPublishes(MqttDevice device, long timeoutMillis) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + timeoutMillis;
+        int count = 0;
+        while (System.currentTimeMillis() < deadline) {
+            MqttMessage message = awaitPublish(device.inbox,
+                    msg -> msg instanceof MqttPublishMessage, 1);
+            if (message == null) {
+                break;
+            }
+            ((MqttPublishMessage) message).release();
+            count++;
+        }
+        return count;
     }
 
     @Test
