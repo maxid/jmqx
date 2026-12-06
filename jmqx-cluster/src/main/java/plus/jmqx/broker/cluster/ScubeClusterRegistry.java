@@ -96,7 +96,8 @@ public class ScubeClusterRegistry implements ClusterRegistry {
     /**
      * 共享前缀索引：前缀 -> 共享组键集合
      * <p>
-     * 写路径在 {@link #sharedWriteLock} 内整体替换，读路径无锁访问。
+     * subscribe / unsubscribe 在 {@link #sharedWriteLock} 内原地更新；只有
+     * removeSharedRouteByNode 与 shutdown 会构建新映射并整体替换。读路径无锁访问。
      */
     private volatile Map<String, Set<SharedSubscriptionRegistry.SharedKey>> sharedPrefixIndex =
             new ConcurrentHashMap<>();
@@ -482,9 +483,6 @@ public class ScubeClusterRegistry implements ClusterRegistry {
         }
         sharedWriteLock.lock();
         try {
-            if (removedSharedNodes.contains(nodeId)) {
-                return;
-            }
             SharedSubscriptionRegistry.SharedKey key =
                     new SharedSubscriptionRegistry.SharedKey(shareName, filter);
             sharedTopicNodes.compute(key, (ignored, nodes) -> {
@@ -500,6 +498,10 @@ public class ScubeClusterRegistry implements ClusterRegistry {
                 return target;
             });
             invalidateSharedCache();
+            if (removedSharedNodes.contains(nodeId)) {
+                log.debug("shared subscription from removed node [{}] stored but suppressed until re-added",
+                        nodeId);
+            }
             log.debug("shared topic route added: share={}, filter=[{}] -> node=[{}]",
                     shareName, filter, nodeId);
         } finally {
@@ -576,6 +578,9 @@ public class ScubeClusterRegistry implements ClusterRegistry {
             }
             bucket.put(topic, new CachedSharedMatch(version, matched));
         }
+        if (matched.isEmpty()) {
+            return List.of();
+        }
         List<ClusterRegistry.SharedRoute> routes = new ArrayList<>(matched.size());
         String local = localNodeId;
         for (SharedSubscriptionRegistry.SharedKey key : matched) {
@@ -583,9 +588,18 @@ public class ScubeClusterRegistry implements ClusterRegistry {
             if (nodes == null || nodes.isEmpty()) {
                 continue;
             }
-            Set<String> remote = new HashSet<>(nodes);
-            if (local != null) {
-                remote.remove(local);
+            Set<String> remote;
+            if ((local == null || !nodes.contains(local)) && removedSharedNodes.isEmpty()) {
+                // 无需过滤时直接交给 SharedRoute 的 copyOf 复制，避免重复构造
+                remote = nodes;
+            } else {
+                remote = new HashSet<>(nodes);
+                if (local != null) {
+                    remote.remove(local);
+                }
+                if (!removedSharedNodes.isEmpty()) {
+                    remote.removeAll(removedSharedNodes);
+                }
             }
             if (!remote.isEmpty()) {
                 routes.add(new ClusterRegistry.SharedRoute(
