@@ -2636,10 +2636,10 @@ class MqttReceiveContextAuthGuardTest {
     }
 
     @Test
-    void allowsAuthThroughInitSessionOnlyWhenStateExists() {
+    void allowsAuthThroughInitSessionEvenWithoutState() {
         assertTrue(MqttReceiveContext.enhancedAuthAllowsAuth(
                 state(EnhancedAuthState.Phase.CONNECT_WAIT_CLIENT), MqttMessageType.AUTH));
-        assertFalse(MqttReceiveContext.enhancedAuthAllowsAuth(null, MqttMessageType.AUTH));
+        assertTrue(MqttReceiveContext.enhancedAuthAllowsAuth(null, MqttMessageType.AUTH));
         assertFalse(MqttReceiveContext.enhancedAuthAllowsAuth(
                 state(EnhancedAuthState.Phase.CONNECT_WAIT_CLIENT), MqttMessageType.CONNECT));
     }
@@ -2734,13 +2734,14 @@ Expected: 编译失败。
 
     /**
      * INIT 会话是否应放行 AUTH。
+     * <p>AUTH 一律进入处理器：无增强状态（v3/普通 v5）由处理器按协议错误关闭。</p>
      *
      * @param state 增强认证状态，可空
      * @param type  报文类型
      * @return true 表示放行
      */
     static boolean enhancedAuthAllowsAuth(EnhancedAuthState state, MqttMessageType type) {
-        return type == MqttMessageType.AUTH && state != null;
+        return type == MqttMessageType.AUTH;
     }
 ```
 - 补 import：`EnhancedAuthState`、`MqttMessageBuilder`（若未导入）、`MqttProperties`（已导入）。
