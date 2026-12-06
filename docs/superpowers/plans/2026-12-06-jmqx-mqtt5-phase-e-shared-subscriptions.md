@@ -42,7 +42,7 @@
 - Create: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/topic/SharedTopicFilterTest.java`
 - Create: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/topic/TopicMatcherTest.java`
 
-- [ ] **Step 1: 写 `SharedTopicFilterTest`**
+- [x] **Step 1: 写 `SharedTopicFilterTest`**
 
 ```java
 package plus.jmqx.broker.mqtt.topic;
@@ -111,7 +111,7 @@ class SharedTopicFilterTest {
 }
 ```
 
-- [ ] **Step 2: 写 `TopicMatcherTest`（与 `TreeNode` 语义对齐）**
+- [x] **Step 2: 写 `TopicMatcherTest`（与 `TreeNode` 语义对齐）**
 
 ```java
 package plus.jmqx.broker.mqtt.topic;
@@ -164,13 +164,13 @@ class TopicMatcherTest {
 }
 ```
 
-- [ ] **Step 3: 运行测试确认失败**
+- [x] **Step 3: 运行测试确认失败**
 
 Run: `mvn -pl jmqx-broker -Dtest='SharedTopicFilterTest,TopicMatcherTest' test`
 
 Expected: 编译失败，`SharedTopicFilter` / `TopicMatcher` 不存在。
 
-- [ ] **Step 4: 实现 `SharedTopicFilter`**
+- [x] **Step 4: 实现 `SharedTopicFilter`**
 
 ```java
 package plus.jmqx.broker.mqtt.topic;
@@ -300,7 +300,7 @@ public final class SharedTopicFilter {
 }
 ```
 
-- [ ] **Step 5: 实现 `TopicMatcher`**
+- [x] **Step 5: 实现 `TopicMatcher`**
 
 ```java
 package plus.jmqx.broker.mqtt.topic;
@@ -360,13 +360,13 @@ public final class TopicMatcher {
 }
 ```
 
-- [ ] **Step 6: 运行测试确认通过**
+- [x] **Step 6: 运行测试确认通过**
 
 Run: `mvn -pl jmqx-broker -Dtest='SharedTopicFilterTest,TopicMatcherTest' test`
 
 Expected: BUILD SUCCESS，全部测试通过。
 
-- [ ] **Step 7: 提交**
+- [x] **Step 7: 提交**
 
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/topic/SharedTopicFilter.java \
@@ -385,7 +385,7 @@ git commit -m "feat(v5): 增加共享订阅解析与主题匹配"
 - Create: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/registry/impl/DefaultSharedSubscriptionRegistry.java`
 - Create: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/registry/DefaultSharedSubscriptionRegistryTest.java`
 
-- [ ] **Step 1: 写注册表测试**
+- [x] **Step 1: 写注册表测试**
 
 ```java
 package plus.jmqx.broker.mqtt.registry;
@@ -505,13 +505,13 @@ class DefaultSharedSubscriptionRegistryTest {
 }
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `mvn -pl jmqx-broker -Dtest=DefaultSharedSubscriptionRegistryTest test`
 
 Expected: 编译失败，接口/实现不存在。
 
-- [ ] **Step 3: 实现接口**
+- [x] **Step 3: 实现接口**
 
 ```java
 package plus.jmqx.broker.mqtt.registry;
@@ -614,7 +614,7 @@ public interface SharedSubscriptionRegistry {
 }
 ```
 
-- [ ] **Step 4: 实现默认注册表**
+- [x] **Step 4: 实现默认注册表**
 
 ```java
 package plus.jmqx.broker.mqtt.registry.impl;
@@ -882,13 +882,13 @@ public class DefaultSharedSubscriptionRegistry implements SharedSubscriptionRegi
 }
 ```
 
-- [ ] **Step 5: 运行测试确认通过**
+- [x] **Step 5: 运行测试确认通过**
 
 Run: `mvn -pl jmqx-broker -Dtest=DefaultSharedSubscriptionRegistryTest test`
 
 Expected: BUILD SUCCESS。
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/registry/SharedSubscriptionRegistry.java \
@@ -910,7 +910,7 @@ git commit -m "feat(v5): 增加共享订阅注册表"
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/cluster/ClusterReceiverTest.java`
 - Test: `jmqx-cluster/src/test/java/plus/jmqx/broker/cluster/ClusterMessageCodecTest.java`
 
-- [ ] **Step 1: 写 `ClusterReceiverTest` 共享用例**
+- [x] **Step 1: 写 `ClusterReceiverTest` 共享用例**
 
 在 `ClusterReceiverTest` 增加：
 
@@ -947,7 +947,7 @@ import plus.jmqx.broker.mqtt.message.SharedGroup;
 import static org.junit.jupiter.api.Assertions.assertNull;
 ```
 
-- [ ] **Step 2: 在 `ClusterMessageCodecTest` 增加共享字段往返**
+- [x] **Step 2: 在 `ClusterMessageCodecTest` 增加共享字段往返**
 
 ```java
 @Test
@@ -977,7 +977,7 @@ void roundTripsSharedPublishFieldsAndTargetNode() throws Exception {
 }
 ```
 
-- [ ] **Step 3: 运行测试确认失败**
+- [x] **Step 3: 运行测试确认失败**
 
 Run: `mvn -pl jmqx-broker -Dtest=ClusterReceiverTest test`
 
@@ -987,7 +987,7 @@ Run: `mvn -pl jmqx-cluster -Dtest=ClusterMessageCodecTest test`
 
 Expected: 编译失败。
 
-- [ ] **Step 4: 修改消息模型**
+- [x] **Step 4: 修改消息模型**
 
 `HeapMqttMessage` 在 `properties` 后增加：
 
@@ -1058,7 +1058,7 @@ public record SharedGroup(String shareName, String filter) {
     private SharedGroup sharedGroup;
 ```
 
-- [ ] **Step 5: 修改 `ClusterReceiver.getMqttMessage`**
+- [x] **Step 5: 修改 `ClusterReceiver.getMqttMessage`**
 
 在设置 `PUBLISH_TARGET` 之后增加：
 
@@ -1074,7 +1074,7 @@ public record SharedGroup(String shareName, String filter) {
 import static plus.jmqx.broker.cluster.ClusterMessage.ClusterEvent.PUBLISH_SHARED;
 ```
 
-- [ ] **Step 6: 运行测试确认通过**
+- [x] **Step 6: 运行测试确认通过**
 
 Run: `mvn -pl jmqx-broker -Dtest=ClusterReceiverTest test`
 
@@ -1082,7 +1082,7 @@ Run: `mvn -pl jmqx-cluster -Dtest=ClusterMessageCodecTest test`
 
 Expected: BUILD SUCCESS。
 
-- [ ] **Step 7: 提交**
+- [x] **Step 7: 提交**
 
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/HeapMqttMessage.java \
@@ -1105,7 +1105,7 @@ git commit -m "feat(v5): 增加共享订阅集群消息模型"
 - Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/cluster/ClusterReceiver.java`
 - Test: `jmqx-cluster/src/test/java/plus/jmqx/broker/cluster/ScubeClusterRegistryTest.java`
 
-- [ ] **Step 1: 写 `ScubeClusterRegistry` 共享路由测试**
+- [x] **Step 1: 写 `ScubeClusterRegistry` 共享路由测试**
 
 在 `ScubeClusterRegistryTest` 增加：
 
@@ -1178,13 +1178,13 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `mvn -pl jmqx-cluster -Dtest=ScubeClusterRegistryTest test`
 
 Expected: 编译失败，共享路由方法不存在。
 
-- [ ] **Step 3: 扩展 `ClusterRegistry`**
+- [x] **Step 3: 扩展 `ClusterRegistry`**
 
 增加 import：
 
@@ -1236,7 +1236,7 @@ import java.util.Set;
     }
 ```
 
-- [ ] **Step 4: 实现 `ScubeClusterRegistry` 共享路由**
+- [x] **Step 4: 实现 `ScubeClusterRegistry` 共享路由**
 
 增加字段：
 
@@ -1493,7 +1493,7 @@ import plus.jmqx.broker.mqtt.topic.TopicMatcher;
             sharedMatchCache.clear();
 ```
 
-- [ ] **Step 5: 修改 `ClusterReceiver`**
+- [x] **Step 5: 修改 `ClusterReceiver`**
 
 增加 import：
 
@@ -1537,13 +1537,13 @@ import plus.jmqx.broker.mqtt.topic.SharedTopicFilter;
                                         || PUBLISH_SHARED.equals(event)) {
 ```
 
-- [ ] **Step 6: 运行测试确认通过**
+- [x] **Step 6: 运行测试确认通过**
 
 Run: `mvn -pl jmqx-cluster -Dtest=ScubeClusterRegistryTest test`
 
 Expected: BUILD SUCCESS。
 
-- [ ] **Step 7: 提交**
+- [x] **Step 7: 提交**
 
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/cluster/ClusterRegistry.java \
@@ -1563,7 +1563,7 @@ git commit -m "feat(v5): 增加集群共享订阅路由"
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/message/SubscriptionDeliveryTest.java`
 - Create: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/message/SharedSubscriptionDispatcherTest.java`
 
-- [ ] **Step 1: 在 `SubscriptionDeliveryTest` 增加单订阅计划测试**
+- [x] **Step 1: 在 `SubscriptionDeliveryTest` 增加单订阅计划测试**
 
 ```java
     @Test
@@ -1595,7 +1595,7 @@ git commit -m "feat(v5): 增加集群共享订阅路由"
 import static org.junit.jupiter.api.Assertions.assertNull;
 ```
 
-- [ ] **Step 2: 写 `SharedSubscriptionDispatcherTest`**
+- [x] **Step 2: 写 `SharedSubscriptionDispatcherTest`**
 
 ```java
 package plus.jmqx.broker.mqtt.message;
@@ -1845,13 +1845,13 @@ class SharedSubscriptionDispatcherTest {
 }
 ```
 
-- [ ] **Step 3: 运行测试确认失败**
+- [x] **Step 3: 运行测试确认失败**
 
 Run: `mvn -pl jmqx-broker -Dtest='SubscriptionDeliveryTest,SharedSubscriptionDispatcherTest' test`
 
 Expected: 编译失败，`planForSubscription` / `SharedSubscriptionDispatcher` 不存在。
 
-- [ ] **Step 4: 增加 `SubscriptionDelivery.planForSubscription`**
+- [x] **Step 4: 增加 `SubscriptionDelivery.planForSubscription`**
 
 在 `SubscriptionDelivery` 中增加：
 
@@ -1899,7 +1899,7 @@ Expected: 编译失败，`planForSubscription` / `SharedSubscriptionDispatcher` 
     }
 ```
 
-- [ ] **Step 5: 实现 `SharedSubscriptionDispatcher`**
+- [x] **Step 5: 实现 `SharedSubscriptionDispatcher`**
 
 ```java
 package plus.jmqx.broker.mqtt.message;
@@ -2136,13 +2136,13 @@ public final class SharedSubscriptionDispatcher {
 }
 ```
 
-- [ ] **Step 6: 运行测试确认通过**
+- [x] **Step 6: 运行测试确认通过**
 
 Run: `mvn -pl jmqx-broker -Dtest='SubscriptionDeliveryTest,SharedSubscriptionDispatcherTest' test`
 
 Expected: BUILD SUCCESS。
 
-- [ ] **Step 7: 提交**
+- [x] **Step 7: 提交**
 
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/SubscriptionDelivery.java \
@@ -2163,7 +2163,7 @@ git commit -m "feat(v5): 增加共享订阅分发器"
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/session/DefaultSessionManagerTest.java`
 - Test fakes: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/message/impl/PublishProcessorTest.java`、`jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/benchmark/DispatcherBenchmarkTest.java`
 
-- [ ] **Step 1: 写会话销毁测试**
+- [x] **Step 1: 写会话销毁测试**
 
 在 `DefaultSessionManagerTest` 增加：
 
@@ -2202,13 +2202,13 @@ import plus.jmqx.broker.mqtt.registry.SharedSubscriptionRegistry;
 import plus.jmqx.broker.mqtt.registry.impl.DefaultSharedSubscriptionRegistry;
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `mvn -pl jmqx-broker -Dtest=DefaultSessionManagerTest#destroyRemovesSharedMembership test`
 
 Expected: 编译失败，构造器与注册表类型不存在。
 
-- [ ] **Step 3: 扩展 `ReceiveContext`**
+- [x] **Step 3: 扩展 `ReceiveContext`**
 
 增加 import：
 
@@ -2235,7 +2235,7 @@ import plus.jmqx.broker.mqtt.registry.SharedSubscriptionRegistry;
     SharedSubscriptionDispatcher getSharedSubscriptionDispatcher();
 ```
 
-- [ ] **Step 4: 扩展 `AbstractReceiveContext`**
+- [x] **Step 4: 扩展 `AbstractReceiveContext`**
 
 增加 import：
 
@@ -2283,7 +2283,7 @@ import plus.jmqx.broker.mqtt.registry.impl.DefaultSharedSubscriptionRegistry;
                 }, sharedSubscriptionRegistry, sharedSubscriptionDispatcher);
 ```
 
-- [ ] **Step 5: 修改 `DefaultSessionManager` 构造器与销毁逻辑**
+- [x] **Step 5: 修改 `DefaultSessionManager` 构造器与销毁逻辑**
 
 增加 import：
 
@@ -2390,7 +2390,7 @@ import plus.jmqx.broker.mqtt.topic.SharedTopicFilter;
     }
 ```
 
-- [ ] **Step 6: 修正 `DefaultTopicRegistry` 的未知 filter 移除**
+- [x] **Step 6: 修正 `DefaultTopicRegistry` 的未知 filter 移除**
 
 `clear(session)` 会遍历会话索引中的共享 filter，但共享 filter 从未写入普通树。将
 `DefaultTopicRegistry.removeSubscribeTopic` 从 `computeIfAbsent` 改为 `get`，避免为未知
@@ -2413,7 +2413,7 @@ filter 创建空集合：
 
 > 该改动不改变可见行为，仅为清理共享 filter 经过 `clear(session)` 时的空集合残留；无需新增测试。
 
-- [ ] **Step 7: 更新测试替身**
+- [x] **Step 7: 更新测试替身**
 
 `PublishProcessorTest.TestContext`：
 
@@ -2489,13 +2489,13 @@ import plus.jmqx.broker.mqtt.registry.impl.DefaultSharedSubscriptionRegistry;
         }
 ```
 
-- [ ] **Step 8: 运行测试确认通过**
+- [x] **Step 8: 运行测试确认通过**
 
 Run: `mvn -pl jmqx-broker -Dtest='DefaultSessionManagerTest,PublishProcessorTest,DispatcherBenchmarkTest' test`
 
 Expected: BUILD SUCCESS。
 
-- [ ] **Step 9: 提交**
+- [x] **Step 9: 提交**
 
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/context/ReceiveContext.java \
@@ -2515,7 +2515,7 @@ git commit -m "feat(v5): 注入共享订阅注册表并清理会话成员"
 - Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/impl/SubscribeProcessor.java`
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/message/impl/SubscribeProcessorTest.java`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 在 `SubscribeProcessorTest` 增加：
 
@@ -2615,13 +2615,13 @@ import plus.jmqx.broker.mqtt.topic.SharedTopicFilter;
 import java.util.ArrayList;
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `mvn -pl jmqx-broker -Dtest=SubscribeProcessorTest test`
 
 Expected: 编译失败，`hasSharedNoLocal` / `shared()` / 4 参数 `GrantedSubscription` 不存在。
 
-- [ ] **Step 3: 修改 `SubscribeProcessor`**
+- [x] **Step 3: 修改 `SubscribeProcessor`**
 
 增加 import：
 
@@ -2730,7 +2730,7 @@ import plus.jmqx.broker.mqtt.topic.SharedTopicFilter;
     }
 ```
 
-- [ ] **Step 4: 修改 `applySubscribeResult` 与回滚**
+- [x] **Step 4: 修改 `applySubscribeResult` 与回滚**
 
 在 `applySubscribeResult` 开头增加：
 
@@ -2857,13 +2857,13 @@ import plus.jmqx.broker.mqtt.topic.SharedTopicFilter;
     }
 ```
 
-- [ ] **Step 5: 运行测试确认通过**
+- [x] **Step 5: 运行测试确认通过**
 
 Run: `mvn -pl jmqx-broker -Dtest=SubscribeProcessorTest test`
 
 Expected: BUILD SUCCESS。
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/impl/SubscribeProcessor.java \
@@ -2879,7 +2879,7 @@ git commit -m "feat(v5): 接入共享订阅 SUBSCRIBE 流程"
 - Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/impl/UnsubscribeProcessor.java`
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/message/impl/UnsubscribeProcessorTest.java`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 在 `UnsubscribeProcessorTest` 增加：
 
@@ -2929,13 +2929,13 @@ import plus.jmqx.broker.mqtt.registry.impl.DefaultSharedSubscriptionRegistry;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `mvn -pl jmqx-broker -Dtest=UnsubscribeProcessorTest test`
 
 Expected: 编译失败。
 
-- [ ] **Step 3: 修改 `UnsubscribeProcessor`**
+- [x] **Step 3: 修改 `UnsubscribeProcessor`**
 
 增加 import：
 
@@ -3033,13 +3033,13 @@ import plus.jmqx.broker.mqtt.topic.SharedTopicFilter;
     }
 ```
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `mvn -pl jmqx-broker -Dtest=UnsubscribeProcessorTest test`
 
 Expected: BUILD SUCCESS。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/impl/UnsubscribeProcessor.java \
@@ -3055,7 +3055,7 @@ git commit -m "feat(v5): 接入共享订阅 UNSUBSCRIBE 流程"
 - Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/impl/PublishProcessor.java`
 - Modify: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/message/impl/PublishProcessorTest.java`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 在 `PublishProcessorTest` 增加：
 
@@ -3194,13 +3194,13 @@ import plus.jmqx.broker.mqtt.registry.SharedSubscriptionRegistry;
 import plus.jmqx.broker.mqtt.message.SharedGroup;
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `mvn -pl jmqx-broker -Dtest=PublishProcessorTest test`
 
 Expected: 新增断言失败（共享成员未收到、PUBACK 为 0x10）。
 
-- [ ] **Step 3: 修改 `PublishProcessor.processAuthorized`**
+- [x] **Step 3: 修改 `PublishProcessor.processAuthorized`**
 
 在 `if (Boolean.TRUE.equals(session.getIsCluster())) {` 分支开头增加：
 
@@ -3268,13 +3268,13 @@ QoS0 分支改为：
                 return;
 ```
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `mvn -pl jmqx-broker -Dtest=PublishProcessorTest test`
 
 Expected: BUILD SUCCESS。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/impl/PublishProcessor.java \
@@ -3291,7 +3291,7 @@ git commit -m "feat(v5): 接入共享订阅 PUBLISH 扇出"
 - Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/session/DefaultSessionManager.java`
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/session/DefaultSessionManagerTest.java`
 
-- [ ] **Step 1: 写 Will 共享投递测试**
+- [x] **Step 1: 写 Will 共享投递测试**
 
 在 `DefaultSessionManagerTest` 增加：
 
@@ -3352,13 +3352,13 @@ git commit -m "feat(v5): 接入共享订阅 PUBLISH 扇出"
 import plus.jmqx.broker.mqtt.message.SharedSubscriptionDispatcher;
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `mvn -pl jmqx-broker -Dtest=DefaultSessionManagerTest#publishWillDispatchesToSharedMember test`
 
 Expected: 共享成员未收到 Will，`captured` 为空。
 
-- [ ] **Step 3: 修改 `publishWill`**
+- [x] **Step 3: 修改 `publishWill`**
 
 将：
 
@@ -3437,7 +3437,7 @@ Expected: 共享成员未收到 Will，`captured` 为空。
     }
 ```
 
-- [ ] **Step 4: 在 `CommonProcessor` PUBREL 路径增加共享扇出**
+- [x] **Step 4: 在 `CommonProcessor` PUBREL 路径增加共享扇出**
 
 在 PUBREL 分支的普通 `for (SubscriptionDelivery.Delivery delivery : deliveries)` 循环之后、`Optional.ofNullable(context.getTimeAckManager()...)` 之前增加：
 
@@ -3446,7 +3446,7 @@ Expected: 共享成员未收到 Will，`captured` 为空。
                                 pmsg, session, publishProperties, expiryAtMillis, false);
 ```
 
-- [ ] **Step 5: 运行测试确认通过**
+- [x] **Step 5: 运行测试确认通过**
 
 Run: `mvn -pl jmqx-broker -Dtest=DefaultSessionManagerTest test`
 
@@ -3454,7 +3454,7 @@ Expected: BUILD SUCCESS。
 
 > QoS2 共享投递的端到端行为由 Task 12 的 QoS2 网络测试覆盖；`CommonProcessor` 的修改只是同一 dispatcher 调用，无需单独构造完整上下文。
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/impl/CommonProcessor.java \
@@ -3474,7 +3474,7 @@ git commit -m "feat(v5): 接入 QoS2 与 Will 共享投递"
 - Modify: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/MqttProtocolCompatibilityTest.java`
 - Modify: `jmqx-broker/README.md`
 
-- [ ] **Step 1: 更新测试断言为 1**
+- [x] **Step 1: 更新测试断言为 1**
 
 `ServerCapabilitiesTest`：
 
@@ -3499,13 +3499,13 @@ git commit -m "feat(v5): 接入 QoS2 与 Will 共享投递"
         assertEquals(1, ((MqttProperties.IntegerProperty) shared).value());
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `mvn -pl jmqx-broker -Dtest='ServerCapabilitiesTest,MqttMessageBuilderTest,MqttProtocolCompatibilityTest' test`
 
 Expected: 断言失败（当前宣告 0）。
 
-- [ ] **Step 3: 修改 `ServerCapabilities`**
+- [x] **Step 3: 修改 `ServerCapabilities`**
 
 `DEFAULTS`：
 
@@ -3537,13 +3537,13 @@ Expected: 断言失败（当前宣告 0）。
                 true);
 ```
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `mvn -pl jmqx-broker -Dtest='ServerCapabilitiesTest,MqttMessageBuilderTest,MqttProtocolCompatibilityTest' test`
 
 Expected: BUILD SUCCESS。
 
-- [ ] **Step 5: 更新 README**
+- [x] **Step 5: 更新 README**
 
 将 `CONNACK Shared Subscription Available` 行改为：
 
@@ -3563,7 +3563,7 @@ Expected: BUILD SUCCESS。
 > 共享订阅为在线语义：离线成员不参与选路、不进入离线队列；订阅共享不投递 retained。集群共享投递是 best-effort，目标节点无成员或节点退出时该组消息丢弃，不回退广播。
 ```
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/session/ServerCapabilities.java \
@@ -3582,7 +3582,7 @@ git commit -m "feat(v5): 宣告共享订阅能力"
 - Modify: `jmqx-broker/src/test/java/plus/jmqx/broker/support/RawMqttClient.java`
 - Create: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/Mqtt5SharedSubscriptionTest.java`
 
-- [ ] **Step 1: 扩展 `RawMqttClient`**
+- [x] **Step 1: 扩展 `RawMqttClient`**
 
 增加方法：
 
@@ -3628,7 +3628,7 @@ git commit -m "feat(v5): 宣告共享订阅能力"
     }
 ```
 
-- [ ] **Step 2: 写网络测试类**
+- [x] **Step 2: 写网络测试类**
 
 ```java
 package plus.jmqx.broker.mqtt;
@@ -4079,13 +4079,13 @@ class Mqtt5SharedSubscriptionTest {
 }
 ```
 
-- [ ] **Step 3: 运行网络测试**
+- [x] **Step 3: 运行网络测试**
 
 Run: `mvn -pl jmqx-broker -Djmqx.network.tests=true -Dtest=Mqtt5SharedSubscriptionTest test`
 
 Expected: BUILD SUCCESS，全部用例通过。若 `offlineSharedMemberIsSkippedAndNotQueued` 因会话过期清理时序失败，先把该测试的 `sessionExpirySweepIntervalMillis` 调大或等待 `OFFLINE` 状态后再发布，不要放宽断言。
 
-- [ ] **Step 4: 提交**
+- [x] **Step 4: 提交**
 
 ```bash
 git add jmqx-broker/src/test/java/plus/jmqx/broker/support/RawMqttClient.java \
@@ -4100,7 +4100,7 @@ git commit -m "test(v5): 增加共享订阅网络闭环测试"
 **Files:**
 - Modify: `jmqx-cluster/src/test/java/plus/jmqx/broker/BootstrapTest.java`
 
-- [ ] **Step 1: 增加集群共享订阅测试**
+- [x] **Step 1: 增加集群共享订阅测试**
 
 在 `BootstrapTest` 增加：
 
@@ -4176,13 +4176,13 @@ git commit -m "test(v5): 增加共享订阅网络闭环测试"
 import static org.junit.jupiter.api.Assertions.assertFalse;
 ```
 
-- [ ] **Step 2: 运行集群测试**
+- [x] **Step 2: 运行集群测试**
 
 Run: `mvn -pl jmqx-cluster -Djmqx.integration.tests=true -Dtest=BootstrapTest#testSharedSubscriptionClusterRoundRobin test`
 
 Expected: BUILD SUCCESS，两个节点各收到约一半消息。若固定端口被占用，先确认没有残留 Broker 进程；不要改端口绕过测试。
 
-- [ ] **Step 3: 提交**
+- [x] **Step 3: 提交**
 
 ```bash
 git add jmqx-cluster/src/test/java/plus/jmqx/broker/BootstrapTest.java
@@ -4199,7 +4199,7 @@ git commit -m "test(v5): 增加集群共享订阅集成测试"
 - Modify: `docs/superpowers/specs/2026-12-06-jmqx-mqtt5-phase-e-shared-subscriptions-design.md`
 - Modify: 本计划文件（勾选全部 Task）
 
-- [ ] **Step 1: 运行 broker 全量测试**
+- [x] **Step 1: 运行 broker 全量测试**
 
 ```bash
 mvn -pl jmqx-broker test
@@ -4209,7 +4209,7 @@ mvn -pl jmqx-broker -Djmqx.integration.tests=true test
 
 Expected: 全部通过。若 `MassiveConnectionTest` 在 macOS 因 `kern.ipc.somaxconn=128` 偶发失败，记录并在同一环境重跑确认，不修改测试阈值。
 
-- [ ] **Step 2: 运行 client 与 cluster 回归**
+- [x] **Step 2: 运行 client 与 cluster 回归**
 
 ```bash
 mvn -pl jmqx-client -am -Djmqx.integration.tests=true test
@@ -4220,7 +4220,7 @@ mvn -pl jmqx-cluster -Djmqx.integration.tests=true test
 
 Expected: 全部通过。
 
-- [ ] **Step 3: 运行无共享订阅基准**
+- [x] **Step 3: 运行无共享订阅基准**
 
 ```bash
 mvn -pl jmqx-broker -Djmqx.benchmark.tests=true -Dtest=MqttLoadBenchmarkTest test
@@ -4230,7 +4230,7 @@ mvn -pl jmqx-broker -Djmqx.benchmark.tests=true -Dtest=MqttLoadBenchmarkTest tes
 
 Expected: 三次中位数 ≥ 6390 msg/s；若低于门槛，先检查共享匹配快路径是否产生额外分配，再优化后重跑。
 
-- [ ] **Step 4: 更新路线图**
+- [x] **Step 4: 更新路线图**
 
 在 `docs/superpowers/specs/2026-12-02-jmqx-mqtt5-roadmap-and-session-lifecycle-design.md`：
 
@@ -4238,7 +4238,7 @@ Expected: 三次中位数 ≥ 6390 msg/s；若低于门槛，先检查共享匹�
 - §5.7 CONNACK 中 `Shared Subscription Available = 0（保持）` 改为 `= 1`；
 - 验收章节补充 Phase E 的回归与网络/集群测试结论。
 
-- [ ] **Step 5: 更新设计文档状态**
+- [x] **Step 5: 更新设计文档状态**
 
 将 `docs/superpowers/specs/2026-12-06-jmqx-mqtt5-phase-e-shared-subscriptions-design.md` 的状态改为：
 
@@ -4248,11 +4248,11 @@ Expected: 三次中位数 ≥ 6390 msg/s；若低于门槛，先检查共享匹�
 
 并在文末追加“实现结果”小节，记录实际提交、测试数量与基准结果；不要修改原有设计决策。
 
-- [ ] **Step 6: 勾选本计划**
+- [x] **Step 6: 勾选本计划**
 
 将本文件所有 `- [ ]` 改为 `- [x]`，并在末尾追加“实际提交”列表。
 
-- [ ] **Step 7: 提交文档**
+- [x] **Step 7: 提交文档**
 
 ```bash
 git add jmqx-broker/README.md \
@@ -4274,3 +4274,26 @@ git commit -m "docs(v5): Phase E 共享订阅验收完成"
 6. README、路线图、设计文档与计划文件同步完成，所有 Task 勾选。
 
 
+
+---
+
+## 实际提交
+
+Phase E 实现提交范围 `6c2b872..115255d`（分支 `dev`，未推送），按 Task 分组：
+
+| Task | 提交 |
+| --- | --- |
+| Task 1 共享订阅解析与主题匹配 | `1eb0610` feat(v5): 增加共享订阅解析与主题匹配；`d21a693` fix(v5): 共享订阅主题匹配改为迭代并补充边界测试 |
+| Task 2 共享订阅注册表 | `2c01ea4` feat(v5): 增加共享订阅注册表；`e81bc69` test(v5): 补充共享订阅注册表精确匹配与缓存失效用例；`0c7e6ea` fix(v5): 加固共享订阅注册表并发与缓存一致性 |
+| Task 3 集群消息模型 | `a2027af` feat(v5): 增加共享订阅集群消息模型；`5e228d3` fix(v5): 校验共享组消息字段并补集群模型测试 |
+| Task 4 集群共享路由与 `PUBLISH_SHARED` 接收 | `5cfc16f` feat(v5): 增加集群共享订阅路由；`84035de` fix(v5): 加固集群共享路由并发与缓存一致性；`357a8a4` fix(v5): 修正共享路由墓碑语义与回归测试 |
+| Task 5 投递计划与共享订阅分发器 | `3baa3e1` feat(v5): 增加共享订阅分发器；`1fdc7f5` fix(v5): 优化共享分发器快路径与失败指标；`350c98a` fix(v5): 修正共享分发器轮询游标重置 |
+| Task 6 上下文注入与会话销毁清理 | `a85e161` feat(v5): 注入共享订阅注册表并清理会话成员；`ae3714a` test(v5): 覆盖共享订阅集群退订决策 |
+| Task 7 SUBSCRIBE 解析、ACL 与注册 | `3e1ce89` feat(v5): 接入共享订阅 SUBSCRIBE 流程；`40b1d42` fix(v5): 收紧共享订阅回滚与 v3 拒绝码 |
+| Task 8 UNSUBSCRIBE 共享退订 | `11fab1c` feat(v5): 接入共享订阅 UNSUBSCRIBE 流程；`b8ecfcc` fix(v5): 修正共享退订集群决策并补流程测试 |
+| Task 9 PUBLISH 本地共享扇出与目标节点投递 | `4f4c420` feat(v5): 接入共享订阅 PUBLISH 扇出；`3fe5b36` fix(v5): 收紧共享订阅 PUBLISH 扇出 |
+| Task 10 QoS2 PUBREL 扇出与 Will 共享投递 | `2ead9e3` feat(v5): 接入 QoS2 与 Will 共享投递；`7d52361` fix(v5): 加固 Will 共享投递 |
+| Task 11 CONNACK 能力宣告与 README | `d6d6b30` feat(v5): 宣告共享订阅能力；`779a279` fix(v5): 修正共享订阅能力文档与断言 |
+| Task 12 网络闭环测试 | `52d3566` test(v5): 增加共享订阅网络闭环测试；`4dea60c` fix(v5): 加固共享订阅网络测试 |
+| Task 13 集群共享投递集成测试 | `4417d6a` test(v5): 增加集群共享订阅集成测试；`115255d` fix(v5): 加固集群共享订阅测试时序 |
+| 设计与计划 | `e0dc718` 共享订阅设计文档；`6c2b872` Phase E 实现计划 |

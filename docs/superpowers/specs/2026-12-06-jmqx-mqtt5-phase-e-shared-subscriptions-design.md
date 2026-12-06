@@ -1,6 +1,6 @@
 # jmqx MQTT v5 Phase E：共享订阅设计
 
-- **状态**: 设计已确认，待实现（2026-12-06）
+- **状态**: 已实现并通过验收（2026-12-06）
 - **日期**: 2026-12-06
 - **范围**: jmqx-broker、jmqx-cluster
 - **依赖**: Phase A（会话生命周期）、Phase C（订阅选项与重叠订阅合并）、Phase D（诊断与属性持久化）
@@ -654,3 +654,73 @@ mvn -pl jmqx-cluster test
 
 - `jmqx-client`：订阅 API 直接透传 filter，无需修改。
 - 普通订阅的主题匹配语义与集群普通过滤器路由。
+
+---
+
+## 16. 实现结果
+
+> 本阶段按计划完成，原有设计决策不变；本节仅记录实际落地、验证数据与已知限制。
+
+### 16.1 提交清单（按 Task）
+
+实现提交范围 `6c2b872..115255d`（分支 `dev`，未推送）：
+
+| Task | 提交 |
+| --- | --- |
+| Task 1 共享订阅解析与主题匹配 | `1eb0610` feat(v5): 增加共享订阅解析与主题匹配；`d21a693` fix(v5): 共享订阅主题匹配改为迭代并补充边界测试 |
+| Task 2 共享订阅注册表 | `2c01ea4` feat(v5): 增加共享订阅注册表；`e81bc69` test(v5): 补充共享订阅注册表精确匹配与缓存失效用例；`0c7e6ea` fix(v5): 加固共享订阅注册表并发与缓存一致性 |
+| Task 3 集群消息模型 | `a2027af` feat(v5): 增加共享订阅集群消息模型；`5e228d3` fix(v5): 校验共享组消息字段并补集群模型测试 |
+| Task 4 集群共享路由与 `PUBLISH_SHARED` 接收 | `5cfc16f` feat(v5): 增加集群共享订阅路由；`84035de` fix(v5): 加固集群共享路由并发与缓存一致性；`357a8a4` fix(v5): 修正共享路由墓碑语义与回归测试 |
+| Task 5 投递计划与共享订阅分发器 | `3baa3e1` feat(v5): 增加共享订阅分发器；`1fdc7f5` fix(v5): 优化共享分发器快路径与失败指标；`350c98a` fix(v5): 修正共享分发器轮询游标重置 |
+| Task 6 上下文注入与会话销毁清理 | `a85e161` feat(v5): 注入共享订阅注册表并清理会话成员；`ae3714a` test(v5): 覆盖共享订阅集群退订决策 |
+| Task 7 SUBSCRIBE 解析、ACL 与注册 | `3e1ce89` feat(v5): 接入共享订阅 SUBSCRIBE 流程；`40b1d42` fix(v5): 收紧共享订阅回滚与 v3 拒绝码 |
+| Task 8 UNSUBSCRIBE 共享退订 | `11fab1c` feat(v5): 接入共享订阅 UNSUBSCRIBE 流程；`b8ecfcc` fix(v5): 修正共享退订集群决策并补流程测试 |
+| Task 9 PUBLISH 本地共享扇出与目标节点投递 | `4f4c420` feat(v5): 接入共享订阅 PUBLISH 扇出；`3fe5b36` fix(v5): 收紧共享订阅 PUBLISH 扇出 |
+| Task 10 QoS2 PUBREL 扇出与 Will 共享投递 | `2ead9e3` feat(v5): 接入 QoS2 与 Will 共享投递；`7d52361` fix(v5): 加固 Will 共享投递 |
+| Task 11 CONNACK 能力宣告与 README | `d6d6b30` feat(v5): 宣告共享订阅能力；`779a279` fix(v5): 修正共享订阅能力文档与断言 |
+| Task 12 网络闭环测试 | `52d3566` test(v5): 增加共享订阅网络闭环测试；`4dea60c` fix(v5): 加固共享订阅网络测试 |
+| Task 13 集群共享投递集成测试 | `4417d6a` test(v5): 增加集群共享订阅集成测试；`115255d` fix(v5): 加固集群共享订阅测试时序 |
+
+设计与计划提交：`e0dc718`（本设计文档）、`6c2b872`（实现计划）。
+
+### 16.2 测试结果
+
+环境：`Darwin 27.2.0 arm64`、OpenJDK `17.0.17` LTS（Corretto）、Maven `3.9.12`、Apple M1 Max（10 核）、`kern.ipc.somaxconn=128`。
+
+| 命令 | 结果 |
+| --- | --- |
+| `mvn -pl jmqx-broker test` | 469 run / 0 fail / 0 error / 84 skipped，BUILD SUCCESS |
+| `mvn -pl jmqx-broker -Djmqx.network.tests=true test` | 首轮 12 个本地连接 5s 超时（`TcpClientConnect couldn't be started within 5000ms`）；隔离复跑 `MqttNetworkProtocolTest` 11/11、`Mqtt5SharedSubscriptionTest` 13/13 全绿；整套重跑 469 run / 0 fail / 7 skipped，BUILD SUCCESS |
+| `mvn -pl jmqx-broker -Djmqx.integration.tests=true test` | 469 run / 0 fail / 78 skipped，BUILD SUCCESS（含 `MassiveConnectionTest` 10000 连接 / 0 错误） |
+| `mvn -pl jmqx-client -am -Djmqx.integration.tests=true test` | 首轮 broker `MassiveConnectionTest` 出现 2 个连接错误（client 未执行）；`MassiveConnectionTest` 单独复跑 10000/0 通过；整套重跑 broker 469/0/78 + client 41/0/0，BUILD SUCCESS |
+| `mvn -pl jmqx-client -Dtest='*IT' test` | 39 run / 0 fail / 4 skipped，BUILD SUCCESS（4 个跳过为需要第三方 Broker 的 `*ThirdPartyIT`） |
+| `mvn -pl jmqx-cluster test` | 22 run / 0 fail / 9 skipped，BUILD SUCCESS |
+| `mvn -pl jmqx-cluster -Djmqx.integration.tests=true test` | 22 run / 1 failure / 2 errors；`BootstrapTest#testSharedSubscriptionClusterRoundRobin`（10 条发布 5/5 均分）、`ScubeClusterRegistryTest` 9/9、`ClusterStressTest` 1/1 通过；失败项为既有测试隔离问题，隔离复跑 `clusterDispatcher01/02` 2/2 与 `MassiveConnectionTest` 1/1 均通过 |
+
+说明：
+
+- 网络测试首轮超时为运行环境抖动（本机 `somaxconn=128` + 全量测试同 JVM 连接压力），隔离复跑与整套重跑均通过，未修改任何测试阈值。
+- 集群集成全量中 `BootstrapTest.clusterDispatcher01/02` 复用固定 namespace `jmqx-cluster` 的 node-1/node-2，与同 JVM 先前用例冲突；`MassiveConnectionTest` 固定端口与同 JVM 其他集群用例交错，出现 `Can't assign requested address`（macOS 临时端口耗尽）。两者均为既有测试隔离问题，与本阶段实现无关。
+- 网络共享订阅 13/13；集群共享订阅两节点 5/5 均分且无重复。
+
+### 16.3 无共享订阅基准
+
+`MqttLoadBenchmarkTest`（QoS0、10 订阅者、4 发布者、20000 条、128B、`bench.port=18830`）连续运行 3 次：
+
+- 运行 1：7245 msg/s
+- 运行 2：8340 msg/s
+- 运行 3：8635 msg/s
+- **中位数：8340 msg/s**
+
+Phase D 基线（HEAD `96eb2d4`）为 7101 msg/s；中位数比值 **117.45%**，高于 90% 门槛（≥6390 msg/s）。未观察到共享匹配快路径带来的吞吐回退，本阶段无需性能优化改动。
+
+### 16.4 残余风险 / 已知限制
+
+1. **集群共享投递 best-effort**：目标节点无成员或退出时，该组消息丢弃，不重选、不回退广播；集群发送失败仅记录 debug 日志。
+2. **订阅应用窗口**：`SubscribeProcessor` 的 apply 阶段先写会话索引、后注册共享注册表，极端并发（订阅应用与集群退订/销毁交错）可能留下“注册表有成员而会话索引缺失”的窗口（根因已记录）。
+3. **墓碑集合无上限**：`ScubeClusterRegistry.removedSharedNodes` 目前无上限，节点长期频繁上下线会累积；节点重新加入或 coordinator shutdown 时清理。
+4. **构造器一致性**：6/7 参 `DefaultSessionManager` 构造函数会各自创建独立的 `DefaultSharedSubscriptionRegistry`；生产路径使用 8 参构造注入同一实例，直接使用 6/7 参构造的自定义装配需自行保证一致性。
+5. **主题树无裁剪**：`TreeNode` 无裁剪/压缩，长期大量短生命周期订阅的主题树节点会累积（共享树沿用同一实现）。
+6. **沿用既有主题语义**：共享匹配沿用 broker 既有语义，`a/#` 不匹配父级 `a`，`$` 命名空间未与 `#` 隔离（Phase E 设计非目标）。
+7. **集群 Will 不对称**：Will 可通过 `PUBLISH_SHARED` 投递到远程共享组，但普通订阅的 Will fan-out 仍只在本地节点（既有行为，本阶段未改变）。
+8. **既有缺陷（Phase E 外）**：`MqttReceiveContext.handleDecoded` 在解码失败消息 `fixedHeader()` 为 null 时直接解引用，NPE 会掩盖真实解码错误并跳过 DISCONNECT/close 诊断路径；未在本阶段修复。
