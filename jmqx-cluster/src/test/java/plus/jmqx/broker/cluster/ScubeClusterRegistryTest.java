@@ -6,6 +6,11 @@ import plus.jmqx.broker.mqtt.message.CloseMqttMessage;
 import java.lang.reflect.Field;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -76,6 +81,63 @@ class ScubeClusterRegistryTest {
         registry.removeSharedRouteByNode("ns:B");
 
         assertTrue(registry.resolveSharedRoutes("t/1").isEmpty());
+    }
+
+    @Test
+    void sharedRouteCacheInvalidatedOnSubscribe() throws Exception {
+        ScubeClusterRegistry registry = new ScubeClusterRegistry();
+        setLocalNode(registry, "ns:A");
+        registry.subscribeSharedTopic("g", "t/+", "ns:B");
+
+        // 热缓存一次
+        assertEquals(1, registry.resolveSharedRoutes("t/1").size());
+
+        registry.subscribeSharedTopic("h", "t/+", "ns:C");
+
+        assertEquals(2, registry.resolveSharedRoutes("t/1").size());
+    }
+
+    @Test
+    void removedNodeTombstoneBlocksLateSubscribeUntilAdded() throws Exception {
+        ScubeClusterRegistry registry = new ScubeClusterRegistry();
+        setLocalNode(registry, "ns:A");
+        registry.nodeRemoved("ns:B");
+        registry.subscribeSharedTopic("g", "t/+", "ns:B");
+        assertTrue(registry.resolveSharedRoutes("t/1").isEmpty());
+
+        registry.nodeAdded("ns:B");
+        registry.subscribeSharedTopic("g", "t/+", "ns:B");
+        assertEquals(Set.of("ns:B"), registry.resolveSharedRoutes("t/1").get(0).nodeIds());
+    }
+
+    @Test
+    void concurrentSubscribeAndRemoveKeepsRouteConsistent() throws Exception {
+        ScubeClusterRegistry registry = new ScubeClusterRegistry();
+        setLocalNode(registry, "ns:A");
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            List<Callable<Void>> tasks = List.of(
+                    () -> {
+                        for (int i = 0; i < 500; i++) {
+                            registry.subscribeSharedTopic("g", "t/+", "ns:B");
+                        }
+                        return null;
+                    },
+                    () -> {
+                        for (int i = 0; i < 500; i++) {
+                            registry.removeSharedRouteByNode("ns:B");
+                        }
+                        return null;
+                    });
+            for (Future<?> future : executor.invokeAll(tasks, 10, TimeUnit.SECONDS)) {
+                future.get();
+            }
+        } finally {
+            executor.shutdownNow();
+        }
+
+        registry.subscribeSharedTopic("g", "t/+", "ns:B");
+        assertEquals(Set.of("ns:B"), registry.resolveSharedRoutes("t/1").get(0).nodeIds());
     }
 
     private static void setLocalNode(ScubeClusterRegistry registry, String nodeId) throws Exception {

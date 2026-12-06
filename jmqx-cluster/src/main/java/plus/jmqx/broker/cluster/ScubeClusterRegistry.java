@@ -30,6 +30,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.Collectors;
 
 /**
@@ -93,15 +95,41 @@ public class ScubeClusterRegistry implements ClusterRegistry {
 
     /**
      * 共享前缀索引：前缀 -> 共享组键集合
+     * <p>
+     * 写路径在 {@link #sharedWriteLock} 内整体替换，读路径无锁访问。
      */
-    private final Map<String, Set<SharedSubscriptionRegistry.SharedKey>> sharedPrefixIndex =
+    private volatile Map<String, Set<SharedSubscriptionRegistry.SharedKey>> sharedPrefixIndex =
             new ConcurrentHashMap<>();
 
     /**
-     * 共享路由匹配缓存：topic 前缀 -> (topic -> 共享组键)
+     * 共享路由匹配缓存：topic 前缀 -> (topic -> 版本化匹配结果)
      */
-    private final Map<String, Map<String, Set<SharedSubscriptionRegistry.SharedKey>>> sharedMatchCache =
+    private final Map<String, Map<String, CachedSharedMatch>> sharedMatchCache =
             new ConcurrentHashMap<>();
+
+    /**
+     * 共享缓存版本；写路径递增，使竞态中旧版本结果失效
+     */
+    private final AtomicLong sharedCacheVersion = new AtomicLong();
+
+    /**
+     * 共享路由写锁：保证多结构更新原子性
+     */
+    private final ReentrantLock sharedWriteLock = new ReentrantLock();
+
+    /**
+     * 已移除节点墓碑：阻止迟到的 SUBSCRIBE 重新加入死节点
+     */
+    private final Set<String> removedSharedNodes = ConcurrentHashMap.newKeySet();
+
+    /**
+     * 版本化共享匹配缓存项
+     *
+     * @param version 缓存版本
+     * @param keys    匹配的共享组键
+     */
+    private record CachedSharedMatch(long version, Set<SharedSubscriptionRegistry.SharedKey> keys) {
+    }
 
     /**
      * 集群消息 Sink 的待消费计数（用于队列深度指标）
@@ -452,14 +480,31 @@ public class ScubeClusterRegistry implements ClusterRegistry {
         if (shareName == null || filter == null || nodeId == null) {
             return;
         }
-        SharedSubscriptionRegistry.SharedKey key =
-                new SharedSubscriptionRegistry.SharedKey(shareName, filter);
-        sharedTopicNodes.computeIfAbsent(key, ignored -> ConcurrentHashMap.newKeySet()).add(nodeId);
-        String prefix = extractPrefix(filter);
-        sharedPrefixIndex.computeIfAbsent(prefix, ignored -> ConcurrentHashMap.newKeySet()).add(key);
-        sharedMatchCache.clear();
-        log.debug("shared topic route added: share={}, filter=[{}] -> node=[{}]",
-                shareName, filter, nodeId);
+        sharedWriteLock.lock();
+        try {
+            if (removedSharedNodes.contains(nodeId)) {
+                return;
+            }
+            SharedSubscriptionRegistry.SharedKey key =
+                    new SharedSubscriptionRegistry.SharedKey(shareName, filter);
+            sharedTopicNodes.compute(key, (ignored, nodes) -> {
+                Set<String> target = nodes == null ? ConcurrentHashMap.newKeySet() : nodes;
+                target.add(nodeId);
+                return target;
+            });
+            String prefix = extractPrefix(filter);
+            sharedPrefixIndex.compute(prefix, (ignored, keys) -> {
+                Set<SharedSubscriptionRegistry.SharedKey> target =
+                        keys == null ? ConcurrentHashMap.newKeySet() : keys;
+                target.add(key);
+                return target;
+            });
+            invalidateSharedCache();
+            log.debug("shared topic route added: share={}, filter=[{}] -> node=[{}]",
+                    shareName, filter, nodeId);
+        } finally {
+            sharedWriteLock.unlock();
+        }
     }
 
     /**
@@ -474,25 +519,27 @@ public class ScubeClusterRegistry implements ClusterRegistry {
         if (shareName == null || filter == null || nodeId == null) {
             return;
         }
-        SharedSubscriptionRegistry.SharedKey key =
-                new SharedSubscriptionRegistry.SharedKey(shareName, filter);
-        sharedTopicNodes.computeIfPresent(key, (ignored, nodes) -> {
-            nodes.remove(nodeId);
-            return nodes.isEmpty() ? null : nodes;
-        });
-        if (!sharedTopicNodes.containsKey(key)) {
-            String prefix = extractPrefix(filter);
-            Set<SharedSubscriptionRegistry.SharedKey> keys = sharedPrefixIndex.get(prefix);
-            if (keys != null) {
-                keys.remove(key);
-                if (keys.isEmpty()) {
-                    sharedPrefixIndex.remove(prefix);
-                }
+        sharedWriteLock.lock();
+        try {
+            SharedSubscriptionRegistry.SharedKey key =
+                    new SharedSubscriptionRegistry.SharedKey(shareName, filter);
+            sharedTopicNodes.computeIfPresent(key, (ignored, nodes) -> {
+                nodes.remove(nodeId);
+                return nodes.isEmpty() ? null : nodes;
+            });
+            if (!sharedTopicNodes.containsKey(key)) {
+                String prefix = extractPrefix(filter);
+                sharedPrefixIndex.computeIfPresent(prefix, (ignored, keys) -> {
+                    keys.remove(key);
+                    return keys.isEmpty() ? null : keys;
+                });
             }
+            invalidateSharedCache();
+            log.debug("shared topic route removed: share={}, filter=[{}] -> node=[{}]",
+                    shareName, filter, nodeId);
+        } finally {
+            sharedWriteLock.unlock();
         }
-        sharedMatchCache.clear();
-        log.debug("shared topic route removed: share={}, filter=[{}] -> node=[{}]",
-                shareName, filter, nodeId);
     }
 
     /**
@@ -506,23 +553,28 @@ public class ScubeClusterRegistry implements ClusterRegistry {
         if (topic == null || sharedTopicNodes.isEmpty()) {
             return List.of();
         }
+        long version = sharedCacheVersion.get();
         String prefix = extractPrefix(topic);
-        Set<SharedSubscriptionRegistry.SharedKey> candidates = sharedCandidates(prefix);
-        if (candidates.isEmpty()) {
-            return List.of();
-        }
-        Map<String, Set<SharedSubscriptionRegistry.SharedKey>> bucket =
+        Map<String, CachedSharedMatch> bucket =
                 sharedMatchCache.computeIfAbsent(prefix, ignored -> lruSharedMap());
-        Set<SharedSubscriptionRegistry.SharedKey> matched = bucket.get(topic);
-        if (matched == null) {
-            Set<SharedSubscriptionRegistry.SharedKey> keys = new HashSet<>();
-            for (SharedSubscriptionRegistry.SharedKey key : candidates) {
-                if (TopicMatcher.matches(key.baseFilter(), topic)) {
-                    keys.add(key);
+        CachedSharedMatch cached = bucket.get(topic);
+        Set<SharedSubscriptionRegistry.SharedKey> matched;
+        if (cached != null && cached.version() == version) {
+            matched = cached.keys();
+        } else {
+            Set<SharedSubscriptionRegistry.SharedKey> candidates = sharedCandidates(prefix);
+            if (candidates.isEmpty()) {
+                matched = Set.of();
+            } else {
+                Set<SharedSubscriptionRegistry.SharedKey> keys = new HashSet<>();
+                for (SharedSubscriptionRegistry.SharedKey key : candidates) {
+                    if (TopicMatcher.matches(key.baseFilter(), topic)) {
+                        keys.add(key);
+                    }
                 }
+                matched = Collections.unmodifiableSet(keys);
             }
-            matched = Collections.unmodifiableSet(keys);
-            bucket.put(topic, matched);
+            bucket.put(topic, new CachedSharedMatch(version, matched));
         }
         List<ClusterRegistry.SharedRoute> routes = new ArrayList<>(matched.size());
         String local = localNodeId;
@@ -559,15 +611,22 @@ public class ScubeClusterRegistry implements ClusterRegistry {
         }
     }
 
-    private Map<String, Set<SharedSubscriptionRegistry.SharedKey>> lruSharedMap() {
+    private Map<String, CachedSharedMatch> lruSharedMap() {
         return Collections.synchronizedMap(
-                new LinkedHashMap<String, Set<SharedSubscriptionRegistry.SharedKey>>(64, 0.75f, true) {
+                new LinkedHashMap<String, CachedSharedMatch>(64, 0.75f, true) {
                     @Override
-                    protected boolean removeEldestEntry(
-                            Map.Entry<String, Set<SharedSubscriptionRegistry.SharedKey>> eldest) {
+                    protected boolean removeEldestEntry(Map.Entry<String, CachedSharedMatch> eldest) {
                         return size() > MATCH_CACHE_ENTRY;
                     }
                 });
+    }
+
+    /**
+     * 使共享路由缓存失效：递增版本并清空，竞态中的旧结果不会被后续读命中
+     */
+    private void invalidateSharedCache() {
+        sharedCacheVersion.incrementAndGet();
+        sharedMatchCache.clear();
     }
 
     /**
@@ -576,20 +635,65 @@ public class ScubeClusterRegistry implements ClusterRegistry {
      * @param nodeId 节点 ID
      */
     void removeSharedRouteByNode(String nodeId) {
-        int[] count = {0};
-        sharedTopicNodes.values().forEach(nodes -> {
-            if (nodes.remove(nodeId)) {
-                count[0]++;
+        if (nodeId == null) {
+            return;
+        }
+        sharedWriteLock.lock();
+        try {
+            int[] count = {0};
+            sharedTopicNodes.values().forEach(nodes -> {
+                if (nodes.remove(nodeId)) {
+                    count[0]++;
+                }
+            });
+            sharedTopicNodes.entrySet().removeIf(e -> e.getValue().isEmpty());
+            // 离线重建前缀索引后整体替换，避免 clear -> rebuild 的空窗
+            Map<String, Set<SharedSubscriptionRegistry.SharedKey>> rebuilt = new ConcurrentHashMap<>();
+            sharedTopicNodes.keySet().forEach(key -> rebuilt
+                    .computeIfAbsent(extractPrefix(key.baseFilter()), ignored -> ConcurrentHashMap.newKeySet())
+                    .add(key));
+            sharedPrefixIndex = rebuilt;
+            invalidateSharedCache();
+            if (count[0] > 0) {
+                log.info("cleared {} shared routes for leaving node [{}]", count[0], nodeId);
             }
-        });
-        sharedTopicNodes.entrySet().removeIf(e -> e.getValue().isEmpty());
-        sharedPrefixIndex.clear();
-        sharedTopicNodes.keySet().forEach(key -> sharedPrefixIndex
-                .computeIfAbsent(extractPrefix(key.baseFilter()), ignored -> ConcurrentHashMap.newKeySet())
-                .add(key));
-        sharedMatchCache.clear();
-        if (count[0] > 0) {
-            log.info("cleared {} shared routes for leaving node [{}]", count[0], nodeId);
+        } finally {
+            sharedWriteLock.unlock();
+        }
+    }
+
+    /**
+     * 节点移除：清理路由并写入墓碑，阻止迟到的订阅消息回加
+     *
+     * @param nodeId 节点 ID
+     */
+    void nodeRemoved(String nodeId) {
+        if (nodeId == null) {
+            return;
+        }
+        sharedWriteLock.lock();
+        try {
+            removedSharedNodes.add(nodeId);
+            removeSharedRouteByNode(nodeId);
+        } finally {
+            sharedWriteLock.unlock();
+        }
+    }
+
+    /**
+     * 节点加入：清除墓碑，允许其重新注册共享路由
+     *
+     * @param nodeId 节点 ID
+     */
+    void nodeAdded(String nodeId) {
+        if (nodeId == null) {
+            return;
+        }
+        sharedWriteLock.lock();
+        try {
+            removedSharedNodes.remove(nodeId);
+        } finally {
+            sharedWriteLock.unlock();
         }
     }
 
@@ -706,9 +810,15 @@ public class ScubeClusterRegistry implements ClusterRegistry {
             topicNodes.clear();
             prefixIndex.clear();
             matchCache.clear();
-            sharedTopicNodes.clear();
-            sharedPrefixIndex.clear();
-            sharedMatchCache.clear();
+            sharedWriteLock.lock();
+            try {
+                removedSharedNodes.clear();
+                sharedTopicNodes.clear();
+                sharedPrefixIndex = new ConcurrentHashMap<>();
+                invalidateSharedCache();
+            } finally {
+                sharedWriteLock.unlock();
+            }
             Optional.ofNullable(cluster).ifPresent(Cluster::shutdown);
         });
     }
@@ -771,6 +881,7 @@ public class ScubeClusterRegistry implements ClusterRegistry {
             String nodeId = member.namespace() + ":" + member.alias();
             switch (event.type()) {
                 case ADDED:
+                    nodeAdded(nodeId);
                     eventMany.tryEmitNext(ClusterStatus.ADDED);
                     break;
                 case LEAVING:
@@ -780,7 +891,7 @@ public class ScubeClusterRegistry implements ClusterRegistry {
                     // 节点离开时清除其托管的会话和主题路由
                     removeSessionRouteByNode(nodeId);
                     removeTopicRouteByNode(nodeId);
-                    removeSharedRouteByNode(nodeId);
+                    nodeRemoved(nodeId);
                     eventMany.tryEmitNext(ClusterStatus.REMOVED);
                     break;
                 case UPDATED:

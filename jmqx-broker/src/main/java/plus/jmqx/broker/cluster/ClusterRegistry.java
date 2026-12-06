@@ -113,6 +113,10 @@ public interface ClusterRegistry {
      * @param nodeIds   有成员的远程节点
      */
     record SharedRoute(String shareName, String filter, Set<String> nodeIds) {
+
+        public SharedRoute {
+            nodeIds = nodeIds == null ? Set.of() : Set.copyOf(nodeIds);
+        }
     }
 
     /**
