@@ -31,8 +31,12 @@ import plus.jmqx.broker.mqtt.message.RetainMessage;
 import plus.jmqx.broker.mqtt.message.SubscribeTopicMessage;
 import plus.jmqx.broker.mqtt.message.SubscriptionDelivery;
 import plus.jmqx.broker.mqtt.registry.MessageRegistry;
+import plus.jmqx.broker.mqtt.registry.SharedSubscriptionRegistry;
+import plus.jmqx.broker.mqtt.registry.SharedSubscriptionRegistry.SharedKey;
 import plus.jmqx.broker.mqtt.registry.TopicRegistry;
+import plus.jmqx.broker.mqtt.registry.impl.DefaultSharedSubscriptionRegistry;
 import plus.jmqx.broker.mqtt.session.ServerCapabilities;
+import plus.jmqx.broker.mqtt.topic.SharedTopicFilter;
 import plus.jmqx.broker.mqtt.topic.SubscribeTopic;
 import plus.jmqx.broker.mqtt.topic.Subscription;
 import plus.jmqx.broker.concurrent.SchedulerTasks;
@@ -131,6 +135,21 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
                     session.getClientId(), messageId);
             return;
         }
+        if (mqttVersion == MqttVersion.MQTT_5.protocolLevel()
+                && hasSharedNoLocal(subscriptions)) {
+            MetricsManagerHolder.get().recordDroppedMessage("protocol_error");
+            MqttConnection source = session.getMqttConnection();
+            if (source != null) {
+                byte reasonCode = MqttReasonCodes.Disconnect.PROTOCOL_ERROR.byteValue();
+                MqttProperties diagnostics = ReasonProperties.buildAlways(
+                        session.getProtocolVersion(), reasonCode & 0xFF,
+                        context.getConfiguration());
+                source.closeWithDisconnect(reasonCode, diagnostics);
+            }
+            log.warn("shared subscription with No Local from [{}], messageId={}",
+                    session.getClientId(), messageId);
+            return;
+        }
         Set<String> existingFilters = session.subscriptionFilters();
 
         MqttConnection connection = session.getMqttConnection();
@@ -176,6 +195,17 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
         boolean mqtt5 = session.getProtocolVersion() == MqttVersion.MQTT_5.protocolLevel();
         for (MqttTopicSubscription subscription : subscriptions) {
             String filter = subscription.topicFilter();
+            SharedTopicFilter.Status sharedStatus = SharedTopicFilter.status(filter);
+            if (sharedStatus == SharedTopicFilter.Status.INVALID) {
+                MetricsManagerHolder.get().recordDroppedMessage("shared_subscription_invalid");
+                // v5 使用 Topic Filter Invalid；v3 无 0x8F，回退为既有拒绝码 0x80
+                reasonCodes.add(mqtt5
+                        ? (MqttReasonCodes.SubAck.TOPIC_FILTER_INVALID.byteValue() & 0xFF)
+                        : (denyReasonCode & 0xFF));
+                continue;
+            }
+            SharedTopicFilter.Parsed shared = sharedStatus == SharedTopicFilter.Status.SHARED
+                    ? SharedTopicFilter.parse(filter) : null;
             // 同一报文内重复 filter 只按一次计入配额，但仍需处理后续替换
             boolean newForQuota = !existingFilters.contains(filter) && !admittedThisPacket.contains(filter);
             if (newForQuota && subscriptionLimit > 0 && existingTopicCount + addedCount >= subscriptionLimit) {
@@ -185,7 +215,8 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
             }
             int granted = grantedQos(subscription.qualityOfService().value(), maximumQos);
             SubscribeTopic topic = new SubscribeTopic(filter, MqttQoS.valueOf(granted), session);
-            if (aclManager.check(session, filter, AclAction.SUBSCRIBE)) {
+            String aclFilter = shared == null ? filter : shared.baseFilter();
+            if (aclManager.check(session, aclFilter, AclAction.SUBSCRIBE)) {
                 // v3 不解析订阅选项，强制使用协议默认值，避免继承 option 中的 v5 位
                 MqttSubscriptionOption option = mqtt5
                         ? subscription.option()
@@ -193,7 +224,7 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
                 Subscription entry = new Subscription(filter, MqttQoS.valueOf(granted),
                         option.isNoLocal(), option.isRetainAsPublished(), option.retainHandling(),
                         subscriptionIdentifier);
-                grantedSubscriptions.add(new GrantedSubscription(topic, entry, newForQuota));
+                grantedSubscriptions.add(new GrantedSubscription(topic, entry, newForQuota, shared));
                 if (newForQuota) {
                     addedCount++;
                     admittedThisPacket.add(filter);
@@ -204,6 +235,23 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
             }
         }
         return new SubscribeAclResult(grantedSubscriptions, reasonCodes);
+    }
+
+    /**
+     * 判断 SUBSCRIBE 是否包含 No Local=1 的共享订阅。
+     *
+     * @param subscriptions 订阅列表
+     * @return 是否包含
+     */
+    static boolean hasSharedNoLocal(List<MqttTopicSubscription> subscriptions) {
+        for (MqttTopicSubscription subscription : subscriptions) {
+            if (SharedTopicFilter.status(subscription.topicFilter())
+                    == SharedTopicFilter.Status.SHARED
+                    && subscription.option().isNoLocal()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void applySubscribeResult(ReceiveContext<?> context,
@@ -217,6 +265,7 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
         if (!canApplySubscribe(session, expectedGeneration)) {
             return;
         }
+        SharedSubscriptionRegistry sharedRegistry = context.getSharedSubscriptionRegistry();
         List<GrantedSubscription> granted = result.granted();
         Map<String, Subscription> previous = new HashMap<>();
         Set<String> newFilters = new HashSet<>();
@@ -236,20 +285,29 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
                 if (!previous.containsKey(filter)) {
                     previous.put(filter, old);
                 }
-                topicRegistry.registrySubscribeTopic(entry.topic());
+                if (entry.shared() == null) {
+                    topicRegistry.registrySubscribeTopic(entry.topic());
+                } else {
+                    sharedRegistry.register(new SharedKey(
+                            entry.shared().shareName(), entry.shared().baseFilter()), session);
+                }
                 if (!existed) {
                     newFilters.add(filter);
                 }
             }
             // 注册表写入后再次校验；失败则补偿回滚，避免已销毁会话的 registry 项泄漏
             if (!canApplySubscribe(session, expectedGeneration)) {
-                rollbackSubscribe(session, topicRegistry, granted, previous);
+                rollbackSubscribe(session, topicRegistry, sharedRegistry, granted, previous);
                 return;
             }
             for (String filter : newFilters) {
                 clusterSubscribe(context, filter);
             }
-            List<RetainedDelivery> retained = planRetained(messageRegistry, granted, newFilters);
+            List<GrantedSubscription> retainedGranted = granted.stream()
+                    .filter(entry -> entry.shared() == null)
+                    .toList();
+            List<RetainedDelivery> retained = planRetained(
+                    messageRegistry, retainedGranted, newFilters);
             for (RetainedDelivery delivery : retained) {
                 MqttProperties extras = SubscriptionDelivery.subscriptionIdentifiers(
                         session, delivery.identifiers());
@@ -313,17 +371,31 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
     }
 
     /**
-     * 订阅应用失败时补偿回滚会话索引与 registry
-     * <p>
-     * 未销毁且存在旧订阅时移除本次注册项、按旧 QoS 重建 registry 并恢复旧订阅；
-     * 已销毁或无旧订阅时同时移除 registry 条目与会话索引。
+     * 兼容旧测试的普通订阅回滚入口。
      *
      * @param session       会话
      * @param topicRegistry 主题注册中心
-     * @param granted       本次尝试注册的订阅
-     * @param previous      各 filter 在本次写入前的旧订阅（可能为 null）
+     * @param granted       本次授予
+     * @param previous      旧订阅
      */
     static void rollbackSubscribe(MqttSession session, TopicRegistry topicRegistry,
+                                  List<GrantedSubscription> granted,
+                                  Map<String, Subscription> previous) {
+        rollbackSubscribe(session, topicRegistry, new DefaultSharedSubscriptionRegistry(),
+                granted, previous);
+    }
+
+    /**
+     * 订阅应用失败时补偿回滚会话索引、普通 registry 与共享注册表。
+     *
+     * @param session        会话
+     * @param topicRegistry  主题注册中心
+     * @param sharedRegistry 共享订阅注册表
+     * @param granted        本次授予
+     * @param previous       各 filter 在本次写入前的旧订阅
+     */
+    static void rollbackSubscribe(MqttSession session, TopicRegistry topicRegistry,
+                                  SharedSubscriptionRegistry sharedRegistry,
                                   List<GrantedSubscription> granted,
                                   Map<String, Subscription> previous) {
         boolean destroyed = session.getStatus() == SessionStatus.DESTROYED;
@@ -337,13 +409,27 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
             }
             Subscription old = previous.get(filter);
             if (!destroyed && old != null) {
-                topicRegistry.removeSubscribeTopic(entry.topic());
-                topicRegistry.registrySubscribeTopic(
-                        new SubscribeTopic(filter, old.getGrantedQos(), session));
+                if (entry.shared() == null) {
+                    topicRegistry.removeSubscribeTopic(entry.topic());
+                    topicRegistry.registrySubscribeTopic(
+                            new SubscribeTopic(filter, old.getGrantedQos(), session));
+                } else {
+                    SharedKey key = new SharedKey(
+                            entry.shared().shareName(), entry.shared().baseFilter());
+                    sharedRegistry.unregister(key, session);
+                    session.putSubscription(old);
+                    sharedRegistry.register(key, session);
+                    continue;
+                }
                 session.putSubscription(old);
                 continue;
             }
-            topicRegistry.removeSubscribeTopic(entry.topic());
+            if (entry.shared() == null) {
+                topicRegistry.removeSubscribeTopic(entry.topic());
+            } else {
+                sharedRegistry.unregister(new SharedKey(
+                        entry.shared().shareName(), entry.shared().baseFilter()), session);
+            }
             session.removeSubscription(filter);
         }
     }
@@ -495,8 +581,13 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
      * @param subscription 待写入会话索引的订阅
      * @param newForQuota 评估期配额提示：为本报文内首次出现且报文前不存在的 filter；
      *                    仅用于配额计数，不代表应用时会话中仍不存在该 filter
+     * @param shared      共享订阅解析结果；普通订阅为 null
      */
-    record GrantedSubscription(SubscribeTopic topic, Subscription subscription, boolean newForQuota) {
+    record GrantedSubscription(SubscribeTopic topic, Subscription subscription,
+                               boolean newForQuota, SharedTopicFilter.Parsed shared) {
+        GrantedSubscription(SubscribeTopic topic, Subscription subscription, boolean newForQuota) {
+            this(topic, subscription, newForQuota, null);
+        }
     }
 
     /**

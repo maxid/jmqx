@@ -21,12 +21,16 @@ import plus.jmqx.broker.mqtt.channel.MqttSession;
 import plus.jmqx.broker.mqtt.channel.SessionStatus;
 import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
 import plus.jmqx.broker.mqtt.message.RetainMessage;
+import plus.jmqx.broker.mqtt.registry.SharedSubscriptionRegistry;
 import plus.jmqx.broker.mqtt.registry.TopicRegistry;
+import plus.jmqx.broker.mqtt.registry.impl.DefaultSharedSubscriptionRegistry;
 import plus.jmqx.broker.mqtt.registry.impl.DefaultTopicRegistry;
+import plus.jmqx.broker.mqtt.topic.SharedTopicFilter;
 import plus.jmqx.broker.mqtt.topic.SubscribeTopic;
 import plus.jmqx.broker.mqtt.topic.Subscription;
 import plus.jmqx.broker.mqtt.util.MessageUtils;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -446,5 +450,90 @@ class SubscribeProcessorTest {
         } finally {
             MessageUtils.safeRelease(delivery);
         }
+    }
+
+    @Test
+    void invalidSharedFilterReturnsTopicFilterInvalid() {
+        SubscribeProcessor processor = new SubscribeProcessor();
+        MqttSession session = MqttConnection.init(null, null).currentSession();
+        session.setProtocolVersion(MqttVersion.MQTT_5.protocolLevel());
+        AclManager aclManager = (s, t, a) -> true;
+        List<MqttTopicSubscription> subscriptions = List.of(
+                new MqttTopicSubscription("$share/g/", MqttQoS.AT_MOST_ONCE),
+                new MqttTopicSubscription("ok/topic", MqttQoS.AT_MOST_ONCE));
+
+        SubscribeProcessor.SubscribeAclResult result = processor.evaluateSubscriptions(
+                aclManager, session, subscriptions, 0, 0, Set.of(), -121, 2, null);
+
+        assertEquals(List.of(0x8F, 0), result.reasonCodes());
+        assertEquals(1, result.granted().size());
+        assertEquals("ok/topic", result.granted().get(0).topic().getTopicFilter());
+    }
+
+    @Test
+    void sharedSubscriptionChecksAclAgainstBaseFilterAndKeepsParsed() {
+        SubscribeProcessor processor = new SubscribeProcessor();
+        MqttSession session = MqttConnection.init(null, null).currentSession();
+        List<String> checked = new ArrayList<>();
+        AclManager aclManager = (s, t, a) -> {
+            checked.add(t);
+            return true;
+        };
+        List<MqttTopicSubscription> subscriptions = List.of(
+                new MqttTopicSubscription("$share/g/sensor/+", MqttQoS.AT_MOST_ONCE),
+                new MqttTopicSubscription("sensor/+", MqttQoS.AT_MOST_ONCE));
+
+        SubscribeProcessor.SubscribeAclResult result = processor.evaluateSubscriptions(
+                aclManager, session, subscriptions, 0, 0, Set.of(), -121, 2, null);
+
+        assertEquals(List.of("sensor/+", "sensor/+"), checked);
+        assertEquals(2, result.granted().size());
+        assertEquals("g", result.granted().get(0).shared().shareName());
+        assertEquals("sensor/+", result.granted().get(0).shared().baseFilter());
+        assertNull(result.granted().get(1).shared());
+    }
+
+    @Test
+    void detectsNoLocalOnSharedSubscriptionOnly() {
+        MqttSubscriptionOption noLocal = new MqttSubscriptionOption(
+                MqttQoS.AT_LEAST_ONCE, true, false,
+                MqttSubscriptionOption.RetainedHandlingPolicy.SEND_AT_SUBSCRIBE);
+        assertTrue(SubscribeProcessor.hasSharedNoLocal(List.of(
+                new MqttTopicSubscription("$share/g/t", noLocal))));
+        assertFalse(SubscribeProcessor.hasSharedNoLocal(List.of(
+                new MqttTopicSubscription("t", noLocal))));
+        assertFalse(SubscribeProcessor.hasSharedNoLocal(List.of(
+                new MqttTopicSubscription("$share/g/t", MqttSubscriptionOption.onlyFromQos(
+                        MqttQoS.AT_LEAST_ONCE)))));
+    }
+
+    @Test
+    void sharedSubscriptionRollbackRestoresRegistryMember() {
+        MqttSession session = MqttConnection.init(null, null).currentSession();
+        session.setStatus(SessionStatus.ONLINE);
+        TopicRegistry registry = new DefaultTopicRegistry();
+        DefaultSharedSubscriptionRegistry shared = new DefaultSharedSubscriptionRegistry();
+        SharedSubscriptionRegistry.SharedKey key =
+                new SharedSubscriptionRegistry.SharedKey("g", "a/b");
+        Subscription old = new Subscription("$share/g/a/b", MqttQoS.AT_MOST_ONCE, false, false,
+                MqttSubscriptionOption.RetainedHandlingPolicy.SEND_AT_SUBSCRIBE, null);
+        Subscription attempted = new Subscription("$share/g/a/b", MqttQoS.AT_LEAST_ONCE, false, false,
+                MqttSubscriptionOption.RetainedHandlingPolicy.SEND_AT_SUBSCRIBE, null);
+        session.putSubscription(old);
+        shared.register(key, session);
+        Map<String, Subscription> previous = new HashMap<>();
+        previous.put("$share/g/a/b", session.putSubscription(attempted));
+        shared.unregister(key, session);
+        shared.register(key, session);
+
+        SubscribeProcessor.rollbackSubscribe(session, registry, shared,
+                List.of(new SubscribeProcessor.GrantedSubscription(
+                        new SubscribeTopic("$share/g/a/b", MqttQoS.AT_LEAST_ONCE, session),
+                        attempted, false,
+                        new SharedTopicFilter.Parsed("g", "a/b"))), previous);
+
+        assertSame(old, session.getSubscription("$share/g/a/b"));
+        assertTrue(shared.hasMembers(key));
+        assertSame(old, shared.select(key).subscription());
     }
 }
