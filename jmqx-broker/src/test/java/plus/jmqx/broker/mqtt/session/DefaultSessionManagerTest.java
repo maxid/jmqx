@@ -11,15 +11,20 @@ import io.netty.handler.codec.mqtt.MqttReasonCodeAndPropertiesVariableHeader;
 import io.netty.handler.codec.mqtt.MqttSubscriptionOption;
 import io.netty.handler.codec.mqtt.MqttVersion;
 import org.junit.jupiter.api.Test;
+import plus.jmqx.broker.cluster.ClusterMessage;
+import plus.jmqx.broker.cluster.impl.DefaultClusterRegistry;
 import plus.jmqx.broker.config.ConnectMode;
 import plus.jmqx.broker.mqtt.MqttConfiguration;
 import plus.jmqx.broker.mqtt.channel.MqttConnection;
 import plus.jmqx.broker.mqtt.channel.MqttDisconnectInfo;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
 import plus.jmqx.broker.mqtt.channel.SessionStatus;
+import plus.jmqx.broker.mqtt.context.NamespaceContextHolder;
 import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
 import plus.jmqx.broker.mqtt.message.RetainMessage;
 import plus.jmqx.broker.mqtt.message.SessionMessage;
+import plus.jmqx.broker.mqtt.message.SharedSubscriptionDispatcher;
+import plus.jmqx.broker.mqtt.message.SubscribeTopicMessage;
 import plus.jmqx.broker.mqtt.registry.SharedSubscriptionRegistry;
 import plus.jmqx.broker.mqtt.registry.impl.DefaultMessageRegistry;
 import plus.jmqx.broker.mqtt.registry.impl.DefaultSessionRegistry;
@@ -27,6 +32,8 @@ import plus.jmqx.broker.mqtt.registry.impl.DefaultSharedSubscriptionRegistry;
 import plus.jmqx.broker.mqtt.registry.impl.DefaultTopicRegistry;
 import plus.jmqx.broker.mqtt.topic.Subscription;
 import plus.jmqx.broker.mqtt.util.MessageUtils;
+import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -55,6 +62,33 @@ class DefaultSessionManagerTest {
         return new DefaultSessionManager(config, new DefaultSessionRegistry(),
                 new DefaultTopicRegistry(), new DefaultMessageRegistry(), null, session -> {
         });
+    }
+
+    private MqttConfiguration clusterConfig() {
+        MqttConfiguration config = config();
+        config.getClusterConfig().setEnabled(true);
+        config.getClusterConfig().setNamespace("test-ns-cluster");
+        config.getClusterConfig().setNode("test-node-cluster");
+        return config;
+    }
+
+    private DefaultSessionManager clusterManager(MqttConfiguration config, RecordingCluster cluster,
+                                                 DefaultSharedSubscriptionRegistry shared) {
+        NamespaceContextHolder.get(config.getClusterConfig().getNamespace(),
+                config.getClusterConfig().getNode()).setClusterScheduler(Schedulers.immediate());
+        return new DefaultSessionManager(config, new DefaultSessionRegistry(),
+                new DefaultTopicRegistry(), new DefaultMessageRegistry(), cluster, session -> {
+        }, shared, new SharedSubscriptionDispatcher(config, cluster, shared));
+    }
+
+    private static List<SubscribeTopicMessage> unsubscribes(RecordingCluster cluster, String filter) {
+        return cluster.spread.stream()
+                .filter(m -> m.getClusterEvent() == ClusterMessage.ClusterEvent.SUBSCRIBE)
+                .map(ClusterMessage::getMessage)
+                .filter(SubscribeTopicMessage.class::isInstance)
+                .map(SubscribeTopicMessage.class::cast)
+                .filter(m -> !m.isSubscribe() && filter.equals(m.getTopicFilter()))
+                .toList();
     }
 
     private MqttConfiguration config() {
@@ -1020,6 +1054,91 @@ class DefaultSessionManagerTest {
         }
     }
 
+    @Test
+    void sharedUnsubscribeOnlyAfterLastLocalMemberDestroyed() {
+        MqttConfiguration config = clusterConfig();
+        DefaultSharedSubscriptionRegistry shared = new DefaultSharedSubscriptionRegistry();
+        RecordingCluster cluster = new RecordingCluster();
+        DefaultSessionManager manager = clusterManager(config, cluster, shared);
+        SharedSubscriptionRegistry.SharedKey key =
+                new SharedSubscriptionRegistry.SharedKey("g", "t/+");
+        String filter = "$share/g/t/+";
+        try {
+            MqttSession first = manager.connect(MqttConnection.init(null, null),
+                    request("c-shared-cluster-first", false, 30)).session();
+            MqttSession second = manager.connect(MqttConnection.init(null, null),
+                    request("c-shared-cluster-second", false, 30)).session();
+            for (MqttSession session : List.of(first, second)) {
+                session.setStatus(SessionStatus.ONLINE);
+                session.putSubscription(new Subscription(filter, MqttQoS.AT_LEAST_ONCE,
+                        false, false,
+                        MqttSubscriptionOption.RetainedHandlingPolicy.SEND_AT_SUBSCRIBE, null));
+            }
+            shared.register(key, first);
+            shared.register(key, second);
+            assertTrue(shared.hasMembers(key));
+
+            manager.destroy(first, SessionManager.DestroyReason.EXPIRED);
+
+            assertTrue(shared.hasMembers(key));
+            assertTrue(unsubscribes(cluster, filter).isEmpty());
+
+            manager.destroy(second, SessionManager.DestroyReason.EXPIRED);
+
+            assertFalse(shared.hasMembers(key));
+            List<SubscribeTopicMessage> messages = unsubscribes(cluster, filter);
+            assertEquals(1, messages.size());
+            assertFalse(messages.get(0).isSubscribe());
+            assertEquals(filter, messages.get(0).getTopicFilter());
+        } finally {
+            manager.shutdown();
+        }
+    }
+
+    @Test
+    void normalFilterStillUnsubscribesFromCluster() {
+        MqttConfiguration config = clusterConfig();
+        RecordingCluster cluster = new RecordingCluster();
+        DefaultSessionManager manager = clusterManager(config, cluster,
+                new DefaultSharedSubscriptionRegistry());
+        try {
+            MqttSession session = manager.connect(MqttConnection.init(null, null),
+                    request("c-normal-cluster", false, 30)).session();
+            session.setStatus(SessionStatus.ONLINE);
+            session.putSubscription(new Subscription("a/b", MqttQoS.AT_LEAST_ONCE,
+                    false, false,
+                    MqttSubscriptionOption.RetainedHandlingPolicy.SEND_AT_SUBSCRIBE, null));
+
+            manager.destroy(session, SessionManager.DestroyReason.EXPIRED);
+
+            assertEquals(1, unsubscribes(cluster, "a/b").size());
+        } finally {
+            manager.shutdown();
+        }
+    }
+
+    @Test
+    void invalidSharedFilterDoesNotUnsubscribeFromCluster() {
+        MqttConfiguration config = clusterConfig();
+        RecordingCluster cluster = new RecordingCluster();
+        DefaultSessionManager manager = clusterManager(config, cluster,
+                new DefaultSharedSubscriptionRegistry());
+        try {
+            MqttSession session = manager.connect(MqttConnection.init(null, null),
+                    request("c-invalid-shared-cluster", false, 30)).session();
+            session.setStatus(SessionStatus.ONLINE);
+            session.putSubscription(new Subscription("$share/g/", MqttQoS.AT_LEAST_ONCE,
+                    false, false,
+                    MqttSubscriptionOption.RetainedHandlingPolicy.SEND_AT_SUBSCRIBE, null));
+
+            manager.destroy(session, SessionManager.DestroyReason.EXPIRED);
+
+            assertTrue(unsubscribes(cluster, "$share/g/").isEmpty());
+        } finally {
+            manager.shutdown();
+        }
+    }
+
     /**
      * 捕获 writeAndClose 报文的假连接，用于断言 takeover 发出的 DISCONNECT
      */
@@ -1057,6 +1176,20 @@ class DefaultSessionManagerTest {
         public PublishResult sendPublish(MqttPublishMessage message) {
             MessageUtils.safeRelease(message);
             return PublishResult.SUBMITTED;
+        }
+    }
+
+    /**
+     * 记录集群扩散消息的假集群注册中心，用于断言退订决策
+     */
+    private static final class RecordingCluster extends DefaultClusterRegistry {
+
+        private final List<ClusterMessage> spread = new ArrayList<>();
+
+        @Override
+        public Mono<Void> spreadMessage(ClusterMessage clusterMessage) {
+            spread.add(clusterMessage);
+            return Mono.empty();
         }
     }
 
