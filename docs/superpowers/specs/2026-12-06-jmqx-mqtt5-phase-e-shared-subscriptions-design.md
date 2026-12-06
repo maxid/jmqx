@@ -719,7 +719,7 @@ Phase D 基线（HEAD `96eb2d4`）为 7101 msg/s；中位数比值 **117.45%**�
 1. **集群共享投递 best-effort**：目标节点无成员或退出时，该组消息丢弃，不重选、不回退广播；集群发送失败仅记录 debug 日志。
 2. **订阅应用窗口**：`SubscribeProcessor` 的 apply 阶段先写会话索引、后注册共享注册表，极端并发（订阅应用与集群退订/销毁交错）可能留下“注册表有成员而会话索引缺失”的窗口（根因已记录）。
 3. **墓碑集合无上限**：`ScubeClusterRegistry.removedSharedNodes` 目前无上限，节点长期频繁上下线会累积；节点重新加入或 coordinator shutdown 时清理。
-4. **构造器一致性**：6/7 参 `DefaultSessionManager` 构造函数会各自创建独立的 `DefaultSharedSubscriptionRegistry`；生产路径使用 8 参构造注入同一实例，直接使用 6/7 参构造的自定义装配需自行保证一致性。
+4. **构造器装配差异**：6 参 `DefaultSessionManager` 构造会自建独立的 `DefaultSharedSubscriptionRegistry`；7 参构造接受调用方提供的注册表并自建 dispatcher；两者都不会像 8 参构造那样由调用方显式注入同一注册表/分发器实例。生产路径使用 8 参构造；直接使用 6/7 参构造的自定义装配需自行保证共享注册表与 dispatcher 的一致性。
 5. **主题树无裁剪**：`TreeNode` 无裁剪/压缩，长期大量短生命周期订阅的主题树节点会累积（共享树沿用同一实现）。
 6. **沿用既有主题语义**：共享匹配沿用 broker 既有语义，`a/#` 不匹配父级 `a`，`$` 命名空间未与 `#` 隔离（Phase E 设计非目标）。
 7. **集群 Will 不对称**：Will 可通过 `PUBLISH_SHARED` 投递到远程共享组，但普通订阅的 Will fan-out 仍只在本地节点（既有行为，本阶段未改变）。
