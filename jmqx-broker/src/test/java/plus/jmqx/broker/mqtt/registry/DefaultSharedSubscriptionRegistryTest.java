@@ -35,6 +35,16 @@ class DefaultSharedSubscriptionRegistryTest {
     }
 
     @Test
+    void matchesExactFilterWithoutWildcards() {
+        DefaultSharedSubscriptionRegistry registry = new DefaultSharedSubscriptionRegistry();
+        MqttSession session = session("c1", "$share/g/sensor/1");
+        registry.register(key("g", "sensor/1"), session);
+
+        assertEquals(List.of(key("g", "sensor/1")), registry.match("sensor/1"));
+        assertTrue(registry.match("sensor/2").isEmpty());
+    }
+
+    @Test
     void roundRobinsMembersAndSkipsOffline() {
         DefaultSharedSubscriptionRegistry registry = new DefaultSharedSubscriptionRegistry();
         MqttSession first = session("c1", "$share/g/t");
@@ -50,6 +60,13 @@ class DefaultSharedSubscriptionRegistryTest {
         assertSame(second, registry.select(key("g", "t")).session());
         assertSame(second, registry.select(key("g", "t")).session());
         assertTrue(registry.hasOnlineMember(key("g", "t")));
+
+        second.setStatus(SessionStatus.OFFLINE);
+        assertFalse(registry.hasOnlineMember(key("g", "t")));
+        assertTrue(registry.hasMembers(key("g", "t")));
+
+        second.setStatus(SessionStatus.ONLINE);
+        assertSame(second, registry.select(key("g", "t")).session());
     }
 
     @Test
@@ -85,14 +102,19 @@ class DefaultSharedSubscriptionRegistryTest {
     @Test
     void matchCacheIsInvalidatedOnRegistrationChange() {
         DefaultSharedSubscriptionRegistry registry = new DefaultSharedSubscriptionRegistry();
-        assertTrue(registry.match("t/1").isEmpty());
-
-        MqttSession session = session("c1", "$share/g/t/+");
-        registry.register(key("g", "t/+"), session);
+        MqttSession g = session("c1", "$share/g/t/+");
+        registry.register(key("g", "t/+"), g);
         assertEquals(List.of(key("g", "t/+")), registry.match("t/1"));
 
-        registry.unregister(key("g", "t/+"), session);
-        assertTrue(registry.match("t/1").isEmpty());
+        MqttSession h = session("c2", "$share/h/#");
+        registry.register(key("h", "#"), h);
+        List<SharedSubscriptionRegistry.SharedKey> afterRegister = registry.match("t/1");
+        assertEquals(2, afterRegister.size());
+        assertTrue(afterRegister.contains(key("g", "t/+")));
+        assertTrue(afterRegister.contains(key("h", "#")));
+
+        registry.unregister(key("h", "#"), h);
+        assertEquals(List.of(key("g", "t/+")), registry.match("t/1"));
     }
 
     private static SharedSubscriptionRegistry.SharedKey key(String shareName, String filter) {
