@@ -119,6 +119,48 @@ public final class SubscriptionDelivery {
     }
 
     /**
+     * 为单个订阅生成投递计划（共享订阅使用）。
+     *
+     * <p>仅接受 ONLINE 会话；No Local 已由共享订阅校验禁止，本方法不重复检查。</p>
+     *
+     * @param session       目标会话
+     * @param subscription  会话索引中的订阅
+     * @param publishQos    发布 QoS
+     * @param publishRetain 发布 retain 标志
+     * @return 投递计划；会话离线或报文标识耗尽时返回 {@code null}
+     */
+    public static Delivery planForSubscription(MqttSession session, Subscription subscription,
+                                               MqttQoS publishQos, boolean publishRetain) {
+        Objects.requireNonNull(session, "session");
+        Objects.requireNonNull(subscription, "subscription");
+        Objects.requireNonNull(publishQos, "publishQos");
+        if (session.getStatus() != SessionStatus.ONLINE) {
+            return null;
+        }
+        MqttQoS deliveryQos = MqttQoS.valueOf(Math.min(publishQos.value(),
+                subscription.getGrantedQos().value()));
+        int packetId = 0;
+        if (deliveryQos.value() > 0) {
+            packetId = session.generateMessageId();
+            if (packetId < 0) {
+                log.warn("skip shared delivery to [{}]: no available packet ID",
+                        session.getClientId());
+                MetricsManagerHolder.get().recordDroppedMessage("packet_id_exhausted");
+                return null;
+            }
+        }
+        Integer identifier = subscription.getSubscriptionIdentifier();
+        Set<Integer> identifiers = identifier == null
+                ? Collections.emptySet() : Collections.singleton(identifier);
+        Set<Integer> immutableIdentifiers =
+                Collections.unmodifiableSet(new LinkedHashSet<>(identifiers));
+        MqttProperties extraProperties = subscriptionIdentifiers(session, immutableIdentifiers);
+        boolean retain = subscription.isRetainAsPublished() && publishRetain;
+        return new Delivery(session, deliveryQos, retain, packetId, extraProperties,
+                immutableIdentifiers);
+    }
+
+    /**
      * 构造 Subscription Identifier 属性（仅 MQTT 5 且非空时写入）
      *
      * @param session     会话

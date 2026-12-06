@@ -20,6 +20,7 @@ import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -252,6 +253,28 @@ class SubscriptionDeliveryTest {
             MessageUtils.safeRelease(wrapped);
             MessageUtils.safeRelease(source);
         }
+    }
+
+    @Test
+    void planForSubscriptionComputesQosRetainAndIdentifier() {
+        MqttSession session = MqttConnection.init(null, null).currentSession();
+        session.setClientId("shared");
+        session.setProtocolVersion(MqttVersion.MQTT_5.protocolLevel());
+        session.setStatus(SessionStatus.ONLINE);
+        Subscription subscription = subscription("$share/g/t", MqttQoS.AT_LEAST_ONCE,
+                false, true, 7);
+
+        SubscriptionDelivery.Delivery delivery = SubscriptionDelivery.planForSubscription(
+                session, subscription, MqttQoS.EXACTLY_ONCE, true);
+
+        assertEquals(MqttQoS.AT_LEAST_ONCE, delivery.qos());
+        assertTrue(delivery.retain());
+        assertEquals(Set.of(7), delivery.identifiers());
+        assertTrue(delivery.packetId() > 0);
+
+        session.setStatus(SessionStatus.OFFLINE);
+        assertNull(SubscriptionDelivery.planForSubscription(
+                session, subscription, MqttQoS.AT_LEAST_ONCE, false));
     }
 
     private static Subscription subscription(String filter, MqttQoS qos, boolean noLocal,
