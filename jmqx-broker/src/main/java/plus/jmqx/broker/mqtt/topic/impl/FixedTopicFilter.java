@@ -74,8 +74,8 @@ public class FixedTopicFilter implements TopicFilter {
      */
     @Override
     public void removeSubscribeTopic(SubscribeTopic subscribeTopic) {
-        Set<SubscribeTopic> channels = topicChannels.computeIfAbsent(subscribeTopic.getTopicFilter(), t -> ConcurrentHashMap.newKeySet());
-        if (channels.remove(subscribeTopic)) {
+        Set<SubscribeTopic> channels = topicChannels.get(subscribeTopic.getTopicFilter());
+        if (channels != null && channels.remove(subscribeTopic)) {
             subscribeNumber.add(-1);
             //MetricManagerHolder.metricManager.getMetricRegistry().getMetricCounter(CounterType.SUBSCRIBE).decrement();
         }

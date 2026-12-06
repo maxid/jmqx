@@ -20,15 +20,18 @@ import plus.jmqx.broker.mqtt.channel.traffic.TrafficHandlerLoader;
 import plus.jmqx.broker.mqtt.channel.traffic.impl.CacheTrafficHandlerLoader;
 import plus.jmqx.broker.mqtt.channel.traffic.impl.LazyTrafficHandlerLoader;
 import plus.jmqx.broker.mqtt.message.MessageDispatcher;
+import plus.jmqx.broker.mqtt.message.SharedSubscriptionDispatcher;
 import plus.jmqx.broker.mqtt.message.dispatch.ConnectionLostMessage;
 import plus.jmqx.broker.mqtt.message.dispatch.PlatformDispatcher;
 import plus.jmqx.broker.mqtt.message.impl.MqttMessageDispatcher;
 import plus.jmqx.broker.mqtt.registry.EventRegistry;
 import plus.jmqx.broker.mqtt.registry.MessageRegistry;
 import plus.jmqx.broker.mqtt.registry.SessionRegistry;
+import plus.jmqx.broker.mqtt.registry.SharedSubscriptionRegistry;
 import plus.jmqx.broker.mqtt.registry.TopicRegistry;
 import plus.jmqx.broker.mqtt.registry.impl.DefaultMessageRegistry;
 import plus.jmqx.broker.mqtt.registry.impl.DefaultSessionRegistry;
+import plus.jmqx.broker.mqtt.registry.impl.DefaultSharedSubscriptionRegistry;
 import plus.jmqx.broker.mqtt.registry.impl.DefaultTopicRegistry;
 import plus.jmqx.broker.mqtt.registry.impl.Event;
 import plus.jmqx.broker.mqtt.retry.TimeAckManager;
@@ -97,6 +100,14 @@ public abstract class AbstractReceiveContext<T extends Configuration> implements
      */
     private final MessageRegistry      messageRegistry;
     /**
+     * 共享订阅注册表
+     */
+    private final SharedSubscriptionRegistry   sharedSubscriptionRegistry;
+    /**
+     * 共享订阅分发器
+     */
+    private final SharedSubscriptionDispatcher sharedSubscriptionDispatcher;
+    /**
      * MQTT 主题访问控制管理
      */
     private final AclManager           aclManager;
@@ -135,6 +146,10 @@ public abstract class AbstractReceiveContext<T extends Configuration> implements
         this.eventRegistry = eventRegistry();
         this.sessionRegistry = sessionRegistry();
         this.topicRegistry = topicRegistry();
+        this.sharedSubscriptionRegistry = new DefaultSharedSubscriptionRegistry();
+        this.sharedSubscriptionDispatcher = new SharedSubscriptionDispatcher(
+                configuration instanceof MqttConfiguration mqttConfiguration ? mqttConfiguration : null,
+                this.clusterRegistry, this.sharedSubscriptionRegistry);
         this.messageRegistry = messageRegistry();
         this.aclManager = aclManager();
         this.aclExecutor = aclExecutor();
@@ -338,7 +353,7 @@ public abstract class AbstractReceiveContext<T extends Configuration> implements
                                     .build())
                             .subscribeOn(contextHolder().getDispatchScheduler())
                             .subscribe());
-                });
+                }, sharedSubscriptionRegistry, sharedSubscriptionDispatcher);
     }
 
     /**

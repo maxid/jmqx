@@ -20,8 +20,10 @@ import plus.jmqx.broker.mqtt.channel.SessionStatus;
 import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
 import plus.jmqx.broker.mqtt.message.RetainMessage;
 import plus.jmqx.broker.mqtt.message.SessionMessage;
+import plus.jmqx.broker.mqtt.registry.SharedSubscriptionRegistry;
 import plus.jmqx.broker.mqtt.registry.impl.DefaultMessageRegistry;
 import plus.jmqx.broker.mqtt.registry.impl.DefaultSessionRegistry;
+import plus.jmqx.broker.mqtt.registry.impl.DefaultSharedSubscriptionRegistry;
 import plus.jmqx.broker.mqtt.registry.impl.DefaultTopicRegistry;
 import plus.jmqx.broker.mqtt.topic.Subscription;
 import plus.jmqx.broker.mqtt.util.MessageUtils;
@@ -987,6 +989,32 @@ class DefaultSessionManagerTest {
             assertEquals("v", message.getProperties().getUserProperties().get(0).value());
             assertEquals("text/plain", message.getProperties().getContentType());
             assertEquals("r/will", message.getProperties().getResponseTopic());
+        } finally {
+            manager.shutdown();
+        }
+    }
+
+    @Test
+    void destroyRemovesSharedMembership() {
+        DefaultSharedSubscriptionRegistry shared = new DefaultSharedSubscriptionRegistry();
+        DefaultSessionManager manager = new DefaultSessionManager(config(), new DefaultSessionRegistry(),
+                new DefaultTopicRegistry(), new DefaultMessageRegistry(), null, session -> {
+        }, shared);
+        SharedSubscriptionRegistry.SharedKey key =
+                new SharedSubscriptionRegistry.SharedKey("g", "t/+");
+        try {
+            MqttConnection connection = MqttConnection.init(null, null);
+            MqttSession session = manager.connect(connection,
+                    request("c-shared-destroy", false, 30)).session();
+            session.setStatus(SessionStatus.ONLINE);
+            session.putSubscription(new Subscription("$share/g/t/+", MqttQoS.AT_LEAST_ONCE,
+                    false, false,
+                    MqttSubscriptionOption.RetainedHandlingPolicy.SEND_AT_SUBSCRIBE, null));
+            shared.register(key, session);
+
+            manager.destroy(session, SessionManager.DestroyReason.EXPIRED);
+
+            assertFalse(shared.hasMembers(key));
         } finally {
             manager.shutdown();
         }

@@ -34,6 +34,7 @@ import plus.jmqx.broker.mqtt.context.ReceiveContext;
 import plus.jmqx.broker.mqtt.message.HeapMqttMessage;
 import plus.jmqx.broker.mqtt.message.MessageWrapper;
 import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
+import plus.jmqx.broker.mqtt.message.SharedSubscriptionDispatcher;
 import plus.jmqx.broker.mqtt.message.dispatch.ConnectMessage;
 import plus.jmqx.broker.mqtt.message.dispatch.ConnectionLostMessage;
 import plus.jmqx.broker.mqtt.message.dispatch.DisconnectMessage;
@@ -41,8 +42,10 @@ import plus.jmqx.broker.mqtt.message.dispatch.PlatformDispatcher;
 import plus.jmqx.broker.mqtt.message.dispatch.PublishMessage;
 import plus.jmqx.broker.mqtt.registry.MessageRegistry;
 import plus.jmqx.broker.mqtt.registry.SessionRegistry;
+import plus.jmqx.broker.mqtt.registry.SharedSubscriptionRegistry;
 import plus.jmqx.broker.mqtt.registry.TopicRegistry;
 import plus.jmqx.broker.mqtt.registry.impl.DefaultMessageRegistry;
+import plus.jmqx.broker.mqtt.registry.impl.DefaultSharedSubscriptionRegistry;
 import plus.jmqx.broker.mqtt.registry.impl.DefaultTopicRegistry;
 import plus.jmqx.broker.mqtt.registry.impl.Event;
 import plus.jmqx.broker.mqtt.session.ServerCapabilities;
@@ -773,6 +776,10 @@ class PublishProcessorTest {
     private static final class RejectingContext implements ReceiveContext<MqttConfiguration> {
 
         private final MqttConfiguration config;
+        private final SharedSubscriptionRegistry sharedSubscriptionRegistry =
+                new DefaultSharedSubscriptionRegistry();
+        private final SharedSubscriptionDispatcher sharedSubscriptionDispatcher =
+                new SharedSubscriptionDispatcher(null, null, sharedSubscriptionRegistry);
 
         private RejectingContext(MqttConfiguration config) {
             this.config = config;
@@ -806,6 +813,16 @@ class PublishProcessorTest {
         @Override
         public plus.jmqx.broker.mqtt.registry.TopicRegistry getTopicRegistry() {
             return null;
+        }
+
+        @Override
+        public SharedSubscriptionRegistry getSharedSubscriptionRegistry() {
+            return sharedSubscriptionRegistry;
+        }
+
+        @Override
+        public SharedSubscriptionDispatcher getSharedSubscriptionDispatcher() {
+            return sharedSubscriptionDispatcher;
         }
 
         @Override
@@ -859,6 +876,9 @@ class PublishProcessorTest {
         private final MessageRegistry    messageRegistry = new DefaultMessageRegistry();
         private final FakeSessionRegistry sessionRegistry = new FakeSessionRegistry();
         private final AclExecutor        aclExecutor;
+        private final SharedSubscriptionRegistry sharedSubscriptionRegistry =
+                new DefaultSharedSubscriptionRegistry();
+        private final SharedSubscriptionDispatcher sharedSubscriptionDispatcher;
         private final String             namespace;
         private final String             node;
         private       int                publishedCount;
@@ -885,6 +905,8 @@ class PublishProcessorTest {
                     return false;
                 }
             }, config);
+            this.sharedSubscriptionDispatcher = new SharedSubscriptionDispatcher(
+                    config, clusterRegistry, sharedSubscriptionRegistry);
             ContextHolder holder = NamespaceContextHolder.get(namespace, node);
             holder.setDispatchScheduler(Schedulers.immediate());
             holder.setClusterScheduler(Schedulers.immediate());
@@ -945,6 +967,16 @@ class PublishProcessorTest {
         @Override
         public TopicRegistry getTopicRegistry() {
             return topicRegistry;
+        }
+
+        @Override
+        public SharedSubscriptionRegistry getSharedSubscriptionRegistry() {
+            return sharedSubscriptionRegistry;
+        }
+
+        @Override
+        public SharedSubscriptionDispatcher getSharedSubscriptionDispatcher() {
+            return sharedSubscriptionDispatcher;
         }
 
         @Override

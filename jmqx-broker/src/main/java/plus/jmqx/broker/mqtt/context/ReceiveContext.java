@@ -10,10 +10,12 @@ import plus.jmqx.broker.config.Configuration;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
 import plus.jmqx.broker.mqtt.message.MessageDispatcher;
 import plus.jmqx.broker.mqtt.message.MessageWrapper;
+import plus.jmqx.broker.mqtt.message.SharedSubscriptionDispatcher;
 import plus.jmqx.broker.mqtt.message.dispatch.PlatformDispatcher;
 import plus.jmqx.broker.mqtt.registry.EventRegistry;
 import plus.jmqx.broker.mqtt.registry.MessageRegistry;
 import plus.jmqx.broker.mqtt.registry.SessionRegistry;
+import plus.jmqx.broker.mqtt.registry.SharedSubscriptionRegistry;
 import plus.jmqx.broker.mqtt.registry.TopicRegistry;
 import plus.jmqx.broker.mqtt.retry.TimeAckManager;
 import plus.jmqx.broker.mqtt.session.SessionManager;
@@ -70,6 +72,20 @@ public interface ReceiveContext<C extends Configuration> extends BiConsumer<Mqtt
      * @return MQTT 主题注册中心
      */
     TopicRegistry getTopicRegistry();
+
+    /**
+     * 共享订阅注册表
+     *
+     * @return 共享订阅注册表
+     */
+    SharedSubscriptionRegistry getSharedSubscriptionRegistry();
+
+    /**
+     * 共享订阅分发器
+     *
+     * @return 共享订阅分发器
+     */
+    SharedSubscriptionDispatcher getSharedSubscriptionDispatcher();
 
     /**
      * MQTT 消息注册中心

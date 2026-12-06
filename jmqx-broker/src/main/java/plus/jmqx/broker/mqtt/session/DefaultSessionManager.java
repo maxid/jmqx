@@ -25,11 +25,15 @@ import plus.jmqx.broker.mqtt.message.PublishProperties;
 import plus.jmqx.broker.mqtt.message.ReasonProperties;
 import plus.jmqx.broker.mqtt.message.RetainMessage;
 import plus.jmqx.broker.mqtt.message.SessionMessage;
+import plus.jmqx.broker.mqtt.message.SharedSubscriptionDispatcher;
 import plus.jmqx.broker.mqtt.message.SubscribeTopicMessage;
 import plus.jmqx.broker.mqtt.message.SubscriptionDelivery;
 import plus.jmqx.broker.mqtt.registry.MessageRegistry;
 import plus.jmqx.broker.mqtt.registry.SessionRegistry;
+import plus.jmqx.broker.mqtt.registry.SharedSubscriptionRegistry;
 import plus.jmqx.broker.mqtt.registry.TopicRegistry;
+import plus.jmqx.broker.mqtt.registry.impl.DefaultSharedSubscriptionRegistry;
+import plus.jmqx.broker.mqtt.topic.SharedTopicFilter;
 import plus.jmqx.broker.mqtt.topic.SubscribeTopic;
 import plus.jmqx.broker.mqtt.util.MessageUtils;
 
@@ -52,18 +56,40 @@ public class DefaultSessionManager implements SessionManager {
     private final MessageRegistry    messageRegistry;
     private final ClusterRegistry    clusterRegistry;
     private final SessionEventSink   eventSink;
+    private final SharedSubscriptionRegistry   sharedRegistry;
+    private final SharedSubscriptionDispatcher sharedDispatcher;
     private final ExpiryQueue        expiryQueue;
     private final ReentrantLock[]    locks = new ReentrantLock[256];
 
     public DefaultSessionManager(MqttConfiguration config, SessionRegistry sessionRegistry,
                                  TopicRegistry topicRegistry, MessageRegistry messageRegistry,
                                  ClusterRegistry clusterRegistry, SessionEventSink eventSink) {
+        this(config, sessionRegistry, topicRegistry, messageRegistry, clusterRegistry, eventSink,
+                new DefaultSharedSubscriptionRegistry());
+    }
+
+    public DefaultSessionManager(MqttConfiguration config, SessionRegistry sessionRegistry,
+                                 TopicRegistry topicRegistry, MessageRegistry messageRegistry,
+                                 ClusterRegistry clusterRegistry, SessionEventSink eventSink,
+                                 SharedSubscriptionRegistry sharedRegistry) {
+        this(config, sessionRegistry, topicRegistry, messageRegistry, clusterRegistry, eventSink,
+                sharedRegistry,
+                new SharedSubscriptionDispatcher(config, clusterRegistry, sharedRegistry));
+    }
+
+    public DefaultSessionManager(MqttConfiguration config, SessionRegistry sessionRegistry,
+                                 TopicRegistry topicRegistry, MessageRegistry messageRegistry,
+                                 ClusterRegistry clusterRegistry, SessionEventSink eventSink,
+                                 SharedSubscriptionRegistry sharedRegistry,
+                                 SharedSubscriptionDispatcher sharedDispatcher) {
         this.config = config;
         this.sessionRegistry = sessionRegistry;
         this.topicRegistry = topicRegistry;
         this.messageRegistry = messageRegistry;
         this.clusterRegistry = clusterRegistry;
         this.eventSink = eventSink;
+        this.sharedRegistry = sharedRegistry;
+        this.sharedDispatcher = sharedDispatcher;
         this.expiryQueue = new ExpiryQueue(
                 config.getSessionExpirySweepIntervalMillis() == null ? 1000L : config.getSessionExpirySweepIntervalMillis(),
                 config.getMaxExpiryTasksPerTick() == null ? 10000 : config.getMaxExpiryTasksPerTick());
@@ -554,9 +580,11 @@ public class DefaultSessionManager implements SessionManager {
         sessionRegistry.close(session);
         Set<String> topicFilters = session.subscriptionFilters();
         topicRegistry.clear(session);
+        session.setStatus(SessionStatus.DESTROYED);
+        sharedRegistry.removeSession(session);
         session.clearSubscriptions();
         if (registered) {
-            topicFilters.forEach(this::clusterUnsubscribe);
+            topicFilters.forEach(this::clusterUnsubscribeIfNeeded);
             // 取出并清空离线队列
             messageRegistry.getSessionMessage(clientId);
             if (clusterRegistry != null) {
@@ -574,6 +602,29 @@ public class DefaultSessionManager implements SessionManager {
             decrementConnectionsSafely(session);
         }
         log.info("mqtt session destroyed clientId={} reason={}", clientId, reason);
+    }
+
+    /**
+     * 按 filter 类型决定是否发送集群退订。
+     * <p>
+     * 共享 filter 仅在本节点已无成员时退订；普通 filter 保持既有行为。
+     *
+     * @param topicFilter 完整主题过滤器
+     */
+    private void clusterUnsubscribeIfNeeded(String topicFilter) {
+        SharedTopicFilter.Status status = SharedTopicFilter.status(topicFilter);
+        if (status == SharedTopicFilter.Status.INVALID) {
+            return;
+        }
+        if (status == SharedTopicFilter.Status.SHARED) {
+            SharedTopicFilter.Parsed parsed = SharedTopicFilter.parse(topicFilter);
+            if (parsed != null && sharedRegistry.hasMembers(
+                    new SharedSubscriptionRegistry.SharedKey(
+                            parsed.shareName(), parsed.baseFilter()))) {
+                return;
+            }
+        }
+        clusterUnsubscribe(topicFilter);
     }
 
     private void clusterUnsubscribe(String topicFilter) {

@@ -13,6 +13,9 @@ import plus.jmqx.broker.mqtt.channel.MqttSession;
 import plus.jmqx.broker.mqtt.context.ReceiveContext;
 import plus.jmqx.broker.mqtt.message.MessageProcessor;
 import plus.jmqx.broker.mqtt.message.MessageWrapper;
+import plus.jmqx.broker.mqtt.message.SharedSubscriptionDispatcher;
+import plus.jmqx.broker.mqtt.registry.SharedSubscriptionRegistry;
+import plus.jmqx.broker.mqtt.registry.impl.DefaultSharedSubscriptionRegistry;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.SignalType;
 import reactor.core.publisher.Sinks;
@@ -389,6 +392,12 @@ class DispatcherBenchmarkTest {
     }
 
     private static final class NoopReceiveContext implements ReceiveContext<Configuration> {
+
+        private final SharedSubscriptionRegistry sharedSubscriptionRegistry =
+                new DefaultSharedSubscriptionRegistry();
+        private final SharedSubscriptionDispatcher sharedSubscriptionDispatcher =
+                new SharedSubscriptionDispatcher(null, null, sharedSubscriptionRegistry);
+
         /**
          * 获取配置
          *
@@ -447,6 +456,26 @@ class DispatcherBenchmarkTest {
         @Override
         public plus.jmqx.broker.mqtt.registry.TopicRegistry getTopicRegistry() {
             return null;
+        }
+
+        /**
+         * 获取共享订阅注册表
+         *
+         * @return 共享订阅注册表
+         */
+        @Override
+        public SharedSubscriptionRegistry getSharedSubscriptionRegistry() {
+            return sharedSubscriptionRegistry;
+        }
+
+        /**
+         * 获取共享订阅分发器
+         *
+         * @return 共享订阅分发器
+         */
+        @Override
+        public SharedSubscriptionDispatcher getSharedSubscriptionDispatcher() {
+            return sharedSubscriptionDispatcher;
         }
 
         /**
