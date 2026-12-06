@@ -35,4 +35,31 @@ class AuthStepTest {
         data[0] = 9;
         assertArrayEquals(new byte[]{1}, step.data());
     }
+
+    @Test
+    void accessorAlsoClonesReturnedData() {
+        AuthStep step = AuthStep.cont(new byte[]{1, 2});
+        byte[] first = step.data();
+        first[0] = 9;
+        assertArrayEquals(new byte[]{1, 2}, step.data());
+    }
+
+    @Test
+    void nullDataBecomesEmptyArray() {
+        assertArrayEquals(new byte[0], AuthStep.cont(null).data());
+        assertArrayEquals(new byte[0], AuthStep.success(null).data());
+    }
+
+    @Test
+    void failureAlwaysCarriesEmptyData() {
+        assertArrayEquals(new byte[0], AuthStep.failure(AuthStep.MALFORMED_PACKET).data());
+        assertArrayEquals(new byte[0], AuthStep.failure(AuthStep.NOT_AUTHORIZED).data());
+        assertArrayEquals(new byte[0], AuthStep.failure((byte) 0x00).data());
+    }
+
+    @Test
+    void exposesReasonCodeConstants() {
+        assertEquals((byte) 0x81, AuthStep.MALFORMED_PACKET);
+        assertEquals((byte) 0x87, AuthStep.NOT_AUTHORIZED);
+    }
 }

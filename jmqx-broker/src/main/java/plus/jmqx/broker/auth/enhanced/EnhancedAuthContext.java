@@ -5,7 +5,7 @@ import java.util.Objects;
 /**
  * 一次认证交换的只读上下文。
  *
- * @param clientId         客户端 ID
+ * @param clientId         客户端 ID，非空（认证前已解析）
  * @param username         CONNECT username，可空
  * @param method           认证方法
  * @param protocolVersion  协议版本

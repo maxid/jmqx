@@ -2,6 +2,7 @@ package plus.jmqx.broker.auth.enhanced;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -49,5 +50,23 @@ class EnhancedAuthRegistryTest {
                 () -> new EnhancedAuthRegistry(List.of(provider(" "))));
         assertThrows(IllegalArgumentException.class,
                 () -> new EnhancedAuthRegistry(List.of(provider(null))));
+    }
+
+    @Test
+    void findNullMethodReturnsNull() {
+        EnhancedAuthRegistry registry = new EnhancedAuthRegistry(List.of(provider("M")));
+        assertNull(registry.find(null));
+    }
+
+    @Test
+    void nullProviderElementFailsFast() {
+        assertThrows(NullPointerException.class,
+                () -> new EnhancedAuthRegistry(Arrays.asList(provider("M"), null)));
+    }
+
+    @Test
+    void methodsPreserveInsertionOrder() {
+        EnhancedAuthRegistry registry = new EnhancedAuthRegistry(List.of(provider("A"), provider("B")));
+        assertEquals(List.of("A", "B"), List.copyOf(registry.methods()));
     }
 }
