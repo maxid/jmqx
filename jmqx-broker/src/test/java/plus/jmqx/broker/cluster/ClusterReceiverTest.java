@@ -7,12 +7,14 @@ import org.junit.jupiter.api.Test;
 import plus.jmqx.broker.mqtt.message.HeapMqttMessage;
 import plus.jmqx.broker.mqtt.message.MessageWrapper;
 import plus.jmqx.broker.mqtt.message.PublishProperties;
+import plus.jmqx.broker.mqtt.message.SharedGroup;
 import plus.jmqx.broker.mqtt.util.MessageUtils;
 
 import java.util.List;
 
 import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.PUBLICATION_EXPIRY_INTERVAL;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -107,6 +109,33 @@ class ClusterReceiverTest {
         try {
             assertTrue(wrapper.getTimestamp() >= before);
             assertTrue(wrapper.getTimestamp() <= System.currentTimeMillis());
+        } finally {
+            MessageUtils.safeRelease(publish);
+        }
+    }
+
+    /**
+     * 共享发布目标：填充 wrapper 共享组，但不设置 clientId
+     */
+    @Test
+    void sharedPublishTargetPopulatesWrapperGroupWithoutClientId() {
+        HeapMqttMessage heap = HeapMqttMessage.builder()
+                .timestamp(RECEIVED_AT)
+                .clientId("publisher")
+                .topic("t/1")
+                .qos(0)
+                .retain(false)
+                .message("payload")
+                .shareName("g")
+                .shareFilter("t/+")
+                .build();
+
+        MessageWrapper<MqttMessage> wrapper = ClusterReceiver.getMqttMessage(
+                heap, ClusterMessage.ClusterEvent.PUBLISH_SHARED);
+        MqttPublishMessage publish = (MqttPublishMessage) wrapper.getMessage();
+        try {
+            assertNull(wrapper.getClientId());
+            assertEquals(new SharedGroup("g", "t/+"), wrapper.getSharedGroup());
         } finally {
             MessageUtils.safeRelease(publish);
         }

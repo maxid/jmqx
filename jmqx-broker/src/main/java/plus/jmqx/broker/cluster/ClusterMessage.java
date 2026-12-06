@@ -18,6 +18,11 @@ public class ClusterMessage {
     private Object message;
 
     /**
+     * 定向节点 ID（PUBLISH_SHARED 使用）。
+     */
+    private String targetNode;
+
+    /**
      * 集群事件
      */
     public enum ClusterEvent {
@@ -36,7 +41,11 @@ public class ClusterMessage {
         /**
          * 订阅变更通知（用于主题路由同步）
          */
-        SUBSCRIBE
+        SUBSCRIBE,
+        /**
+         * 向共享组定向发布
+         */
+        PUBLISH_SHARED
     }
 
     /**

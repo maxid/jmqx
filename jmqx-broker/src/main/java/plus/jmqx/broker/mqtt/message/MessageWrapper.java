@@ -38,6 +38,10 @@ public class MessageWrapper<T extends MqttMessage> {
      */
     private       String            clientId;
     /**
+     * 共享发布目标组（PUBLISH_SHARED 使用）。
+     */
+    private       SharedGroup       sharedGroup;
+    /**
      * MQTT 会话
      */
     private       MqttSession       session;

@@ -157,6 +157,37 @@ class ClusterMessageCodecTest {
         assertNull(assertInstanceOf(HeapMqttMessage.class, nullCluster.getMessage()).getProperties());
     }
 
+    /**
+     * 共享发布字段与目标节点应原样往返
+     *
+     * @throws Exception 编解码异常
+     */
+    @Test
+    void roundTripsSharedPublishFieldsAndTargetNode() throws Exception {
+        HeapMqttMessage heap = HeapMqttMessage.builder()
+                .timestamp(4L)
+                .clientId("c5")
+                .topic("t/5")
+                .qos(1)
+                .retain(false)
+                .message("payload")
+                .shareName("g")
+                .shareFilter("t/+")
+                .build();
+        ClusterMessage clusterMessage = new ClusterMessage(
+                heap, ClusterMessage.ClusterEvent.PUBLISH_SHARED);
+        clusterMessage.setTargetNode("ns:node-2");
+
+        ClusterMessage decoded = assertInstanceOf(ClusterMessage.class,
+                roundTrip(Message.withData(clusterMessage).build()).data());
+
+        assertEquals(ClusterMessage.ClusterEvent.PUBLISH_SHARED, decoded.getClusterEvent());
+        assertEquals("ns:node-2", decoded.getTargetNode());
+        HeapMqttMessage decodedHeap = assertInstanceOf(HeapMqttMessage.class, decoded.getMessage());
+        assertEquals("g", decodedHeap.getShareName());
+        assertEquals("t/+", decodedHeap.getShareFilter());
+    }
+
     private Message roundTrip(Message message) throws Exception {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         codec.serialize(message, out);

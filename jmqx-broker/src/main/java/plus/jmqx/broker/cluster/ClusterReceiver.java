@@ -13,6 +13,7 @@ import plus.jmqx.broker.mqtt.message.HeapMqttMessage;
 import plus.jmqx.broker.mqtt.message.MessageDispatcher;
 import plus.jmqx.broker.mqtt.message.MessageWrapper;
 import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
+import plus.jmqx.broker.mqtt.message.SharedGroup;
 import plus.jmqx.broker.mqtt.message.SubscribeTopicMessage;
 import plus.jmqx.broker.mqtt.session.SessionManager;
 import plus.jmqx.broker.mqtt.util.JacksonUtil;
@@ -24,6 +25,7 @@ import java.time.Duration;
 import java.util.Optional;
 
 import static plus.jmqx.broker.cluster.ClusterMessage.ClusterEvent.PUBLISH;
+import static plus.jmqx.broker.cluster.ClusterMessage.ClusterEvent.PUBLISH_SHARED;
 import static plus.jmqx.broker.cluster.ClusterMessage.ClusterEvent.PUBLISH_TARGET;
 import static plus.jmqx.broker.cluster.ClusterMessage.ClusterEvent.SUBSCRIBE;
 
@@ -138,6 +140,8 @@ public class ClusterReceiver {
         // 设置向指定客户端设备发布消息
         if (PUBLISH_TARGET.equals(event)) {
             wrapper.setClientId(message.getClientId());
+        } else if (PUBLISH_SHARED.equals(event)) {
+            wrapper.setSharedGroup(new SharedGroup(message.getShareName(), message.getShareFilter()));
         }
         return wrapper;
     }

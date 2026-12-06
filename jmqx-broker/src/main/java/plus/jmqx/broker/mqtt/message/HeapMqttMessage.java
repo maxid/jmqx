@@ -39,6 +39,16 @@ public class HeapMqttMessage {
     private PublishProperties properties;
 
     /**
+     * 共享组名（PUBLISH_SHARED 使用）。
+     */
+    private String shareName;
+
+    /**
+     * 共享基础主题过滤器（PUBLISH_SHARED 使用）。
+     */
+    private String shareFilter;
+
+    /**
      * 获取消息关键字段映射
      * <p>
      * 仅用于本地逻辑，不参与集群序列化，避免重复写入集群报文。
