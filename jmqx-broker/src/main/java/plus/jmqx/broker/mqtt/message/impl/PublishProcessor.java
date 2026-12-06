@@ -410,7 +410,6 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
 
         TopicRegistry topicRegistry = context.getTopicRegistry();
         MessageRegistry messageRegistry = context.getMessageRegistry();
-        Set<SubscribeTopic> topics = topicRegistry.getSubscribesByTopic(header.topicName(), message.fixedHeader().qosLevel());
         // 集群节点消息仅在本地投递；服务端 API（ClusterSession + clustered=false）仍需扩散
         if (Boolean.TRUE.equals(session.getIsCluster())) {
             if (wrapper.getSharedGroup() != null) {
@@ -418,15 +417,18 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
                         wrapper.getSharedGroup().key(), message, publishProperties, expiryAtMillis);
                 return;
             }
+            Set<SubscribeTopic> topics = topicRegistry.getSubscribesByTopic(
+                    header.topicName(), message.fixedHeader().qosLevel());
             acceptPublish(wrapper, message, session, context, publishProperties);
             spreadCluster(wrapper, message, session, context, publishProperties);
-            if (!Boolean.TRUE.equals(wrapper.getClustered())) {
-                context.getSharedSubscriptionDispatcher().dispatch(
-                        message, session, publishProperties, expiryAtMillis, false);
-            }
+            context.getSharedSubscriptionDispatcher().dispatch(
+                    message, session, publishProperties, expiryAtMillis,
+                    Boolean.TRUE.equals(wrapper.getClustered()));
             send(topics, null, message, messageRegistry, publishProperties, expiryAtMillis);
             return;
         }
+        Set<SubscribeTopic> topics = topicRegistry.getSubscribesByTopic(
+                header.topicName(), message.fixedHeader().qosLevel());
         // MQTT QoS 处理
         MqttQoS qos = message.fixedHeader().qosLevel();
         switch (qos) {

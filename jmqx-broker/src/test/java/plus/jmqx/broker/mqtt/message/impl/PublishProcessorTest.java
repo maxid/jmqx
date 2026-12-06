@@ -749,15 +749,109 @@ class PublishProcessorTest {
         CapturingSession shared = sharedSession("shared-4", "$share/g/t/cluster");
         context.getSharedSubscriptionRegistry().register(
                 new SharedSubscriptionRegistry.SharedKey("g", "t/cluster"), shared);
+        CapturingSession normal = sharedSession("normal-4", "t/cluster");
+        context.topicRegistry().registrySubscribeTopic("t/cluster", normal, MqttQoS.AT_MOST_ONCE);
         MqttPublishMessage message = publish(MqttQoS.AT_MOST_ONCE, 0, "t/cluster", false);
         MessageWrapper<MqttPublishMessage> wrapper = new MessageWrapper<>(
                 message, System.currentTimeMillis(), true);
         try {
             context.processor().process(wrapper, ClusterSession.DEFAULT_CLUSTER_SESSION, view(context));
             assertTrue(shared.written().isEmpty());
+            assertEquals(1, normal.written().size());
             assertEquals(0, context.publishedCount());
         } finally {
             MessageUtils.safeRelease(message);
+            shared.releaseWritten();
+            normal.releaseWritten();
+            context.close();
+        }
+    }
+
+    @Test
+    void normalClientQos0PublishDispatchesToSharedMember() {
+        EmbeddedChannel channel = new EmbeddedChannel();
+        MqttConnection connection = v5Connection(channel);
+        TestContext context = new TestContext(true);
+        CapturingSession shared = sharedSession("shared-q0", "$share/g/t/q0");
+        context.getSharedSubscriptionRegistry().register(
+                new SharedSubscriptionRegistry.SharedKey("g", "t/q0"), shared);
+        MqttPublishMessage message = publish(MqttQoS.AT_MOST_ONCE, 0, "t/q0", false);
+        MessageWrapper<MqttPublishMessage> wrapper = new MessageWrapper<>(
+                message, System.currentTimeMillis(), false);
+        wrapper.setConnection(connection);
+        try {
+            context.processor().process(wrapper, connection.currentSession(), view(context));
+
+            assertEquals(1, shared.written().size());
+            MqttPublishMessage delivered = (MqttPublishMessage) shared.written().get(0);
+            assertEquals("t/q0", delivered.variableHeader().topicName());
+        } finally {
+            MessageUtils.safeRelease(message);
+            shared.releaseWritten();
+            channel.finishAndReleaseAll();
+            context.close();
+        }
+    }
+
+    @Test
+    void qos2SharedOnlyMatchYieldsSuccessPubRecWithoutImmediateDelivery() {
+        EmbeddedChannel channel = new EmbeddedChannel();
+        MqttConnection connection = v5Connection(channel);
+        TestContext context = new TestContext(true);
+        CapturingSession shared = sharedSession("shared-q2", "$share/g/t/q2shared");
+        context.getSharedSubscriptionRegistry().register(
+                new SharedSubscriptionRegistry.SharedKey("g", "t/q2shared"), shared);
+        MqttSession session = connection.currentSession();
+        MqttPublishMessage message = publish(MqttQoS.EXACTLY_ONCE, 7, "t/q2shared", false);
+        MessageWrapper<MqttPublishMessage> wrapper = new MessageWrapper<>(
+                message, System.currentTimeMillis(), false);
+        wrapper.setConnection(connection);
+        try {
+            context.processor().process(wrapper, session, view(context));
+
+            MqttPubReplyMessageVariableHeader header = pubReply(
+                    outbound(channel), MqttMessageType.PUBREC);
+            assertEquals(MqttReasonCodes.PubRec.SUCCESS.byteValue() & 0xFF,
+                    header.reasonCode() & 0xFF);
+            assertTrue(shared.written().isEmpty());
+        } finally {
+            MessageUtils.safeRelease(message);
+            MessageUtils.safeRelease(session.removeQos2Msg(7));
+            connection.releaseInbound(7);
+            channel.finishAndReleaseAll();
+            context.close();
+        }
+    }
+
+    @Test
+    void twoSharedGroupsEachReceiveOneCopyOnQos1() {
+        EmbeddedChannel channel = new EmbeddedChannel();
+        MqttConnection connection = v5Connection(channel);
+        TestContext context = new TestContext(true);
+        CapturingSession g1 = sharedSession("shared-g1", "$share/g1/t/two");
+        CapturingSession g2 = sharedSession("shared-g2", "$share/g2/t/two");
+        context.getSharedSubscriptionRegistry().register(
+                new SharedSubscriptionRegistry.SharedKey("g1", "t/two"), g1);
+        context.getSharedSubscriptionRegistry().register(
+                new SharedSubscriptionRegistry.SharedKey("g2", "t/two"), g2);
+        MqttPublishMessage message = publish(MqttQoS.AT_LEAST_ONCE, 7, "t/two", false);
+        MessageWrapper<MqttPublishMessage> wrapper = new MessageWrapper<>(
+                message, System.currentTimeMillis(), false);
+        wrapper.setConnection(connection);
+        try {
+            context.processor().process(wrapper, connection.currentSession(), view(context));
+
+            assertEquals(1, g1.written().size());
+            assertEquals(1, g2.written().size());
+            MqttPubReplyMessageVariableHeader header = pubReply(
+                    outbound(channel), MqttMessageType.PUBACK);
+            assertEquals(MqttReasonCodes.PubAck.SUCCESS.byteValue() & 0xFF,
+                    header.reasonCode() & 0xFF);
+        } finally {
+            MessageUtils.safeRelease(message);
+            g1.releaseWritten();
+            g2.releaseWritten();
+            channel.finishAndReleaseAll();
             context.close();
         }
     }
