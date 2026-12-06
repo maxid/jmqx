@@ -43,6 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SubscribeProcessorTest {
@@ -471,6 +472,22 @@ class SubscribeProcessorTest {
     }
 
     @Test
+    void invalidSharedFilterUsesV3DenyCode() {
+        SubscribeProcessor processor = new SubscribeProcessor();
+        MqttSession session = MqttConnection.init(null, null).currentSession();
+        session.setProtocolVersion(MqttVersion.MQTT_3_1_1.protocolLevel());
+        AclManager aclManager = (s, t, a) -> true;
+        List<MqttTopicSubscription> subscriptions = List.of(
+                new MqttTopicSubscription("$share/g/", MqttQoS.AT_MOST_ONCE));
+
+        SubscribeProcessor.SubscribeAclResult result = processor.evaluateSubscriptions(
+                aclManager, session, subscriptions, 0, 0, Set.of(), -128, 2, null);
+
+        assertEquals(List.of(0x80), result.reasonCodes());
+        assertTrue(result.granted().isEmpty());
+    }
+
+    @Test
     void sharedSubscriptionChecksAclAgainstBaseFilterAndKeepsParsed() {
         SubscribeProcessor processor = new SubscribeProcessor();
         MqttSession session = MqttConnection.init(null, null).currentSession();
@@ -535,5 +552,22 @@ class SubscribeProcessorTest {
         assertSame(old, session.getSubscription("$share/g/a/b"));
         assertTrue(shared.hasMembers(key));
         assertSame(old, shared.select(key).subscription());
+    }
+
+    @Test
+    void sharedRollbackRejectedWithoutSharedRegistry() {
+        MqttSession session = MqttConnection.init(null, null).currentSession();
+        TopicRegistry registry = new DefaultTopicRegistry();
+        Subscription subscription = new Subscription("$share/g/a/b", MqttQoS.AT_MOST_ONCE,
+                false, false,
+                MqttSubscriptionOption.RetainedHandlingPolicy.SEND_AT_SUBSCRIBE, null);
+        SubscribeProcessor.GrantedSubscription entry =
+                new SubscribeProcessor.GrantedSubscription(
+                        new SubscribeTopic("$share/g/a/b", MqttQoS.AT_MOST_ONCE, session),
+                        subscription, false, new SharedTopicFilter.Parsed("g", "a/b"));
+
+        assertThrows(IllegalArgumentException.class, () ->
+                SubscribeProcessor.rollbackSubscribe(
+                        session, registry, List.of(entry), Map.of()));
     }
 }

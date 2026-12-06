@@ -381,6 +381,11 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
     static void rollbackSubscribe(MqttSession session, TopicRegistry topicRegistry,
                                   List<GrantedSubscription> granted,
                                   Map<String, Subscription> previous) {
+        for (GrantedSubscription entry : granted) {
+            if (entry.shared() != null) {
+                throw new IllegalArgumentException("shared rollback requires shared registry");
+            }
+        }
         rollbackSubscribe(session, topicRegistry, new DefaultSharedSubscriptionRegistry(),
                 granted, previous);
     }
@@ -416,7 +421,6 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
                 } else {
                     SharedKey key = new SharedKey(
                             entry.shared().shareName(), entry.shared().baseFilter());
-                    sharedRegistry.unregister(key, session);
                     session.putSubscription(old);
                     sharedRegistry.register(key, session);
                     continue;
