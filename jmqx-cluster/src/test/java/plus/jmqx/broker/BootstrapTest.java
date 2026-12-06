@@ -168,12 +168,13 @@ public class BootstrapTest {
         String node2 = "node-2";
         String clusterUrls = "127.0.0.1:7771,127.0.0.1:7772";
         ExecutorService exec = Executors.newFixedThreadPool(2);
-        exec.submit(() -> cluster(namespace, node1, clusterUrls, 7771, 10,
-                true, 1883, 8883, 1884, 8884));
-        exec.submit(() -> cluster(namespace, node2, clusterUrls, 7772, 10,
-                true, 2883, 9883, 2884, 9884));
-        Thread.sleep(3000);
         try {
+            exec.submit(() -> cluster(namespace, node1, clusterUrls, 7771, 30,
+                    true, 1883, 8883, 1884, 8884));
+            exec.submit(() -> cluster(namespace, node2, clusterUrls, 7772, 30,
+                    true, 2883, 9883, 2884, 9884));
+            Thread.sleep(3000);
+
             ReceiveContext<?> context1 = NamespaceContextHolder.get(namespace, node1).getContext();
             MqttDevice first = connect("shared-cluster-a", 1883);
             first.subscribe("$share/g/" + topic, MqttQoS.AT_MOST_ONCE);
@@ -197,25 +198,28 @@ public class BootstrapTest {
 
             int firstCount = countPublishes(first, 8000);
             int secondCount = countPublishes(second, 8000);
-            assertEquals(10, firstCount + secondCount);
-            assertTrue(firstCount >= 1 && secondCount >= 1);
-            assertTrue(Math.abs(firstCount - secondCount) <= 1);
+            assertEquals(10, firstCount + secondCount,
+                    "first=" + firstCount + ", second=" + secondCount);
+            assertTrue(firstCount >= 1 && secondCount >= 1,
+                    "first=" + firstCount + ", second=" + secondCount);
+            assertTrue(Math.abs(firstCount - secondCount) <= 1,
+                    "first=" + firstCount + ", second=" + secondCount);
         } finally {
             exec.shutdownNow();
+            exec.awaitTermination(15, TimeUnit.SECONDS);
         }
     }
 
     private static int countPublishes(MqttDevice device, long timeoutMillis) throws InterruptedException {
         long deadline = System.currentTimeMillis() + timeoutMillis;
+        MqttMessage message = awaitPublish(device.inbox,
+                msg -> msg instanceof MqttPublishMessage,
+                Math.max(1, (deadline - System.currentTimeMillis()) / 1000));
         int count = 0;
-        while (System.currentTimeMillis() < deadline) {
-            MqttMessage message = awaitPublish(device.inbox,
-                    msg -> msg instanceof MqttPublishMessage, 1);
-            if (message == null) {
-                break;
-            }
+        while (message != null) {
             ((MqttPublishMessage) message).release();
             count++;
+            message = awaitPublish(device.inbox, msg -> msg instanceof MqttPublishMessage, 1);
         }
         return count;
     }
