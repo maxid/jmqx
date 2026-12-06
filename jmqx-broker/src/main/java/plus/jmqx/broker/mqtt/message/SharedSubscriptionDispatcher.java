@@ -43,6 +43,11 @@ public final class SharedSubscriptionDispatcher {
 
     private static final Candidate LOCAL = new Candidate(true, null);
 
+    /**
+     * 节点游标表上限，超过后整体清空（仅重置轮询位置，不影响选路正确性）。
+     */
+    private static final int NODE_CURSOR_LIMIT = 4096;
+
     private final MqttConfiguration config;
     private final ClusterRegistry clusterRegistry;
     private final SharedSubscriptionRegistry sharedRegistry;
@@ -81,13 +86,24 @@ public final class SharedSubscriptionDispatcher {
             return 0;
         }
         String topic = message.variableHeader().topicName();
+        List<SharedKey> localKeys = sharedRegistry.match(topic);
         Map<SharedKey, Set<String>> remote = remoteRoutes(topic);
-        Set<SharedKey> keys = new LinkedHashSet<>(sharedRegistry.match(topic));
+        if (localKeys.isEmpty() && remote.isEmpty()) {
+            if (!nodeCursors.isEmpty()) {
+                nodeCursors.clear();
+            }
+            return 0;
+        }
+        Set<SharedKey> keys = new LinkedHashSet<>(localKeys.size() + remote.size());
+        keys.addAll(localKeys);
         keys.addAll(remote.keySet());
         int dispatched = 0;
         for (SharedKey key : keys) {
             List<Candidate> candidates = candidates(key, remote.get(key));
             if (candidates.isEmpty()) {
+                // 组内成员全部离线且无远程节点：等价于“无在线本地成员”，记录丢弃指标
+                MetricsManagerHolder.get().recordDroppedMessage("shared_no_member");
+                nodeCursors.remove(key);
                 continue;
             }
             int index = Math.floorMod(nodeCursor(key).getAndIncrement(), candidates.size());
@@ -98,6 +114,9 @@ public final class SharedSubscriptionDispatcher {
                 sendShared(key, candidate.nodeId(), message, publisher, properties);
             }
             dispatched++;
+            if (!sharedRegistry.hasMembers(key) && !remote.containsKey(key)) {
+                nodeCursors.remove(key);
+            }
         }
         return dispatched;
     }
@@ -109,8 +128,13 @@ public final class SharedSubscriptionDispatcher {
      * @return 组数
      */
     public int countMatches(String topicName) {
+        List<SharedKey> localKeys = sharedRegistry.match(topicName);
         Map<SharedKey, Set<String>> remote = remoteRoutes(topicName);
-        Set<SharedKey> keys = new LinkedHashSet<>(sharedRegistry.match(topicName));
+        if (localKeys.isEmpty() && remote.isEmpty()) {
+            return 0;
+        }
+        Set<SharedKey> keys = new LinkedHashSet<>(localKeys.size() + remote.size());
+        keys.addAll(localKeys);
         keys.addAll(remote.keySet());
         int count = 0;
         for (SharedKey key : keys) {
@@ -193,6 +217,9 @@ public final class SharedSubscriptionDispatcher {
     }
 
     private AtomicInteger nodeCursor(SharedKey key) {
+        if (nodeCursors.size() > NODE_CURSOR_LIMIT) {
+            nodeCursors.clear();
+        }
         return nodeCursors.computeIfAbsent(key, ignored -> new AtomicInteger());
     }
 
@@ -223,7 +250,8 @@ public final class SharedSubscriptionDispatcher {
         clusterMessage.setTargetNode(targetNode);
         SchedulerTasks.subscribeOnCluster(
                 NamespaceContextHolder.get(clusterConfig.getNamespace(), clusterConfig.getNode()),
-                clusterRegistry.spreadPublishMessage(clusterMessage)).subscribe();
+                clusterRegistry.spreadPublishMessage(clusterMessage))
+                .subscribe(ignored -> { }, err -> log.debug("shared cluster send failed", err));
     }
 
     private record Candidate(boolean local, String nodeId) {

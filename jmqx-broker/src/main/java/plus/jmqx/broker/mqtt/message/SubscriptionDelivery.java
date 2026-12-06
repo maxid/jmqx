@@ -150,10 +150,8 @@ public final class SubscriptionDelivery {
             }
         }
         Integer identifier = subscription.getSubscriptionIdentifier();
-        Set<Integer> identifiers = identifier == null
+        Set<Integer> immutableIdentifiers = identifier == null
                 ? Collections.emptySet() : Collections.singleton(identifier);
-        Set<Integer> immutableIdentifiers =
-                Collections.unmodifiableSet(new LinkedHashSet<>(identifiers));
         MqttProperties extraProperties = subscriptionIdentifiers(session, immutableIdentifiers);
         boolean retain = subscription.isRetainAsPublished() && publishRetain;
         return new Delivery(session, deliveryQos, retain, packetId, extraProperties,

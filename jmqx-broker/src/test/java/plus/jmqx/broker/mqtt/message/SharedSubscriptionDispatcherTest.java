@@ -171,6 +171,68 @@ class SharedSubscriptionDispatcherTest {
         assertEquals(1, dispatcher.countMatches("t/1"));
     }
 
+    @Test
+    void allOfflineGroupDropsWithoutDelivery() {
+        DefaultSharedSubscriptionRegistry registry = new DefaultSharedSubscriptionRegistry();
+        CapturingSession session = session("c1", "$share/g/t", null);
+        registry.register(new SharedSubscriptionRegistry.SharedKey("g", "t"), session);
+        session.setStatus(SessionStatus.OFFLINE);
+        SharedSubscriptionDispatcher dispatcher = dispatcher(registry, null);
+
+        MqttPublishMessage message = publish("t", false);
+        try {
+            assertEquals(0, dispatcher.dispatch(message, session,
+                    PublishProperties.fromPublish(message, System.currentTimeMillis()), null, false));
+            assertTrue(session.written.isEmpty());
+        } finally {
+            release(message, session);
+        }
+    }
+
+    @Test
+    void excludesLocalNodeFromRemoteCandidates() {
+        MqttConfiguration config = clusterConfig();
+        RecordingCluster cluster = new RecordingCluster();
+        cluster.routes = List.of(new ClusterRegistry.SharedRoute(
+                "g", "t/+", Set.of(config.getClusterConfig().getClusterId())));
+        DefaultSharedSubscriptionRegistry registry = new DefaultSharedSubscriptionRegistry();
+        SharedSubscriptionDispatcher dispatcher = dispatcher(registry, cluster, config);
+
+        MqttPublishMessage message = publish("t/1", false);
+        try {
+            assertEquals(0, dispatcher.dispatch(message, null,
+                    PublishProperties.fromPublish(message, System.currentTimeMillis()), null, false));
+            assertTrue(cluster.spread.isEmpty());
+            assertEquals(0, dispatcher.countMatches("t/1"));
+        } finally {
+            MessageUtils.safeRelease(message);
+        }
+    }
+
+    @Test
+    void stripsPublisherSubscriptionIdentifiersBeforeRemoteSend() {
+        MqttConfiguration config = clusterConfig();
+        RecordingCluster cluster = new RecordingCluster();
+        cluster.routes = List.of(new ClusterRegistry.SharedRoute(
+                "g", "t/+", Set.of("ns:node-2")));
+        DefaultSharedSubscriptionRegistry registry = new DefaultSharedSubscriptionRegistry();
+        SharedSubscriptionDispatcher dispatcher = dispatcher(registry, cluster, config);
+
+        MqttPublishMessage message = publish("t/1", true);
+        PublishProperties properties = PublishProperties.fromPublish(
+                message, System.currentTimeMillis()).withSubscriptionIdentifiers(List.of(42));
+        try {
+            assertEquals(1, dispatcher.dispatch(message, null, properties, null, false));
+
+            HeapMqttMessage heap = (HeapMqttMessage) cluster.spread.get(0).getMessage();
+            assertTrue(heap.getProperties().getSubscriptionIdentifiers().isEmpty());
+            assertEquals(MqttQoS.AT_LEAST_ONCE.value(), heap.getQos());
+            assertTrue(heap.isRetain());
+        } finally {
+            MessageUtils.safeRelease(message);
+        }
+    }
+
     private static SharedSubscriptionDispatcher dispatcher(
             SharedSubscriptionRegistry registry, ClusterRegistry cluster) {
         return dispatcher(registry, cluster, new MqttConfiguration());
