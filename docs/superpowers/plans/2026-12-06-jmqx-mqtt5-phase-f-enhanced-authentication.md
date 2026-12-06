@@ -978,6 +978,11 @@ class ScramSha256AuthProviderTest {
                 PASSWORD, SALT, 4096, CLIENT_FIRST, utf8(step.data()));
         assertEquals(AuthStep.Status.FAILURE, session.next(utf8(exchange.clientFinal())).status());
     }
+
+    @Test
+    void scramRequiresOffload() {
+        assertTrue(provider().requiresOffload());
+    }
 }
 ```
 
@@ -1040,6 +1045,16 @@ public final class ScramSha256AuthProvider implements EnhancedAuthProvider {
     @Override
     public String method() {
         return METHOD;
+    }
+
+    /**
+     * PBKDF2（含未知用户的假 verifier 路径）不得在 EventLoop 执行。
+     *
+     * @return true
+     */
+    @Override
+    public boolean requiresOffload() {
+        return true;
     }
 
     @Override
