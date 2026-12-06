@@ -413,8 +413,17 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
         Set<SubscribeTopic> topics = topicRegistry.getSubscribesByTopic(header.topicName(), message.fixedHeader().qosLevel());
         // 集群节点消息仅在本地投递；服务端 API（ClusterSession + clustered=false）仍需扩散
         if (Boolean.TRUE.equals(session.getIsCluster())) {
+            if (wrapper.getSharedGroup() != null) {
+                context.getSharedSubscriptionDispatcher().deliverLocal(
+                        wrapper.getSharedGroup().key(), message, publishProperties, expiryAtMillis);
+                return;
+            }
             acceptPublish(wrapper, message, session, context, publishProperties);
             spreadCluster(wrapper, message, session, context, publishProperties);
+            if (!Boolean.TRUE.equals(wrapper.getClustered())) {
+                context.getSharedSubscriptionDispatcher().dispatch(
+                        message, session, publishProperties, expiryAtMillis, false);
+            }
             send(topics, null, message, messageRegistry, publishProperties, expiryAtMillis);
             return;
         }
@@ -428,8 +437,11 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
                 // 与 EMQX 等 Broker 的"路由后确认"语义一致，避免 ACK 先于消息路由。
                 send(topics, session.getClientId(),
                         message, messageRegistry, publishProperties, expiryAtMillis);
+                int sharedGroupCount = context.getSharedSubscriptionDispatcher().dispatch(
+                        message, session, publishProperties, expiryAtMillis, false);
                 session.write(publishReply(session, qos, header.packetId(),
-                        publishSuccessReasonCode(topics.size()), MqttProperties.NO_PROPERTIES), false);
+                        publishSuccessReasonCode(topics.size() + sharedGroupCount),
+                        MqttProperties.NO_PROPERTIES), false);
                 releaseInbound(source, qos, header.packetId());
                 return;
             case EXACTLY_ONCE:
@@ -453,15 +465,20 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
                 }
                 acceptPublish(wrapper, message, session, context, publishProperties);
                 spreadCluster(wrapper, message, session, context, publishProperties);
+                int sharedMatchCount = context.getSharedSubscriptionDispatcher()
+                        .countMatches(header.topicName());
                 // QoS2 配额在 PUBREL/PUBCOMP 路径释放
                 session.write(publishReply(session, qos, header.packetId(),
-                        publishSuccessReasonCode(topics.size()), MqttProperties.NO_PROPERTIES), false);
+                        publishSuccessReasonCode(topics.size() + sharedMatchCount),
+                        MqttProperties.NO_PROPERTIES), false);
                 return;
             default:
                 acceptPublish(wrapper, message, session, context, publishProperties);
                 spreadCluster(wrapper, message, session, context, publishProperties);
                 send(topics, session.getClientId(),
                         message, messageRegistry, publishProperties, expiryAtMillis);
+                context.getSharedSubscriptionDispatcher().dispatch(
+                        message, session, publishProperties, expiryAtMillis, false);
                 return;
         }
     }

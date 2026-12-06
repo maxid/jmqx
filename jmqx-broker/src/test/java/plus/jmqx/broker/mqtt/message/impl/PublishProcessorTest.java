@@ -28,12 +28,14 @@ import plus.jmqx.broker.cluster.ClusterStatus;
 import plus.jmqx.broker.mqtt.MqttConfiguration;
 import plus.jmqx.broker.mqtt.channel.MqttConnection;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
+import plus.jmqx.broker.mqtt.channel.SessionStatus;
 import plus.jmqx.broker.mqtt.context.ContextHolder;
 import plus.jmqx.broker.mqtt.context.NamespaceContextHolder;
 import plus.jmqx.broker.mqtt.context.ReceiveContext;
 import plus.jmqx.broker.mqtt.message.HeapMqttMessage;
 import plus.jmqx.broker.mqtt.message.MessageWrapper;
 import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
+import plus.jmqx.broker.mqtt.message.SharedGroup;
 import plus.jmqx.broker.mqtt.message.SharedSubscriptionDispatcher;
 import plus.jmqx.broker.mqtt.message.dispatch.ConnectMessage;
 import plus.jmqx.broker.mqtt.message.dispatch.ConnectionLostMessage;
@@ -65,6 +67,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
@@ -666,6 +670,131 @@ class PublishProcessorTest {
         } finally {
             MessageUtils.safeRelease(message);
             context.close();
+        }
+    }
+
+    @Test
+    void sharedOnlyMatchYieldsSuccessPubAck() {
+        EmbeddedChannel channel = new EmbeddedChannel();
+        MqttConnection connection = v5Connection(channel);
+        TestContext context = new TestContext(true);
+        CapturingSession shared = sharedSession("shared-1", "$share/g/t/shared");
+        context.getSharedSubscriptionRegistry().register(
+                new SharedSubscriptionRegistry.SharedKey("g", "t/shared"), shared);
+        MqttPublishMessage message = publish(MqttQoS.AT_LEAST_ONCE, 7, "t/shared", false);
+        MessageWrapper<MqttPublishMessage> wrapper = new MessageWrapper<>(
+                message, System.currentTimeMillis(), false);
+        wrapper.setConnection(connection);
+        try {
+            context.processor().process(wrapper, connection.currentSession(), view(context));
+
+            MqttPubReplyMessageVariableHeader header = pubReply(
+                    outbound(channel), MqttMessageType.PUBACK);
+            assertEquals(MqttReasonCodes.PubAck.SUCCESS.byteValue() & 0xFF,
+                    header.reasonCode() & 0xFF);
+            assertEquals(1, shared.written().size());
+        } finally {
+            MessageUtils.safeRelease(message);
+            shared.releaseWritten();
+            channel.finishAndReleaseAll();
+            context.close();
+        }
+    }
+
+    @Test
+    void sharedTargetMessageDeliversOnlyToSharedMember() {
+        TestContext context = new TestContext(true);
+        CapturingSession shared = sharedSession("shared-2", "$share/g/t/target");
+        context.getSharedSubscriptionRegistry().register(
+                new SharedSubscriptionRegistry.SharedKey("g", "t/target"), shared);
+        MqttPublishMessage message = publish(MqttQoS.AT_MOST_ONCE, 0, "t/target", false);
+        MessageWrapper<MqttPublishMessage> wrapper = new MessageWrapper<>(
+                message, System.currentTimeMillis(), true);
+        wrapper.setSharedGroup(new SharedGroup("g", "t/target"));
+        try {
+            context.processor().process(wrapper, ClusterSession.DEFAULT_CLUSTER_SESSION, view(context));
+
+            assertEquals(1, shared.written().size());
+            assertTrue(context.clusterRegistry().spread.isEmpty());
+            assertEquals(0, context.publishedCount());
+        } finally {
+            MessageUtils.safeRelease(message);
+            shared.releaseWritten();
+            context.close();
+        }
+    }
+
+    @Test
+    void directedPublishDoesNotFanOutToSharedMembers() {
+        TestContext context = new TestContext(true);
+        CapturingSession shared = sharedSession("shared-3", "$share/g/t/directed");
+        context.getSharedSubscriptionRegistry().register(
+                new SharedSubscriptionRegistry.SharedKey("g", "t/directed"), shared);
+        MqttPublishMessage message = publish(MqttQoS.AT_MOST_ONCE, 0, "t/directed", false);
+        MessageWrapper<MqttPublishMessage> wrapper = new MessageWrapper<>(
+                message, System.currentTimeMillis(), false);
+        wrapper.setClientId("target-device");
+        try {
+            context.processor().process(wrapper, ClusterSession.DEFAULT_CLUSTER_SESSION, view(context));
+            assertTrue(shared.written().isEmpty());
+        } finally {
+            MessageUtils.safeRelease(message);
+            context.close();
+        }
+    }
+
+    @Test
+    void clusterOriginatedNormalPublishDoesNotDispatchShared() {
+        TestContext context = new TestContext(true);
+        CapturingSession shared = sharedSession("shared-4", "$share/g/t/cluster");
+        context.getSharedSubscriptionRegistry().register(
+                new SharedSubscriptionRegistry.SharedKey("g", "t/cluster"), shared);
+        MqttPublishMessage message = publish(MqttQoS.AT_MOST_ONCE, 0, "t/cluster", false);
+        MessageWrapper<MqttPublishMessage> wrapper = new MessageWrapper<>(
+                message, System.currentTimeMillis(), true);
+        try {
+            context.processor().process(wrapper, ClusterSession.DEFAULT_CLUSTER_SESSION, view(context));
+            assertTrue(shared.written().isEmpty());
+            assertEquals(0, context.publishedCount());
+        } finally {
+            MessageUtils.safeRelease(message);
+            context.close();
+        }
+    }
+
+    private static CapturingSession sharedSession(String clientId, String fullFilter) {
+        CapturingSession session = new CapturingSession();
+        session.setClientId(clientId);
+        session.setProtocolVersion(MqttVersion.MQTT_5.protocolLevel());
+        session.setStatus(SessionStatus.ONLINE);
+        session.setAtomicInteger(new AtomicInteger(0));
+        session.setReplyMqttMessageMap(new ConcurrentHashMap<>());
+        session.setQos2MsgCache(new ConcurrentHashMap<>());
+        session.putSubscription(new plus.jmqx.broker.mqtt.topic.Subscription(
+                fullFilter, MqttQoS.AT_LEAST_ONCE, false, false,
+                io.netty.handler.codec.mqtt.MqttSubscriptionOption.RetainedHandlingPolicy
+                        .SEND_AT_SUBSCRIBE, null));
+        return session;
+    }
+
+    private static final class CapturingSession extends MqttSession {
+        private final List<MqttMessage> written = new ArrayList<>();
+
+        @Override
+        public boolean write(MqttMessage mqttMessage, boolean retry) {
+            written.add(mqttMessage);
+            return true;
+        }
+
+        private List<MqttMessage> written() {
+            return written;
+        }
+
+        private void releaseWritten() {
+            for (MqttMessage message : written) {
+                MessageUtils.safeRelease(message);
+            }
+            written.clear();
         }
     }
 
