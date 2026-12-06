@@ -26,7 +26,7 @@ Jmqx 的核心模块，提供完整的 MQTT Broker 实现。作为一个可内�
 | WebSocket 子协议协商                                         | ✅   | 按 OASIS MQTT 第 6 章校验 `Sec-WebSocket-Protocol`（含 v5）                                                                                                                          | 浏览器或经 WS 代理的 MQTT 连接                          |
 | CONNACK Reason Code（3.x→5 映射）                            | ✅   | 如 Identifier Rejected → Client Identifier Not Valid 等                                                                                                                              | 客户端按标准码区分拒绝原因并提示/重试                   |
 | CONNACK `Retain Available`                                   | ✅   | 固定宣告为 `1`，与 Retain 实现一致                                                                                                                                                   | 客户端获知可使用 Retain 能力                            |
-| CONNACK `Shared Subscription Available`                      | ✅   | 固定宣告为 `0`（**明确不支持**共享订阅）                                                                                                                                             | 客户端避免误用 `$share` 订阅                            |
+| CONNACK `Shared Subscription Available`                      | ✅   | 固定宣告为 `1`；共享订阅支持组内轮询与集群 best-effort 选路                                                                                                                          | 多消费者负载均衡消费同一主题                            |
 | Session Taken Over（DISCONNECT `0x8E`）                      | ✅   | `ConnectMode.KICK` 踢旧连接时先下发再关 TCP                                                                                                                                          | 同 `clientId` 重连/互踢，旧端可感知被接管               |
 | ACL 拒绝 Reason Code                                         | ✅   | PUBACK/PUBREC、SUBACK 使用 `0x87` Not Authorized（仅 MQTT 5 会话）                                                                                                                   | 发布/订阅鉴权失败时客户端明确无权限                     |
 | Retain 消息                                                  | ✅   | 与 `Retain Available=1` 一致                                                                                                                                                         | 新订阅者立即拿到主题最新状态（如设备影子）              |
@@ -39,7 +39,7 @@ Jmqx 的核心模块，提供完整的 MQTT Broker 实现。作为一个可内�
 | Will Delay / Will Properties                                 | ✅   | 支持 Will Delay（受 Session Expiry 封顶）与 v5 Will Properties；0x00 正常断开不发布，0x04 按延迟发布                                                                                 | 短暂闪断不误发遗愿；遗愿带额外属性                      |
 | Topic Alias                                                  | ✅   | 入站别名解析与出站自动分配（LRU + 在途 pin）；别名按连接维护、不持久化                                                                                                                | 高频短报文用数字别名压缩主题名，省带宽                  |
 | Subscription Identifier                                      | ✅   | SUBSCRIBE 报文级标识符，取值 1..268435455，每个 SUBSCRIBE 报文最多一个；重叠订阅合并投递时携带全部匹配 ID（并集）。离线队列在内存中保留标识符，跨进程重启不持久化（残余）                     | 一条 PUBLISH 对应多个订阅时客户端按 ID 分发处理         |
-| Shared Subscription（`$share/...`）                          | ❌   | 与 CONNACK 宣告一致，无选路逻辑                                                                                                                                                      | 多消费者负载均衡消费同一主题                            |
+| Shared Subscription（`$share/...`）                          | ✅   | `$share/{shareName}/{filter}` 解析与校验；组内在线成员轮询；集群按组选择节点并通过定向 `PUBLISH_SHARED` 投递；离线成员不排队、不投递 retained；非法 filter 返回 SUBACK `0x8F`，v5 No Local=1 断开 `0x82`；支持 SID/RAP/QoS0/1/2 与 v3 客户端                                                                 | 多消费者负载均衡消费同一主题                            |
 | 订阅选项（No Local / Retain As Published / Retain Handling） | ✅   | 支持 No Local / RAP / Retain Handling；重叠订阅合并为单条 PUBLISH，取匹配订阅的最大授予 QoS，再与发布 QoS 取小（受发布 QoS 封顶）、RAP 任一为 1 则保留 RETAIN、Subscription Identifier 取并集 | 不收自己发的消息、保留原 Retain 标志、控制是否收 Retain |
 | Request/Response（Response Topic / Correlation Data 等）     | ✅   | Response Topic / Correlation Data 随在线、离线、保留、QoS2 与 Will 透传；集群转发经 `PublishProperties` 序列化往返，属性在跨节点投递后保持；CONNACK 按 `Request Response Information` 下发 `Response Information`；Response Topic 校验非法通配符（v5 QoS1/2 回 `0x90`，QoS0 断开 `0x82`）；不含完整 RPC/超时/回复路由 | MQTT 上的 RPC/请求响应关联                              |
 | Receive Maximum / 协议流控                                   | ✅   | 双向：入站配额超限 DISCONNECT `0x93`；出站按客户端 Receive Maximum 排队并在 ACK 后排空，`maxPendingMessages` 限定队列；QoS1/2 在途消息跨重连不重放（既有残余）                              | 限制飞行中 QoS>0 报文数，防接收端过载                   |
@@ -51,6 +51,7 @@ Jmqx 的核心模块，提供完整的 MQTT Broker 实现。作为一个可内�
 
 > 会话状态仅存内存；QoS1/QoS2 飞行态跨重连不恢复（断连即清理）；集群节点间不共享会话。
 > Will 仅在本地节点按在线订阅者直接 fan-out，不参与集群扩散，不写离线队列；retain=true 的遗愿（未过期时）写入保留消息表；会话过期或集群同 ID 接管会清空离线队列。
+> 共享订阅为在线语义：离线成员不参与选路、不进入离线队列；订阅共享不投递 retained。集群共享投递是 best-effort，目标节点无成员或节点退出时该组消息丢弃，不回退广播。
 > 自定义客户端若依赖上表 ❌ / ⚠️ 项，请先按实际行为验证，或停留在 MQTT 3.1.1。`jmqx-client` 的 v5 API 能力面更宽，**仍受本 Broker 实现范围约束**。
 
 ## 架构概览

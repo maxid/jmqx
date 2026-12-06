@@ -58,7 +58,7 @@ public record ServerCapabilities(
             DEFAULT_TOPIC_ALIAS_MAXIMUM,
             null,
             true,
-            false,
+            true,
             true,
             true);
 
@@ -79,7 +79,7 @@ public record ServerCapabilities(
                 normalizeTopicAliasMaximum(config.getTopicAliasMaximum()),
                 normalizeKeepAlive(config.getServerKeepAliveSeconds()),
                 true,
-                false,
+                true,
                 true,
                 true);
     }

@@ -34,7 +34,7 @@ class ServerCapabilitiesTest {
         assertEquals(16, capabilities.topicAliasMaximum());
         assertNull(capabilities.serverKeepAliveSeconds());
         assertTrue(capabilities.retainAvailable());
-        assertFalse(capabilities.sharedSubscriptionAvailable());
+        assertTrue(capabilities.sharedSubscriptionAvailable());
         assertTrue(capabilities.wildcardSubscriptionAvailable());
         assertTrue(capabilities.subscriptionIdentifierAvailable());
     }
@@ -74,7 +74,7 @@ class ServerCapabilitiesTest {
         assertEquals(4, intProperty(properties, TOPIC_ALIAS_MAXIMUM));
         assertEquals(30, intProperty(properties, SERVER_KEEP_ALIVE));
         assertEquals(1, intProperty(properties, RETAIN_AVAILABLE));
-        assertEquals(0, intProperty(properties, SHARED_SUBSCRIPTION_AVAILABLE));
+        assertEquals(1, intProperty(properties, SHARED_SUBSCRIPTION_AVAILABLE));
     }
 
     @Test

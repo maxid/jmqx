@@ -44,7 +44,7 @@ class MqttMessageBuilderTest {
                 MqttProperties.MqttPropertyType.ASSIGNED_CLIENT_IDENTIFIER.value())).value());
         assertEquals(1, ((MqttProperties.IntegerProperty) properties.getProperty(
                 MqttProperties.MqttPropertyType.RETAIN_AVAILABLE.value())).value());
-        assertEquals(0, ((MqttProperties.IntegerProperty) properties.getProperty(
+        assertEquals(1, ((MqttProperties.IntegerProperty) properties.getProperty(
                 MqttProperties.MqttPropertyType.SHARED_SUBSCRIPTION_AVAILABLE.value())).value());
     }
 

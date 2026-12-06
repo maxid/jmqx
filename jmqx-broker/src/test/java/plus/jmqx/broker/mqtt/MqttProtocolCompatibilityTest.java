@@ -71,7 +71,7 @@ class MqttProtocolCompatibilityTest {
         assertNotNull(retain);
         assertNotNull(shared);
         assertEquals(1, ((MqttProperties.IntegerProperty) retain).value());
-        assertEquals(0, ((MqttProperties.IntegerProperty) shared).value());
+        assertEquals(1, ((MqttProperties.IntegerProperty) shared).value());
     }
 
     @Test
