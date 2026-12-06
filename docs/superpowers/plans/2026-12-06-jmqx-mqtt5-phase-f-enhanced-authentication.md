@@ -1033,6 +1033,7 @@ import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * SCRAM-SHA-256（无 channel binding）。
@@ -1055,6 +1056,14 @@ public final class ScramSha256AuthProvider implements EnhancedAuthProvider {
         RANDOM.nextBytes(FAKE_SECRET);
     }
     private static final byte[] EMPTY = new byte[0];
+    private static final int MAX_AUTH_DATA_BYTES = 8192;
+    private static final int MAX_PARSED_CHARS = 8192;
+    private static final int MAX_ATTRIBUTE_LENGTH = 1024;
+    private static final int MAX_ATTRIBUTES = 4;
+    private static final int MAX_USERNAME_CHARS = 256;
+    private static final int MAX_NONCE_CHARS = 256;
+    private static final Set<String> CLIENT_FIRST_ATTRIBUTES = Set.of("n", "r");
+    private static final Set<String> CLIENT_FINAL_ATTRIBUTES = Set.of("c", "r", "p");
 
     private final ScramCredentialStore store;
 
@@ -1113,6 +1122,10 @@ public final class ScramSha256AuthProvider implements EnhancedAuthProvider {
 
         @Override
         public AuthStep next(byte[] clientData) {
+            if (clientData != null && clientData.length > MAX_AUTH_DATA_BYTES) {
+                finished = true;
+                return AuthStep.failure(AuthStep.MALFORMED_PACKET);
+            }
             if (finished) {
                 return AuthStep.failure((byte) 0x81);
             }
@@ -1147,7 +1160,7 @@ public final class ScramSha256AuthProvider implements EnhancedAuthProvider {
             }
             String gs2 = text.substring(0, second + 1);
             String bare = text.substring(second + 1);
-            Map<String, String> attributes = parseAttributes(bare);
+            Map<String, String> attributes = parseAttributes(bare, CLIENT_FIRST_ATTRIBUTES);
             if (attributes.size() != 2) {
                 throw new IllegalArgumentException("bad client-first");
             }
@@ -1181,7 +1194,7 @@ public final class ScramSha256AuthProvider implements EnhancedAuthProvider {
         }
 
         private AuthStep second(String text) {
-            Map<String, String> attributes = parseAttributes(text);
+            Map<String, String> attributes = parseAttributes(text, CLIENT_FINAL_ATTRIBUTES);
             if (attributes.size() != 3) {
                 throw new IllegalArgumentException("bad client-final");
             }
@@ -1231,21 +1244,33 @@ public final class ScramSha256AuthProvider implements EnhancedAuthProvider {
             return Base64.getEncoder().withoutPadding().encodeToString(bytes);
         }
 
-        private static Map<String, String> parseAttributes(String text) {
+        private static Map<String, String> parseAttributes(String text, Set<String> allowed) {
+            if (text.length() > MAX_PARSED_CHARS) {
+                throw new IllegalArgumentException("scram message too long");
+            }
             Map<String, String> attributes = new LinkedHashMap<>();
-            for (String part : text.split(",", -1)) {
-                int eq = part.indexOf('=');
-                if (eq <= 0) {
+            int start = 0;
+            while (true) {
+                int comma = text.indexOf(',', start);
+                int end = comma < 0 ? text.length() : comma;
+                int eq = text.indexOf('=', start);
+                if (eq <= start || eq >= end) {
                     throw new IllegalArgumentException("bad scram attribute");
                 }
-                String key = part.substring(0, eq);
-                String value = part.substring(eq + 1);
+                String key = text.substring(start, eq);
+                String value = text.substring(eq + 1, end);
                 if (key.length() != 1 || value.isEmpty()
+                        || value.length() > MAX_ATTRIBUTE_LENGTH
+                        || !allowed.contains(key)
+                        || attributes.size() >= MAX_ATTRIBUTES
                         || attributes.putIfAbsent(key, value) != null) {
                     throw new IllegalArgumentException("bad scram attribute");
                 }
+                if (comma < 0) {
+                    return attributes;
+                }
+                start = comma + 1;
             }
-            return attributes;
         }
 
         private static String unescape(String value) {

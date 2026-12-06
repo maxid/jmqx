@@ -20,7 +20,7 @@
 ### 1.2 非目标
 
 - `SCRAM-SHA-256-PLUS` / channel binding（`p=`、TLS 通道绑定）。
-- 完整 RFC 4013 SASLprep；用户名按 UTF-8 原样处理，文档注明。
+- 完整 RFC 4013 SASLprep；内置 SCRAM 用户名限制为可打印 ASCII（`0x21..0x7E`，不含逗号），非 ASCII 用户名需扩展校验。
 - 内置外部 IdP（LDAP/HTTP/OAuth）实现；由使用方实现 Provider SPI 或 `ScramCredentialStore`。
 - 跨节点认证状态同步；认证只发生在连接所在节点。
 - 认证后重新执行 ACL 或变更会话身份；重认证只验证凭据，不改变 clientId/username/授权结果。
@@ -254,7 +254,7 @@ public record ScramCredential(byte[] salt, int iterations,
 4. `AuthMessage = client-first-bare + "," + server-first + "," + client-final-without-proof`。
 5. 迭代次数下限 4096；salt 长度至少 16 字节；StoredKey/ServerKey 长度固定 32 字节；非法 verifier 在启动时拒绝。
 6. 用户名：SCRAM `n=` 为准；CONNECT username 非空且不一致 → `0x87`。
-7. 不使用 SASLprep：用户名按 UTF-8 原样比较；文档注明客户端应发送已规范化的用户名。
+7. 不使用 SASLprep：内置 SCRAM 用户名限制为可打印 ASCII（`0x21..0x7E`，不含逗号），按原始字节比较；文档注明客户端应发送已规范化的用户名。
 
 ### 7.3 凭据与工具
 
@@ -348,7 +348,7 @@ public record ScramCredential(byte[] salt, int iterations,
 ## 12. 残余风险与已知限制
 
 - 未实现 `SCRAM-SHA-*-PLUS`/channel binding；不支持 `p=`。
-- 未实现完整 SASLprep；用户名按 UTF-8 原样处理。
+- 未实现完整 SASLprep；内置 SCRAM 用户名限制为可打印 ASCII（`0x21..0x7E`，不含逗号）。
 - 默认内存凭据存储为空；生产需实现 `ScramCredentialStore` 或自行装配。
 - 假 verifier 的盐/迭代次数使用进程内固定策略（16 字节 / 4096）；若真实凭据使用不同迭代次数或盐长度，或跨节点/进程重启，`i=`/`s=` 仍可能提供弱枚举信号。生产应统一策略，或由 Store/配置提供假 verifier 策略与集群级 secret。
 - Provider 的 `requiresOffload()` 由实现方声明；错误声明可能阻塞认证线程。
