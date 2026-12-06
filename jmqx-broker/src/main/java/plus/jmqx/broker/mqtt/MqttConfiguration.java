@@ -82,6 +82,14 @@ public class MqttConfiguration implements Configuration {
      */
     private Integer             authQueueSize        = 200000;
     /**
+     * 增强认证单轮超时（秒）；null/<=0 回退 30
+     */
+    private Long                enhancedAuthTimeoutSeconds = 30L;
+    /**
+     * 增强认证最大轮次；null/<=0 回退 10
+     */
+    private Integer             enhancedAuthMaxRounds      = 10;
+    /**
      * ACL 校验超时时间（毫秒）
      */
     private Long                aclTimeoutMillis     = 1000L;

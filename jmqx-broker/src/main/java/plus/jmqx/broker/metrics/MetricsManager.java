@@ -124,4 +124,52 @@ public interface MetricsManager {
     default void recordAssignedClientId() {
     }
 
+    /**
+     * 增强认证开始 +1
+     */
+    default void recordEnhancedAuthStarted() {
+    }
+
+    /**
+     * 增强认证成功 +1
+     */
+    default void recordEnhancedAuthSucceeded() {
+    }
+
+    /**
+     * 增强认证失败 +1
+     */
+    default void recordEnhancedAuthFailed() {
+    }
+
+    /**
+     * 增强认证超时 +1
+     */
+    default void recordEnhancedAuthTimeout() {
+    }
+
+    /**
+     * 增强认证轮次超限 +1
+     */
+    default void recordEnhancedAuthRoundExceeded() {
+    }
+
+    /**
+     * 重认证开始 +1
+     */
+    default void recordReauthStarted() {
+    }
+
+    /**
+     * 重认证成功 +1
+     */
+    default void recordReauthSucceeded() {
+    }
+
+    /**
+     * 重认证失败 +1
+     */
+    default void recordReauthFailed() {
+    }
+
 }

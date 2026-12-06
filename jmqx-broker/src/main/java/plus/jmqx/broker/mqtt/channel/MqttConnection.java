@@ -12,6 +12,7 @@ import io.netty.handler.codec.mqtt.MqttVersion;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
+import plus.jmqx.broker.auth.enhanced.EnhancedAuthState;
 import plus.jmqx.broker.metrics.MetricsManagerHolder;
 import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
 import plus.jmqx.broker.mqtt.retry.Ack;
@@ -57,6 +58,9 @@ public class MqttConnection {
     private volatile Disposable    closeDisposable;
     private volatile MqttDisconnectInfo disconnectInfo;
     private final AtomicBoolean    connectReserved = new AtomicBoolean(false);
+
+    /** 连接级增强认证状态；null 表示未使用增强认证 */
+    private volatile EnhancedAuthState enhancedAuthState;
 
     /** 客户端声明的最大报文长度，用于约束服务端发往客户端的 PUBLISH（0=未声明/不限制） */
     private volatile int           clientMaximumPacketSize;
@@ -147,6 +151,35 @@ public class MqttConnection {
      */
     public MqttSession currentSession() {
         return session;
+    }
+
+    /**
+     * 当前增强认证状态
+     *
+     * @return 状态；未使用增强认证返回 null
+     */
+    public EnhancedAuthState getEnhancedAuthState() {
+        return enhancedAuthState;
+    }
+
+    /**
+     * 设置增强认证状态
+     *
+     * @param state 状态
+     */
+    public void setEnhancedAuthState(EnhancedAuthState state) {
+        this.enhancedAuthState = state;
+    }
+
+    /**
+     * 关闭连接时清理增强认证会话与超时任务。
+     */
+    public void clearEnhancedAuth() {
+        EnhancedAuthState state = this.enhancedAuthState;
+        this.enhancedAuthState = null;
+        if (state != null) {
+            state.closeSession();
+        }
     }
 
     /**
@@ -809,6 +842,7 @@ public class MqttConnection {
      * 关闭连接
      */
     public void close() {
+        clearEnhancedAuth();
         cancelDelayClose();
         inboundInflight.set(0);
         inboundQuotaPacketIds.clear();

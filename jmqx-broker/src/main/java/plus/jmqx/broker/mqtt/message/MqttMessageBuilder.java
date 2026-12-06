@@ -528,6 +528,20 @@ public class MqttMessageBuilder {
     }
 
     /**
+     * 创建 MQTT 5 AUTH 报文。
+     *
+     * @param reasonCode 原因码
+     * @param properties 属性
+     * @return AUTH 消息
+     */
+    public static MqttMessage authMessage(byte reasonCode, MqttProperties properties) {
+        return MqttMessageBuilders.auth()
+                .reasonCode(reasonCode)
+                .properties(properties == null ? MqttProperties.NO_PROPERTIES : properties)
+                .build();
+    }
+
+    /**
      * 创建 PINGREQ 消息
      *
      * @return PINGREQ 消息
