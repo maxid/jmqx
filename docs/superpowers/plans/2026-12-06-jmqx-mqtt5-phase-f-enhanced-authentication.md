@@ -856,6 +856,7 @@ import plus.jmqx.broker.auth.enhanced.impl.ScramSha256AuthProvider;
 import java.util.Base64;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static plus.jmqx.broker.auth.enhanced.ScramTestSupport.utf8;
 
@@ -925,6 +926,26 @@ class ScramSha256AuthProviderTest {
                 PASSWORD, SALT, 4096, CLIENT_FIRST, serverFirst);
         assertEquals(AuthStep.Status.FAILURE,
                 session.next(utf8(exchange.clientFinal())).status());
+    }
+
+    @Test
+    void unknownUserSaltIsStableAcrossSessions() {
+        ScramSha256AuthProvider provider = new ScramSha256AuthProvider(username -> null);
+        AuthStep first = provider.start(context(USER)).next(utf8("n,,n=" + USER + ",r=nonce-a"));
+        AuthStep second = provider.start(context(USER)).next(utf8("n,,n=" + USER + ",r=nonce-b"));
+        assertEquals(ScramTestSupport.attribute(utf8(first.data()), "s"),
+                ScramTestSupport.attribute(utf8(second.data()), "s"));
+    }
+
+    @Test
+    void differentUnknownUsersHaveDifferentSalts() {
+        ScramSha256AuthProvider provider = new ScramSha256AuthProvider(username -> null);
+        String alice = utf8(provider.start(context("alice"))
+                .next(utf8("n,,n=alice,r=nonce-a")).data());
+        String bob = utf8(provider.start(context("bob"))
+                .next(utf8("n,,n=bob,r=nonce-b")).data());
+        assertNotEquals(ScramTestSupport.attribute(alice, "s"),
+                ScramTestSupport.attribute(bob, "s"));
     }
 
     @Test
@@ -1024,6 +1045,15 @@ public final class ScramSha256AuthProvider implements EnhancedAuthProvider {
     public static final String METHOD = "SCRAM-SHA-256";
 
     private static final SecureRandom RANDOM = new SecureRandom();
+    /**
+     * 进程级假 verifier 密钥：使同一未知用户名的盐在不同连接间稳定，
+     * 避免攻击者通过重连比较 s= 判断用户是否存在。
+     */
+    private static final byte[] FAKE_SECRET = new byte[32];
+
+    static {
+        RANDOM.nextBytes(FAKE_SECRET);
+    }
     private static final byte[] EMPTY = new byte[0];
 
     private final ScramCredentialStore store;
@@ -1132,7 +1162,7 @@ public final class ScramSha256AuthProvider implements EnhancedAuthProvider {
 
             ScramCredential credential = store.lookup(username);
             if (credential == null) {
-                credential = fakeCredential();
+                credential = fakeCredential(username);
             }
 
             String serverNonce = randomNonce();
@@ -1185,11 +1215,13 @@ public final class ScramSha256AuthProvider implements EnhancedAuthProvider {
                     .getBytes(StandardCharsets.UTF_8));
         }
 
-        private static ScramCredential fakeCredential() {
-            byte[] salt = new byte[16];
-            RANDOM.nextBytes(salt);
-            // 随机密码 + 随机盐，使真假用户走相同的 PBKDF2 计算量
-            return ScramCredentials.fromPassword("", randomNonce(), salt, 4096);
+        private static ScramCredential fakeCredential(String username) {
+            byte[] seed = ScramCredentials.hmac(FAKE_SECRET, username);
+            byte[] salt = java.util.Arrays.copyOf(seed, 16);
+            // 随机密码 + 按用户名确定的盐：真假用户走相同的 PBKDF2 计算量，
+            // 同一未知用户名在进程内盐稳定，避免重连比较枚举用户
+            return ScramCredentials.fromPassword("", Base64.getEncoder().encodeToString(seed),
+                    salt, 4096);
         }
 
         private static String randomNonce() {
