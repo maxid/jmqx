@@ -122,6 +122,9 @@ public class ClusterReceiver {
             log.debug("cluster message timestamp missing, fallback to receive time: topic={}, clientId={}",
                     message.getTopic(), message.getClientId());
         }
+        SharedGroup sharedGroup = PUBLISH_SHARED.equals(event)
+                ? new SharedGroup(message.getShareName(), message.getShareFilter())
+                : null;
         MqttProperties properties = message.getProperties() == null
                 ? MqttProperties.NO_PROPERTIES
                 : message.getProperties().toDeliveryProperties(receivedAt, null);
@@ -140,8 +143,8 @@ public class ClusterReceiver {
         // 设置向指定客户端设备发布消息
         if (PUBLISH_TARGET.equals(event)) {
             wrapper.setClientId(message.getClientId());
-        } else if (PUBLISH_SHARED.equals(event)) {
-            wrapper.setSharedGroup(new SharedGroup(message.getShareName(), message.getShareFilter()));
+        } else if (sharedGroup != null) {
+            wrapper.setSharedGroup(sharedGroup);
         }
         return wrapper;
     }

@@ -16,6 +16,7 @@ import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.PUBLIC
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -66,6 +67,7 @@ class ClusterReceiverTest {
             // 下游以同一时间基准还原：expiryAt = receivedAt + interval，未被提前扣减
             PublishProperties restored = PublishProperties.fromPublish(publish, wrapper.getTimestamp());
             assertEquals(expiryAt, restored.expiryAtMillis());
+            assertNull(wrapper.getSharedGroup());
         } finally {
             MessageUtils.safeRelease(publish);
         }
@@ -112,6 +114,42 @@ class ClusterReceiverTest {
         } finally {
             MessageUtils.safeRelease(publish);
         }
+    }
+
+    /**
+     * 定向发布：设置 clientId，且不设置共享组
+     */
+    @Test
+    void publishTargetPopulatesClientIdWithoutSharedGroup() {
+        HeapMqttMessage heap = heap(null);
+
+        MessageWrapper<MqttMessage> wrapper = ClusterReceiver.getMqttMessage(
+                heap, ClusterMessage.ClusterEvent.PUBLISH_TARGET);
+        MqttPublishMessage publish = (MqttPublishMessage) wrapper.getMessage();
+        try {
+            assertEquals(heap.getClientId(), wrapper.getClientId());
+            assertNull(wrapper.getSharedGroup());
+        } finally {
+            MessageUtils.safeRelease(publish);
+        }
+    }
+
+    /**
+     * 共享发布缺少共享字段时在构造阶段快速失败
+     */
+    @Test
+    void sharedPublishWithoutShareFieldsFailsFast() {
+        HeapMqttMessage heap = HeapMqttMessage.builder()
+                .timestamp(RECEIVED_AT)
+                .clientId("publisher")
+                .topic("t/1")
+                .qos(0)
+                .retain(false)
+                .message("payload")
+                .build();
+
+        assertThrows(IllegalArgumentException.class,
+                () -> ClusterReceiver.getMqttMessage(heap, ClusterMessage.ClusterEvent.PUBLISH_SHARED));
     }
 
     /**

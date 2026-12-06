@@ -39,6 +39,7 @@ public class MessageWrapper<T extends MqttMessage> {
     private       String            clientId;
     /**
      * 共享发布目标组（PUBLISH_SHARED 使用）。
+     * <p>非空=共享定向投递，与 clientId 互斥。
      */
     private       SharedGroup       sharedGroup;
     /**
