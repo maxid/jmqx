@@ -38,7 +38,7 @@
 | 集群选路 | 源节点每组一个节点游标；候选 = 本地（有在线成员时）+ 远程节点；`PUBLISH_SHARED` 定向发送 |
 | 集群保证 | best-effort；目标节点无成员或不存在时丢弃并记指标，不重选、不广播 |
 | retained | 共享订阅不触发 retained 下发，也不把共享 filter 计入 retained 合并 |
-| 非法 `$share` | per-filter SUBACK `0x8F`，不影响同报文其他 filter |
+| 非法 `$share` | v5 per-filter SUBACK `0x8F`，v3 回退 `0x80`；不影响同报文其他 filter |
 | No Local=1 | v5 Protocol Error，DISCONNECT `0x82`（`0x8F` 只用于 filter 结构非法） |
 | ACL | 按 baseFilter 鉴权 |
 | 集群订阅路由同步 | 复用 `SUBSCRIBE` 事件携带完整 filter，接收端解析后写入独立共享路由表 |
@@ -201,7 +201,7 @@ public interface SharedSubscriptionRegistry {
 `evaluateSubscriptions` 每个 filter：
 
 1. `Status status = SharedTopicFilter.status(filter)`；
-2. `INVALID` → reason code `0x8F`，不做 ACL、不授予；
+2. `INVALID` → v5 reason code `0x8F`，v3 回退 `0x80`；不做 ACL、不授予；
 3. `SHARED` → `Parsed parsed = SharedTopicFilter.parse(filter)`；ACL 使用 `parsed.baseFilter()`；
 4. `NOT_SHARED` → ACL 使用原 filter；
 5. `GrantedSubscription` 增加 `SharedTopicFilter.Parsed shared` 字段；
