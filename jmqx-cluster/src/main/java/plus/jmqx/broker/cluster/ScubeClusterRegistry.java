@@ -12,11 +12,14 @@ import lombok.extern.slf4j.Slf4j;
 import plus.jmqx.broker.metrics.MetricsManagerHolder;
 import plus.jmqx.broker.mqtt.MqttConfiguration;
 import plus.jmqx.broker.mqtt.message.HeapMqttMessage;
+import plus.jmqx.broker.mqtt.registry.SharedSubscriptionRegistry;
+import plus.jmqx.broker.mqtt.topic.TopicMatcher;
 import plus.jmqx.broker.util.PortUtil;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
@@ -81,6 +84,24 @@ public class ScubeClusterRegistry implements ClusterRegistry {
     private final Map<String, Map<String, Boolean>> matchCache = new ConcurrentHashMap<>();
 
     private static final int MATCH_CACHE_ENTRY = 512;
+
+    /**
+     * 共享路由表：共享组 -> 有成员的节点集合
+     */
+    private final Map<SharedSubscriptionRegistry.SharedKey, Set<String>> sharedTopicNodes =
+            new ConcurrentHashMap<>();
+
+    /**
+     * 共享前缀索引：前缀 -> 共享组键集合
+     */
+    private final Map<String, Set<SharedSubscriptionRegistry.SharedKey>> sharedPrefixIndex =
+            new ConcurrentHashMap<>();
+
+    /**
+     * 共享路由匹配缓存：topic 前缀 -> (topic -> 共享组键)
+     */
+    private final Map<String, Map<String, Set<SharedSubscriptionRegistry.SharedKey>>> sharedMatchCache =
+            new ConcurrentHashMap<>();
 
     /**
      * 集群消息 Sink 的待消费计数（用于队列深度指标）
@@ -197,11 +218,20 @@ public class ScubeClusterRegistry implements ClusterRegistry {
             if (targetNode.equals(localNodeId)) {
                 return Mono.empty();
             }
+            if (ClusterMessage.ClusterEvent.PUBLISH_SHARED.equals(clusterMessage.getClusterEvent())) {
+                return sendToMemberExact(targetNode, clusterMessage);
+            }
             return sendToMember(targetNode, clusterMessage);
         }
         // PUBLISH 事件：根据主题路由过滤
         if (ClusterMessage.ClusterEvent.PUBLISH.equals(clusterMessage.getClusterEvent())) {
             return spreadPublish(clusterMessage);
+        }
+        // PUBLISH_SHARED 缺少目标节点时丢弃，禁止回退广播
+        if (ClusterMessage.ClusterEvent.PUBLISH_SHARED.equals(clusterMessage.getClusterEvent())) {
+            log.warn("PUBLISH_SHARED without target node, drop");
+            MetricsManagerHolder.get().recordDroppedMessage("shared_route_missing");
+            return Mono.empty();
         }
         // 其他事件（SUBSCRIBE 等）：全量广播
         return broadcastToAll(clusterMessage);
@@ -411,9 +441,163 @@ public class ScubeClusterRegistry implements ClusterRegistry {
     }
 
     /**
+     * 注册共享订阅路由
+     *
+     * @param shareName 共享组名
+     * @param filter    基础主题过滤器
+     * @param nodeId    节点 ID
+     */
+    @Override
+    public void subscribeSharedTopic(String shareName, String filter, String nodeId) {
+        if (shareName == null || filter == null || nodeId == null) {
+            return;
+        }
+        SharedSubscriptionRegistry.SharedKey key =
+                new SharedSubscriptionRegistry.SharedKey(shareName, filter);
+        sharedTopicNodes.computeIfAbsent(key, ignored -> ConcurrentHashMap.newKeySet()).add(nodeId);
+        String prefix = extractPrefix(filter);
+        sharedPrefixIndex.computeIfAbsent(prefix, ignored -> ConcurrentHashMap.newKeySet()).add(key);
+        sharedMatchCache.clear();
+        log.debug("shared topic route added: share={}, filter=[{}] -> node=[{}]",
+                shareName, filter, nodeId);
+    }
+
+    /**
+     * 移除共享订阅路由
+     *
+     * @param shareName 共享组名
+     * @param filter    基础主题过滤器
+     * @param nodeId    节点 ID
+     */
+    @Override
+    public void unsubscribeSharedTopic(String shareName, String filter, String nodeId) {
+        if (shareName == null || filter == null || nodeId == null) {
+            return;
+        }
+        SharedSubscriptionRegistry.SharedKey key =
+                new SharedSubscriptionRegistry.SharedKey(shareName, filter);
+        sharedTopicNodes.computeIfPresent(key, (ignored, nodes) -> {
+            nodes.remove(nodeId);
+            return nodes.isEmpty() ? null : nodes;
+        });
+        if (!sharedTopicNodes.containsKey(key)) {
+            String prefix = extractPrefix(filter);
+            Set<SharedSubscriptionRegistry.SharedKey> keys = sharedPrefixIndex.get(prefix);
+            if (keys != null) {
+                keys.remove(key);
+                if (keys.isEmpty()) {
+                    sharedPrefixIndex.remove(prefix);
+                }
+            }
+        }
+        sharedMatchCache.clear();
+        log.debug("shared topic route removed: share={}, filter=[{}] -> node=[{}]",
+                shareName, filter, nodeId);
+    }
+
+    /**
+     * 解析主题匹配的共享路由
+     *
+     * @param topic 实际主题
+     * @return 共享路由列表
+     */
+    @Override
+    public List<ClusterRegistry.SharedRoute> resolveSharedRoutes(String topic) {
+        if (topic == null || sharedTopicNodes.isEmpty()) {
+            return List.of();
+        }
+        String prefix = extractPrefix(topic);
+        Set<SharedSubscriptionRegistry.SharedKey> candidates = sharedCandidates(prefix);
+        if (candidates.isEmpty()) {
+            return List.of();
+        }
+        Map<String, Set<SharedSubscriptionRegistry.SharedKey>> bucket =
+                sharedMatchCache.computeIfAbsent(prefix, ignored -> lruSharedMap());
+        Set<SharedSubscriptionRegistry.SharedKey> matched = bucket.get(topic);
+        if (matched == null) {
+            Set<SharedSubscriptionRegistry.SharedKey> keys = new HashSet<>();
+            for (SharedSubscriptionRegistry.SharedKey key : candidates) {
+                if (TopicMatcher.matches(key.baseFilter(), topic)) {
+                    keys.add(key);
+                }
+            }
+            matched = Collections.unmodifiableSet(keys);
+            bucket.put(topic, matched);
+        }
+        List<ClusterRegistry.SharedRoute> routes = new ArrayList<>(matched.size());
+        String local = localNodeId;
+        for (SharedSubscriptionRegistry.SharedKey key : matched) {
+            Set<String> nodes = sharedTopicNodes.get(key);
+            if (nodes == null || nodes.isEmpty()) {
+                continue;
+            }
+            Set<String> remote = new HashSet<>(nodes);
+            if (local != null) {
+                remote.remove(local);
+            }
+            if (!remote.isEmpty()) {
+                routes.add(new ClusterRegistry.SharedRoute(
+                        key.shareName(), key.baseFilter(), remote));
+            }
+        }
+        return routes;
+    }
+
+    private Set<SharedSubscriptionRegistry.SharedKey> sharedCandidates(String prefix) {
+        Set<SharedSubscriptionRegistry.SharedKey> candidates = new HashSet<>();
+        addSharedCandidates(candidates, prefix);
+        addSharedCandidates(candidates, "#");
+        addSharedCandidates(candidates, "+");
+        addSharedCandidates(candidates, "");
+        return candidates;
+    }
+
+    private void addSharedCandidates(Set<SharedSubscriptionRegistry.SharedKey> target, String prefix) {
+        Set<SharedSubscriptionRegistry.SharedKey> keys = sharedPrefixIndex.get(prefix);
+        if (keys != null) {
+            target.addAll(keys);
+        }
+    }
+
+    private Map<String, Set<SharedSubscriptionRegistry.SharedKey>> lruSharedMap() {
+        return Collections.synchronizedMap(
+                new LinkedHashMap<String, Set<SharedSubscriptionRegistry.SharedKey>>(64, 0.75f, true) {
+                    @Override
+                    protected boolean removeEldestEntry(
+                            Map.Entry<String, Set<SharedSubscriptionRegistry.SharedKey>> eldest) {
+                        return size() > MATCH_CACHE_ENTRY;
+                    }
+                });
+    }
+
+    /**
+     * 移除指定节点的全部共享路由
+     *
+     * @param nodeId 节点 ID
+     */
+    void removeSharedRouteByNode(String nodeId) {
+        int[] count = {0};
+        sharedTopicNodes.values().forEach(nodes -> {
+            if (nodes.remove(nodeId)) {
+                count[0]++;
+            }
+        });
+        sharedTopicNodes.entrySet().removeIf(e -> e.getValue().isEmpty());
+        sharedPrefixIndex.clear();
+        sharedTopicNodes.keySet().forEach(key -> sharedPrefixIndex
+                .computeIfAbsent(extractPrefix(key.baseFilter()), ignored -> ConcurrentHashMap.newKeySet())
+                .add(key));
+        sharedMatchCache.clear();
+        if (count[0] > 0) {
+            log.info("cleared {} shared routes for leaving node [{}]", count[0], nodeId);
+        }
+    }
+
+    /**
      * 解析定向消息的目标节点
      * <p>
-     * 仅 PUBLISH_TARGET 需要按会话路由表定向；CLOSE 必须全量广播（otherMembers()
+     * PUBLISH_SHARED 使用消息上显式指定的 {@link ClusterMessage#getTargetNode()}；
+     * PUBLISH_TARGET 按会话路由表定向；CLOSE 必须全量广播（otherMembers()
      * 已排除本节点），否则本节点 sessionNodes 中的 stale 路由会把 CLOSE 解析为
      * 本节点并在 spreadMessage 中被丢弃。
      *
@@ -421,6 +605,9 @@ public class ScubeClusterRegistry implements ClusterRegistry {
      * @return 目标节点 ID，非定向消息返回 null
      */
     String resolveTargetNode(ClusterMessage clusterMessage) {
+        if (clusterMessage.getTargetNode() != null) {
+            return clusterMessage.getTargetNode();
+        }
         ClusterMessage.ClusterEvent event = clusterMessage.getClusterEvent();
         if (ClusterMessage.ClusterEvent.PUBLISH_TARGET.equals(event)) {
             Object msg = clusterMessage.getMessage();
@@ -446,6 +633,25 @@ public class ScubeClusterRegistry implements ClusterRegistry {
                 .orElseGet(() -> {
                     log.warn("target node [{}] not found in cluster members, fallback to broadcast", nodeId);
                     return broadcastToAll(clusterMessage);
+                });
+    }
+
+    /**
+     * 精确发送到指定节点；目标不存在时丢弃，不回退广播
+     *
+     * @param nodeId         节点 ID
+     * @param clusterMessage 集群消息
+     * @return 处理结果
+     */
+    private Mono<Void> sendToMemberExact(String nodeId, ClusterMessage clusterMessage) {
+        return cluster.members().stream()
+                .filter(member -> nodeId.equals(member.namespace() + ":" + member.alias()))
+                .findFirst()
+                .map(member -> cluster.send(member, Message.withData(clusterMessage).build()).then())
+                .orElseGet(() -> {
+                    log.warn("shared target node [{}] not found, drop message", nodeId);
+                    MetricsManagerHolder.get().recordDroppedMessage("shared_route_missing");
+                    return Mono.empty();
                 });
     }
 
@@ -500,6 +706,9 @@ public class ScubeClusterRegistry implements ClusterRegistry {
             topicNodes.clear();
             prefixIndex.clear();
             matchCache.clear();
+            sharedTopicNodes.clear();
+            sharedPrefixIndex.clear();
+            sharedMatchCache.clear();
             Optional.ofNullable(cluster).ifPresent(Cluster::shutdown);
         });
     }
@@ -571,6 +780,7 @@ public class ScubeClusterRegistry implements ClusterRegistry {
                     // 节点离开时清除其托管的会话和主题路由
                     removeSessionRouteByNode(nodeId);
                     removeTopicRouteByNode(nodeId);
+                    removeSharedRouteByNode(nodeId);
                     eventMany.tryEmitNext(ClusterStatus.REMOVED);
                     break;
                 case UPDATED:

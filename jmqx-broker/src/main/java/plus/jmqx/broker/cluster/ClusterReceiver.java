@@ -16,6 +16,7 @@ import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
 import plus.jmqx.broker.mqtt.message.SharedGroup;
 import plus.jmqx.broker.mqtt.message.SubscribeTopicMessage;
 import plus.jmqx.broker.mqtt.session.SessionManager;
+import plus.jmqx.broker.mqtt.topic.SharedTopicFilter;
 import plus.jmqx.broker.mqtt.util.JacksonUtil;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
@@ -70,7 +71,8 @@ public class ClusterReceiver {
                         .subscribe(message -> {
                             try {
                                 ClusterMessage.ClusterEvent event = message.getClusterEvent();
-                                if (PUBLISH.equals(event) || PUBLISH_TARGET.equals(event)) {
+                                if (PUBLISH.equals(event) || PUBLISH_TARGET.equals(event)
+                                        || PUBLISH_SHARED.equals(event)) {
                                     HeapMqttMessage heapMqttMessage = (HeapMqttMessage) message.getMessage();
                                     messageDispatcher.dispatch(ClusterSession.wrapClientId(heapMqttMessage.getClientId()),
                                             getMqttMessage(heapMqttMessage, event),
@@ -78,7 +80,22 @@ public class ClusterReceiver {
                                 } else if (SUBSCRIBE.equals(event)) {
                                     SubscribeTopicMessage stm = (SubscribeTopicMessage) message.getMessage();
                                     ClusterRegistry registry = context.getClusterRegistry();
-                                    if (stm.isSubscribe()) {
+                                    SharedTopicFilter.Status status =
+                                            SharedTopicFilter.status(stm.getTopicFilter());
+                                    if (status == SharedTopicFilter.Status.SHARED) {
+                                        SharedTopicFilter.Parsed parsed =
+                                                SharedTopicFilter.parse(stm.getTopicFilter());
+                                        if (stm.isSubscribe()) {
+                                            registry.subscribeSharedTopic(parsed.shareName(),
+                                                    parsed.baseFilter(), stm.getNodeId());
+                                        } else {
+                                            registry.unsubscribeSharedTopic(parsed.shareName(),
+                                                    parsed.baseFilter(), stm.getNodeId());
+                                        }
+                                    } else if (status == SharedTopicFilter.Status.INVALID) {
+                                        log.warn("invalid shared subscription filter from cluster: {}",
+                                                stm.getTopicFilter());
+                                    } else if (stm.isSubscribe()) {
                                         registry.subscribeTopic(stm.getTopicFilter(), stm.getNodeId());
                                     } else {
                                         registry.unsubscribeTopic(stm.getTopicFilter(), stm.getNodeId());

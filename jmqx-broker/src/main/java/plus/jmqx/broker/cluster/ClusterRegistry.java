@@ -6,6 +6,7 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import java.util.List;
+import java.util.Set;
 
 /**
  * 集群注册中心
@@ -102,6 +103,46 @@ public interface ClusterRegistry {
      * @param nodeId      节点 ID
      */
     default void unsubscribeTopic(String topicFilter, String nodeId) {
+    }
+
+    /**
+     * 共享路由。
+     *
+     * @param shareName 共享组名
+     * @param filter    基础主题过滤器
+     * @param nodeIds   有成员的远程节点
+     */
+    record SharedRoute(String shareName, String filter, Set<String> nodeIds) {
+    }
+
+    /**
+     * 注册共享订阅路由。
+     *
+     * @param shareName 共享组名
+     * @param filter    基础主题过滤器
+     * @param nodeId    节点 ID
+     */
+    default void subscribeSharedTopic(String shareName, String filter, String nodeId) {
+    }
+
+    /**
+     * 移除共享订阅路由。
+     *
+     * @param shareName 共享组名
+     * @param filter    基础主题过滤器
+     * @param nodeId    节点 ID
+     */
+    default void unsubscribeSharedTopic(String shareName, String filter, String nodeId) {
+    }
+
+    /**
+     * 解析主题匹配的共享路由。
+     *
+     * @param topic 实际主题
+     * @return 共享路由列表；节点集合已排除本节点
+     */
+    default List<SharedRoute> resolveSharedRoutes(String topic) {
+        return List.of();
     }
 
     /**
