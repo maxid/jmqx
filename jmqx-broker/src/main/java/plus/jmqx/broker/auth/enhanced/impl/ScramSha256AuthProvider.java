@@ -196,10 +196,12 @@ public final class ScramSha256AuthProvider implements EnhancedAuthProvider {
 
         private static ScramCredential fakeCredential(String username) {
             // 按用户名确定性派生，使同一用户名的 s= 在进程内保持稳定，避免重连比对导致用户枚举
-            byte[] seed = ScramCredentials.hmac(FAKE_SECRET, username);
-            byte[] salt = Arrays.copyOf(seed, 16);
-            // 确定性随机密码 + 稳定盐，使真假用户走相同的 PBKDF2 计算量
-            return ScramCredentials.fromPassword("", Base64.getEncoder().encodeToString(seed), salt, 4096);
+            byte[] saltSeed = ScramCredentials.hmac(FAKE_SECRET, "salt:" + username);
+            byte[] storedSeed = ScramCredentials.hmac(FAKE_SECRET, "stored:" + username);
+            byte[] serverSeed = ScramCredentials.hmac(FAKE_SECRET, "server:" + username);
+            // 与已知用户一样直接使用预计算密钥，不执行 PBKDF2；真假用户最终都只做 proof 校验
+            return new ScramCredential(Arrays.copyOf(saltSeed, 16), 4096,
+                    Arrays.copyOf(storedSeed, 32), Arrays.copyOf(serverSeed, 32));
         }
 
         private static String randomNonce() {

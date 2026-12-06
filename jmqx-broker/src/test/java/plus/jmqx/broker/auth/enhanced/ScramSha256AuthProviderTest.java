@@ -4,8 +4,11 @@ import org.junit.jupiter.api.Test;
 import plus.jmqx.broker.auth.enhanced.impl.InMemoryScramCredentialStore;
 import plus.jmqx.broker.auth.enhanced.impl.ScramSha256AuthProvider;
 
+import java.lang.reflect.Field;
+import java.util.Arrays;
 import java.util.Base64;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -35,6 +38,37 @@ class ScramSha256AuthProviderTest {
 
     static AuthStep startAndFirst(EnhancedAuthSession session) {
         return session.next(utf8(CLIENT_FIRST));
+    }
+
+    private static byte[] providerSecret() throws ReflectiveOperationException {
+        Field field = ScramSha256AuthProvider.class.getDeclaredField("FAKE_SECRET");
+        field.setAccessible(true);
+        return (byte[]) field.get(null);
+    }
+
+    private static byte[] sessionBytes(EnhancedAuthSession session, String name)
+            throws ReflectiveOperationException {
+        Field field = session.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        return (byte[]) field.get(session);
+    }
+
+    @Test
+    void fakeVerifierAvoidsPbkdf2Derivation() throws ReflectiveOperationException {
+        ScramSha256AuthProvider provider = new ScramSha256AuthProvider(username -> null);
+        EnhancedAuthSession session = provider.start(context(USER));
+        AuthStep step = session.next(utf8(CLIENT_FIRST));
+        assertEquals(AuthStep.Status.CONTINUE, step.status());
+
+        byte[] secret = providerSecret();
+        byte[] expectedSalt = Arrays.copyOf(
+                ScramCredentials.hmac(secret, "salt:" + USER), 16);
+        assertEquals(Base64.getEncoder().encodeToString(expectedSalt),
+                ScramTestSupport.attribute(utf8(step.data()), "s"));
+        assertArrayEquals(Arrays.copyOf(ScramCredentials.hmac(secret, "stored:" + USER), 32),
+                sessionBytes(session, "storedKey"));
+        assertArrayEquals(Arrays.copyOf(ScramCredentials.hmac(secret, "server:" + USER), 32),
+                sessionBytes(session, "serverKey"));
     }
 
     @Test
