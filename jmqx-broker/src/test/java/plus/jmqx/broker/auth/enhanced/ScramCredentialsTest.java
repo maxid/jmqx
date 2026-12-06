@@ -28,14 +28,35 @@ class ScramCredentialsTest {
     }
 
     @Test
+    void derivesKnownAnswerFromRfc7677() {
+        ScramCredential credential = ScramCredentials.fromPassword("user", "pencil", SALT, 4096);
+        assertEquals("WG5d8oPm3OtcPnkdi4Uo7BkeZkBFzpcXkuLmtbsT4qY=",
+                ScramCredentials.base64(credential.storedKey()));
+        assertEquals("wfPLwcE6nTWhTAmQ7tl2KeoiWGPlZqQxSrmfPwDl2dU=",
+                ScramCredentials.base64(credential.serverKey()));
+    }
+
+    @Test
     void saltAndKeysAreDefensivelyCopied() {
         byte[] salt = SALT.clone();
-        ScramCredential credential = ScramCredentials.fromPassword("user", "pencil", salt, 4096);
+        ScramCredential seed = ScramCredentials.fromPassword("user", "pencil", SALT, 4096);
+        byte[] storedKey = seed.storedKey();
+        byte[] serverKey = seed.serverKey();
+        ScramCredential credential = new ScramCredential(salt, 4096, storedKey, serverKey);
+
         salt[0] = 0;
+        storedKey[0] = 0;
+        serverKey[0] = 0;
         assertArrayEquals(SALT, credential.salt());
-        byte[] accessor = credential.salt();
-        accessor[0] = 0;
+        assertArrayEquals(seed.storedKey(), credential.storedKey());
+        assertArrayEquals(seed.serverKey(), credential.serverKey());
+
+        credential.salt()[0] = 0;
+        credential.storedKey()[0] = 0;
+        credential.serverKey()[0] = 0;
         assertArrayEquals(SALT, credential.salt());
+        assertArrayEquals(seed.storedKey(), credential.storedKey());
+        assertArrayEquals(seed.serverKey(), credential.serverKey());
     }
 
     @Test
@@ -60,5 +81,6 @@ class ScramCredentialsTest {
         assertSame(credential, store.lookup("u"));
         store.remove("u");
         assertNull(store.lookup("u"));
+        store.remove(null);
     }
 }

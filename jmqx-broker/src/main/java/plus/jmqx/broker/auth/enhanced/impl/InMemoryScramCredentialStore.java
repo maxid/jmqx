@@ -28,12 +28,14 @@ public class InMemoryScramCredentialStore implements ScramCredentialStore {
     }
 
     /**
-     * 移除 verifier。
+     * 移除 verifier；{@code username} 为 {@code null} 时忽略。
      *
      * @param username 用户名
      */
     public void remove(String username) {
-        credentials.remove(username);
+        if (username != null) {
+            credentials.remove(username);
+        }
     }
 
     @Override

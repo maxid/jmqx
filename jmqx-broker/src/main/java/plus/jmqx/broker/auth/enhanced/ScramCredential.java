@@ -4,6 +4,9 @@ import java.util.Objects;
 
 /**
  * SCRAM 服务端 verifier；不包含明文密码。
+ * <p>注意：本记录不是 {@code byte[]} 数据的内容值类型；record 自动生成的
+ * {@link #equals(Object)} / {@link #hashCode()} 比较的是数组引用。需要按内容比较时，
+ * 请使用 {@link #salt()} / {@link #storedKey()} / {@link #serverKey()} 并自行比较数组内容。</p>
  *
  * @param salt       随机盐，至少 16 字节
  * @param iterations PBKDF2 迭代次数，至少 4096
