@@ -30,9 +30,15 @@ final class ScramTestSupport {
 
     static Exchange exchange(String password, byte[] salt, int iterations,
                              String clientFirst, String serverFirst) {
+        return exchange(password, salt, iterations, clientFirst, serverFirst, "n,,");
+    }
+
+    static Exchange exchange(String password, byte[] salt, int iterations,
+                             String clientFirst, String serverFirst, String gs2Header) {
         String combined = attribute(serverFirst, "r");
         String clientFirstBare = clientFirst.substring(clientFirst.indexOf(",,") + 2);
-        String withoutProof = "c=biws,r=" + combined;
+        String channelBinding = Base64.getEncoder().encodeToString(utf8(gs2Header));
+        String withoutProof = "c=" + channelBinding + ",r=" + combined;
         String authMessage = clientFirstBare + "," + serverFirst + "," + withoutProof;
 
         byte[] salted = ScramCredentials.saltedPassword(password, salt, iterations);

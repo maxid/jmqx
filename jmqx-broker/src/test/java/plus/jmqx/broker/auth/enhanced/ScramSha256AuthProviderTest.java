@@ -7,6 +7,7 @@ import plus.jmqx.broker.auth.enhanced.impl.ScramSha256AuthProvider;
 import java.util.Base64;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static plus.jmqx.broker.auth.enhanced.ScramTestSupport.utf8;
 
@@ -76,6 +77,61 @@ class ScramSha256AuthProviderTest {
                 PASSWORD, SALT, 4096, CLIENT_FIRST, serverFirst);
         assertEquals(AuthStep.Status.FAILURE,
                 session.next(utf8(exchange.clientFinal())).status());
+    }
+
+    @Test
+    void unknownUserSaltIsStableAcrossSessions() {
+        ScramSha256AuthProvider provider = new ScramSha256AuthProvider(username -> null);
+        EnhancedAuthSession session = provider.start(context(USER));
+        String serverFirst = utf8(session.next(utf8(CLIENT_FIRST)).data());
+        String repeatedServerFirst = utf8(provider.start(context(USER))
+                .next(utf8(CLIENT_FIRST)).data());
+        assertEquals(ScramTestSupport.attribute(serverFirst, "s"),
+                ScramTestSupport.attribute(repeatedServerFirst, "s"));
+
+        ScramTestSupport.Exchange exchange = ScramTestSupport.exchange(
+                PASSWORD, SALT, 4096, CLIENT_FIRST, serverFirst);
+        AuthStep step = session.next(utf8(exchange.clientFinal()));
+        assertEquals(AuthStep.Status.FAILURE, step.status());
+        assertEquals((byte) 0x87, step.reasonCode());
+    }
+
+    @Test
+    void differentUnknownUsersHaveDifferentSalts() {
+        ScramSha256AuthProvider provider = new ScramSha256AuthProvider(username -> null);
+        String userClientFirst = "n,,n=user,r=" + CLIENT_NONCE;
+        String otherClientFirst = "n,,n=other,r=" + CLIENT_NONCE;
+        EnhancedAuthSession userSession = provider.start(context("user"));
+        String userServerFirst = utf8(userSession.next(utf8(userClientFirst)).data());
+        EnhancedAuthSession otherSession = provider.start(context("other"));
+        String otherServerFirst = utf8(otherSession.next(utf8(otherClientFirst)).data());
+
+        assertNotEquals(ScramTestSupport.attribute(userServerFirst, "s"),
+                ScramTestSupport.attribute(otherServerFirst, "s"));
+
+        ScramTestSupport.Exchange userExchange = ScramTestSupport.exchange(
+                PASSWORD, SALT, 4096, userClientFirst, userServerFirst);
+        ScramTestSupport.Exchange otherExchange = ScramTestSupport.exchange(
+                PASSWORD, SALT, 4096, otherClientFirst, otherServerFirst);
+        AuthStep userStep = userSession.next(utf8(userExchange.clientFinal()));
+        AuthStep otherStep = otherSession.next(utf8(otherExchange.clientFinal()));
+        assertEquals(AuthStep.Status.FAILURE, userStep.status());
+        assertEquals((byte) 0x87, userStep.reasonCode());
+        assertEquals(AuthStep.Status.FAILURE, otherStep.status());
+        assertEquals((byte) 0x87, otherStep.reasonCode());
+    }
+
+    @Test
+    void yChannelBindingWithoutSupportCompletesExchange() {
+        String clientFirst = "y,,n=user,r=" + CLIENT_NONCE;
+        EnhancedAuthSession session = provider().start(context(USER));
+        String serverFirst = utf8(session.next(utf8(clientFirst)).data());
+        ScramTestSupport.Exchange exchange = ScramTestSupport.exchange(
+                PASSWORD, SALT, 4096, clientFirst, serverFirst, "y,,");
+        assertTrue(exchange.clientFinal().startsWith("c=eSws,"));
+        AuthStep success = session.next(utf8(exchange.clientFinal()));
+        assertEquals(AuthStep.Status.SUCCESS, success.status());
+        assertEquals("v=" + exchange.serverSignature(), utf8(success.data()));
     }
 
     @Test
