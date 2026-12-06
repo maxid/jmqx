@@ -2,7 +2,7 @@
 
 - **日期**: 2026-12-02
 - **状态**: Phase A、B、C、D、E 已实现并通过验收（A 2026-12-03；B 2026-12-04；C 2026-12-05；D 2026-12-06；E 2026-12-06）；F 待启动
-- **实现**: `jmqx-broker`，Phase A `0a37c90..26455f6`，遗留加固 `8571ec5..6e962cd`；Phase E `6c2b872..115255d`（dev，未推送）；Phase A 验收证据见 §11，Phase B/C/D/E 验收证据见 §2
+- **实现**: `jmqx-broker`，Phase A `0a37c90..26455f6`，遗留加固 `8571ec5..6e962cd`；Phase E `1eb0610` 至 `115255d`（dev，未推送）；Phase A 验收证据见 §11，Phase B/C/D/E 验收证据见 §2
 - **范围**: `jmqx-broker`（首期）；`jmqx-client` 仅在后续阶段跟进
 - **关联**: OASIS MQTT v5.0 §3.1 / §3.14、`jmqx-broker/README.md` MQTT v5 特性表、ADR-0002 线程模型
 
@@ -98,8 +98,8 @@
 
 - 状态：已完成（2026-12-06）
 - 交付：`$share/{shareName}/{filter}` 解析与校验、组内轮询、集群 best-effort 定向 `PUBLISH_SHARED`、CONNACK `Shared Subscription Available=1`；目标节点无成员或退出时该组丢弃，不重选、不回退广播
-- 实现：提交范围 `6c2b872..115255d`；设计见 `2026-12-06-jmqx-mqtt5-phase-e-shared-subscriptions-design.md`
-- 验收：broker 单元 469/0/84、网络 469/0/7、集成 469/0/78；client `-am` 集成 broker 469/0/78 + client 41/0/0；client IT 39/0/4；cluster 单元 22/0/9；网络共享订阅 13/13；集群共享集成 10 条发布 5/5 均分且无重复；无共享订阅基准中位数 8340 msg/s（Phase D 基线 7101 msg/s 的 117.45%，≥90%）
+- 实现：提交 `1eb0610` 至 `115255d`（含两端）；设计见 `2026-12-06-jmqx-mqtt5-phase-e-shared-subscriptions-design.md`
+- 验收：broker 单元 469/0/84、网络 469/0/7、集成 469/0/78；client `-am` 集成 broker 469/0/78 + client 41/0/0；client IT 39/0/4；cluster 单元 22/0/9；网络共享订阅 13/13；集群共享集成 10 条发布 5/5 均分且无重复；无共享订阅基准中位数 7239 msg/s（Phase D 基线 `284aaea` 7101 msg/s 的 101.94%，≥90%）
 - 环境与抖动说明：`Darwin 27.2.0 arm64`、OpenJDK `17.0.17` LTS、Apple M1 Max；网络全量与 client `-am` 首轮曾因 macOS 本地连接/临时端口压力出现连接错误，隔离复跑相关用例均通过，整套重跑全绿；集群集成全量中的 `clusterDispatcher01/02` 与 `MassiveConnectionTest` 失败属既有固定 namespace/端口测试隔离问题（见 §11.2），与本阶段实现无关
 
 ## 3. 首期总体设计
@@ -661,7 +661,7 @@ default void recordAssignedClientId() {}
 | 命令 | Tests run | Failures | Errors | Skipped | 结果 |
 | --- | --- | --- | --- | --- | --- |
 | `mvn -pl jmqx-broker test` | 469 | 0 | 0 | 84 | SUCCESS |
-| `mvn -pl jmqx-broker -Djmqx.network.tests=true test` | 469 | 0 | 0 | 7 | SUCCESS（重跑；首轮 12 个本地连接 5s 超时，隔离复跑两测试类 24/24 通过） |
+| `mvn -pl jmqx-broker -Djmqx.network.tests=true test` | 469 | 0 | 0 | 7 | SUCCESS（重跑；首轮 12 个本地连接 5s 超时，隔离复跑相关测试类 24/24 通过） |
 | `mvn -pl jmqx-broker -Djmqx.integration.tests=true test` | 469 | 0 | 0 | 78 | SUCCESS（含 `MassiveConnectionTest` 10000 连接 0 错误） |
 | `mvn -pl jmqx-client -am -Djmqx.integration.tests=true test` | broker 469 + client 41 | 0 | 0 | broker 78 + client 0 | SUCCESS（重跑；首轮 broker `MassiveConnectionTest` 2 个连接错误，单独复跑 10000/0 通过） |
 | `mvn -pl jmqx-client -Dtest='*IT' test` | 39 | 0 | 0 | 4 | SUCCESS |
@@ -671,7 +671,7 @@ default void recordAssignedClientId() {}
 - Phase E 新增网络闭环测试 `Mqtt5SharedSubscriptionTest`：13/13 通过（组内轮询、离线跳过、retained 不下发、SID、非法 filter `0x8F`、No Local `0x82`、QoS2、UNSUBSCRIBE、双组各一份、v3 可用、CONNACK 宣告 1）。
 - 集群共享集成 `BootstrapTest#testSharedSubscriptionClusterRoundRobin`：10 条发布在两节点 **5/5** 均分且无重复。
 - 集群集成全量中的失败为既有测试隔离问题：`BootstrapTest.clusterDispatcher01/02` 复用固定 namespace `jmqx-cluster` 的 node-1/node-2，与同 JVM 先前用例冲突（`NamespaceContextHolder` 静态保留，见 §11.1）；`MassiveConnectionTest` 固定端口 7771/7772/1883/2883 与同 JVM 其他集群用例交错，出现 `Can't assign requested address`（macOS 临时端口耗尽）。隔离复跑 `clusterDispatcher01/02` 2/2、`MassiveConnectionTest` 1/1 均通过，与 Phase E 实现无关。
-- 无共享订阅基准 `MqttLoadBenchmarkTest`（QoS0、10 订阅者、4 发布者、20000 条、128B）：三次 **7245 / 8340 / 8635 msg/s**，中位数 **8340 msg/s**；Phase D 基线 7101 msg/s，比值 **117.45%**（要求 ≥90%，即 ≥6390 msg/s），未发现共享匹配快路径回退。
+- 无共享订阅基准 `MqttLoadBenchmarkTest`（QoS0、`bench.subscribers=10`、`bench.publishers=1`、`bench.messages=5000`、`bench.payloadBytes=32`、`bench.port=18830`，均为默认值）：三次 **6867 / 7455 / 7239 msg/s**，中位数 **7239 msg/s**；Phase D 基线（`284aaea`）7101 msg/s，比值 **101.94%**（要求 ≥90%，即 ≥6391 msg/s），未发现共享匹配快路径回退。
 
 ## 12. 风险与缓解
 

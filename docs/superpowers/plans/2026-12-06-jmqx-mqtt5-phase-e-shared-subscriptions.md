@@ -4226,9 +4226,9 @@ Expected: 全部通过。
 mvn -pl jmqx-broker -Djmqx.benchmark.tests=true -Dtest=MqttLoadBenchmarkTest test
 ```
 
-连续运行 3 次，记录中位数吞吐；与 Phase D 基线（HEAD `96eb2d4` 时 7101 msg/s）比较，要求 ≥ 90%。
+连续运行 3 次，记录中位数吞吐；与 Phase D 基线（`284aaea`，7101 msg/s）比较，要求 ≥ 90%。
 
-Expected: 三次中位数 ≥ 6390 msg/s；若低于门槛，先检查共享匹配快路径是否产生额外分配，再优化后重跑。
+Expected: 三次中位数 ≥ 6391 msg/s；若低于门槛，先检查共享匹配快路径是否产生额外分配，再优化后重跑。
 
 - [x] **Step 4: 更新路线图**
 
@@ -4279,7 +4279,7 @@ git commit -m "docs(v5): Phase E 共享订阅验收完成"
 
 ## 实际提交
 
-Phase E 实现提交范围 `6c2b872..115255d`（分支 `dev`，未推送），按 Task 分组：
+Phase E 实现提交 `1eb0610` 至 `115255d`（含两端；分支 `dev`，未推送），按 Task 分组：
 
 | Task | 提交 |
 | --- | --- |
