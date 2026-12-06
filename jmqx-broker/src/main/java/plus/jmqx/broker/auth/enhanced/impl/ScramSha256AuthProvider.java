@@ -16,6 +16,7 @@ import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * SCRAM-SHA-256（无 channel binding）。
@@ -30,6 +31,15 @@ public final class ScramSha256AuthProvider implements EnhancedAuthProvider {
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final byte[] EMPTY = new byte[0];
     private static final byte[] FAKE_SECRET = new byte[32];
+
+    private static final int MAX_AUTH_DATA_BYTES = 8192;
+    private static final int MAX_PARSED_CHARS = 8192;
+    private static final int MAX_ATTRIBUTE_LENGTH = 1024;
+    private static final int MAX_ATTRIBUTES = 4;
+    private static final int MAX_USERNAME_CHARS = 256;
+    private static final int MAX_NONCE_CHARS = 256;
+    private static final Set<String> CLIENT_FIRST_ATTRIBUTES = Set.of("n", "r");
+    private static final Set<String> CLIENT_FINAL_ATTRIBUTES = Set.of("c", "r", "p");
 
     static {
         RANDOM.nextBytes(FAKE_SECRET);
@@ -57,7 +67,7 @@ public final class ScramSha256AuthProvider implements EnhancedAuthProvider {
     }
 
     /**
-     * PBKDF2（含未知用户的假 verifier 路径）不得在 EventLoop 执行。
+     * 凭据存储访问与 HMAC 校验可能阻塞，不得在 EventLoop 执行。
      *
      * @return true
      */
@@ -93,7 +103,11 @@ public final class ScramSha256AuthProvider implements EnhancedAuthProvider {
         @Override
         public AuthStep next(byte[] clientData) {
             if (finished) {
-                return AuthStep.failure((byte) 0x81);
+                return AuthStep.failure(AuthStep.MALFORMED_PACKET);
+            }
+            if (clientData != null && clientData.length > MAX_AUTH_DATA_BYTES) {
+                finished = true;
+                return AuthStep.failure(AuthStep.MALFORMED_PACKET);
             }
             String text = new String(clientData == null ? EMPTY : clientData, StandardCharsets.UTF_8);
             try {
@@ -104,10 +118,31 @@ public final class ScramSha256AuthProvider implements EnhancedAuthProvider {
                     finished = true;
                 }
                 return step;
-            } catch (RuntimeException e) {
+            } catch (IllegalArgumentException e) {
                 finished = true;
-                return AuthStep.failure((byte) 0x81);
+                return AuthStep.failure(AuthStep.MALFORMED_PACKET);
+            } catch (RuntimeException e) {
+                // 存储等基础设施异常交由 EnhancedAuthExecutor 映射为 0x87 并记录
+                finished = true;
+                throw e;
             }
+        }
+
+        @Override
+        public void close() {
+            if (storedKey != null) {
+                Arrays.fill(storedKey, (byte) 0);
+            }
+            if (serverKey != null) {
+                Arrays.fill(serverKey, (byte) 0);
+            }
+            storedKey = null;
+            serverKey = null;
+            clientFirstBare = null;
+            gs2Header = null;
+            serverFirst = null;
+            combinedNonce = null;
+            finished = true;
         }
 
         private AuthStep first(String text) {
@@ -126,17 +161,27 @@ public final class ScramSha256AuthProvider implements EnhancedAuthProvider {
             }
             String gs2 = text.substring(0, second + 1);
             String bare = text.substring(second + 1);
-            Map<String, String> attributes = parseAttributes(bare);
+            Map<String, String> attributes = parseAttributes(bare, CLIENT_FIRST_ATTRIBUTES);
             if (attributes.size() != 2) {
                 throw new IllegalArgumentException("bad client-first");
             }
-            String username = unescape(attributes.get("n"));
+            String rawUsername = attributes.get("n");
             String nonce = attributes.get("r");
-            if (username == null || username.isEmpty() || nonce == null || nonce.isEmpty()) {
+            if (rawUsername == null || nonce == null) {
                 throw new IllegalArgumentException("bad client-first");
             }
-            if (context.username() != null && !context.username().equals(username)) {
-                return AuthStep.failure((byte) 0x87);
+            validateCharacters(rawUsername);
+            validateCharacters(nonce);
+            if (nonce.length() > MAX_NONCE_CHARS) {
+                throw new IllegalArgumentException("client nonce too long");
+            }
+            String username = unescape(rawUsername);
+            if (username.isEmpty() || username.length() > MAX_USERNAME_CHARS) {
+                throw new IllegalArgumentException("bad username");
+            }
+            if (context.username() != null && !context.username().isEmpty()
+                    && !context.username().equals(username)) {
+                return AuthStep.failure(AuthStep.NOT_AUTHORIZED);
             }
 
             ScramCredential credential = store.lookup(username);
@@ -160,7 +205,7 @@ public final class ScramSha256AuthProvider implements EnhancedAuthProvider {
         }
 
         private AuthStep second(String text) {
-            Map<String, String> attributes = parseAttributes(text);
+            Map<String, String> attributes = parseAttributes(text, CLIENT_FINAL_ATTRIBUTES);
             if (attributes.size() != 3) {
                 throw new IllegalArgumentException("bad client-final");
             }
@@ -170,10 +215,11 @@ public final class ScramSha256AuthProvider implements EnhancedAuthProvider {
             if (channelBinding == null || nonce == null || proofValue == null) {
                 throw new IllegalArgumentException("bad client-final");
             }
+            validateCharacters(nonce);
             String expectedBinding = Base64.getEncoder()
                     .encodeToString(gs2Header.getBytes(StandardCharsets.UTF_8));
             if (!expectedBinding.equals(channelBinding) || !combinedNonce.equals(nonce)) {
-                return AuthStep.failure((byte) 0x87);
+                return AuthStep.failure(AuthStep.NOT_AUTHORIZED);
             }
 
             byte[] proof = Base64.getDecoder().decode(proofValue);
@@ -187,7 +233,7 @@ public final class ScramSha256AuthProvider implements EnhancedAuthProvider {
             byte[] clientKey = xor(proof, clientSignature);
             byte[] computed = ScramCredentials.sha256(clientKey);
             if (!MessageDigest.isEqual(computed, storedKey)) {
-                return AuthStep.failure((byte) 0x87);
+                return AuthStep.failure(AuthStep.NOT_AUTHORIZED);
             }
             byte[] serverSignature = ScramCredentials.hmac(serverKey, authMessage);
             return AuthStep.success(("v=" + Base64.getEncoder().encodeToString(serverSignature))
@@ -210,21 +256,42 @@ public final class ScramSha256AuthProvider implements EnhancedAuthProvider {
             return Base64.getEncoder().withoutPadding().encodeToString(bytes);
         }
 
-        private static Map<String, String> parseAttributes(String text) {
+        private static Map<String, String> parseAttributes(String text, Set<String> allowed) {
+            if (text.length() > MAX_PARSED_CHARS) {
+                throw new IllegalArgumentException("scram message too long");
+            }
             Map<String, String> attributes = new LinkedHashMap<>();
-            for (String part : text.split(",", -1)) {
-                int eq = part.indexOf('=');
-                if (eq <= 0) {
+            int start = 0;
+            while (true) {
+                int comma = text.indexOf(',', start);
+                int end = comma < 0 ? text.length() : comma;
+                int eq = text.indexOf('=', start);
+                if (eq <= start || eq >= end) {
                     throw new IllegalArgumentException("bad scram attribute");
                 }
-                String key = part.substring(0, eq);
-                String value = part.substring(eq + 1);
+                String key = text.substring(start, eq);
+                String value = text.substring(eq + 1, end);
                 if (key.length() != 1 || value.isEmpty()
+                        || value.length() > MAX_ATTRIBUTE_LENGTH
+                        || !allowed.contains(key)
+                        || attributes.size() >= MAX_ATTRIBUTES
                         || attributes.putIfAbsent(key, value) != null) {
                     throw new IllegalArgumentException("bad scram attribute");
                 }
+                if (comma < 0) {
+                    return attributes;
+                }
+                start = comma + 1;
             }
-            return attributes;
+        }
+
+        private static void validateCharacters(String value) {
+            for (int i = 0; i < value.length(); i++) {
+                char c = value.charAt(i);
+                if (c < 0x21 || c > 0x7E || c == ',') {
+                    throw new IllegalArgumentException("bad scram character");
+                }
+            }
         }
 
         private static String unescape(String value) {

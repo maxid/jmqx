@@ -11,6 +11,9 @@ import java.util.Base64;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static plus.jmqx.broker.auth.enhanced.ScramTestSupport.utf8;
 
@@ -38,6 +41,11 @@ class ScramSha256AuthProviderTest {
 
     static AuthStep startAndFirst(EnhancedAuthSession session) {
         return session.next(utf8(CLIENT_FIRST));
+    }
+
+    private static void assertFailure(AuthStep step, byte reasonCode) {
+        assertEquals(AuthStep.Status.FAILURE, step.status());
+        assertEquals(reasonCode, step.reasonCode());
     }
 
     private static byte[] providerSecret() throws ReflectiveOperationException {
@@ -69,6 +77,78 @@ class ScramSha256AuthProviderTest {
                 sessionBytes(session, "storedKey"));
         assertArrayEquals(Arrays.copyOf(ScramCredentials.hmac(secret, "server:" + USER), 32),
                 sessionBytes(session, "serverKey"));
+    }
+
+    @Test
+    void oversizedAuthDataFailsMalformed() {
+        String payload = "n,,n=" + "u".repeat(8200) + ",r=abc";
+        assertTrue(payload.length() > 8192);
+        assertFailure(provider().start(context(null)).next(utf8(payload)),
+                AuthStep.MALFORMED_PACKET);
+    }
+
+    @Test
+    void commaFloodFailsMalformed() {
+        assertFailure(provider().start(context(USER)).next(utf8(",".repeat(8192))),
+                AuthStep.MALFORMED_PACKET);
+    }
+
+    @Test
+    void overlongUsernameOrNonceFailsMalformed() {
+        String longUsername = "u".repeat(257);
+        assertFailure(provider().start(context(null))
+                        .next(utf8("n,,n=" + longUsername + ",r=abc")),
+                AuthStep.MALFORMED_PACKET);
+        String longNonce = "n".repeat(257);
+        assertFailure(provider().start(context(USER))
+                        .next(utf8("n,,n=" + USER + ",r=" + longNonce)),
+                AuthStep.MALFORMED_PACKET);
+    }
+
+    @Test
+    void storeFailureIsRethrownInsteadOfMalformed() {
+        ScramSha256AuthProvider provider = new ScramSha256AuthProvider(username -> {
+            throw new IllegalStateException("store unavailable");
+        });
+        EnhancedAuthSession session = provider.start(context(USER));
+        assertThrows(IllegalStateException.class, () -> session.next(utf8(CLIENT_FIRST)));
+        assertFailure(session.next(utf8(CLIENT_FIRST)), AuthStep.MALFORMED_PACKET);
+    }
+
+    @Test
+    void closeWipesKeysAndRejectsFurtherSteps() throws ReflectiveOperationException {
+        EnhancedAuthSession session = provider().start(context(USER));
+        startAndFirst(session);
+        assertNotNull(sessionBytes(session, "storedKey"));
+        session.close();
+        assertNull(sessionBytes(session, "storedKey"));
+        assertNull(sessionBytes(session, "serverKey"));
+        assertFailure(session.next(utf8(CLIENT_FIRST)), AuthStep.MALFORMED_PACKET);
+    }
+
+    @Test
+    void escapedUsernameIsUnescapedForLookup() {
+        InMemoryScramCredentialStore store = new InMemoryScramCredentialStore();
+        store.put("a,b=c", ScramCredentials.fromPassword("a,b=c", PASSWORD, SALT, 4096));
+        ScramSha256AuthProvider provider = new ScramSha256AuthProvider(store);
+        String clientFirst = "n,,n=a=2Cb=3Dc,r=" + CLIENT_NONCE;
+        EnhancedAuthSession session = provider.start(context("a,b=c"));
+        String serverFirst = utf8(session.next(utf8(clientFirst)).data());
+        ScramTestSupport.Exchange exchange = ScramTestSupport.exchange(
+                PASSWORD, SALT, 4096, clientFirst, serverFirst);
+        AuthStep success = session.next(utf8(exchange.clientFinal()));
+        assertEquals(AuthStep.Status.SUCCESS, success.status());
+        assertEquals("v=" + exchange.serverSignature(), utf8(success.data()));
+    }
+
+    @Test
+    void emptyConnectUsernameAllowsScramUsername() {
+        EnhancedAuthSession session = provider().start(context(""));
+        String serverFirst = utf8(startAndFirst(session).data());
+        ScramTestSupport.Exchange exchange = ScramTestSupport.exchange(
+                PASSWORD, SALT, 4096, CLIENT_FIRST, serverFirst);
+        assertEquals(AuthStep.Status.SUCCESS,
+                session.next(utf8(exchange.clientFinal())).status());
     }
 
     @Test
@@ -184,14 +264,16 @@ class ScramSha256AuthProviderTest {
 
     @Test
     void channelBindingAndMalformedMessagesFail() {
-        assertEquals(AuthStep.Status.FAILURE,
-                provider().start(context(USER)).next(utf8("p=tls,,n=user,r=abc")).status());
-        assertEquals(AuthStep.Status.FAILURE,
-                provider().start(context(USER)).next(utf8("n,,n=user")).status());
-        assertEquals(AuthStep.Status.FAILURE,
-                provider().start(context(USER)).next(utf8("n,,n=user,r=abc,x=1")).status());
-        assertEquals(AuthStep.Status.FAILURE,
-                provider().start(context(USER)).next(new byte[]{(byte) 0xFF}).status());
+        assertFailure(provider().start(context(USER)).next(utf8("p=tls,,n=user,r=abc")),
+                AuthStep.MALFORMED_PACKET);
+        assertFailure(provider().start(context(USER)).next(utf8("n,,n=user")),
+                AuthStep.MALFORMED_PACKET);
+        assertFailure(provider().start(context(USER)).next(utf8("n,,n=user,r=abc,x=1")),
+                AuthStep.MALFORMED_PACKET);
+        assertFailure(provider().start(context(USER)).next(new byte[]{(byte) 0xFF}),
+                AuthStep.MALFORMED_PACKET);
+        assertFailure(provider().start(context(USER)).next(utf8("n,,n=us\u0001er,r=abc")),
+                AuthStep.MALFORMED_PACKET);
     }
 
     @Test
@@ -202,7 +284,7 @@ class ScramSha256AuthProviderTest {
                 PASSWORD, SALT, 4096, CLIENT_FIRST, serverFirst);
         String tampered = exchange.clientFinal().replace(
                 "r=" + ScramTestSupport.attribute(serverFirst, "r"), "r=wrong-nonce");
-        assertEquals(AuthStep.Status.FAILURE, session.next(utf8(tampered)).status());
+        assertFailure(session.next(utf8(tampered)), AuthStep.NOT_AUTHORIZED);
     }
 
     @Test
