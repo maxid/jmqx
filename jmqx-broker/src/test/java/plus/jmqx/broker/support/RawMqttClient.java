@@ -197,6 +197,46 @@ public final class RawMqttClient implements AutoCloseable {
         return awaitSubAck(topic, messageId);
     }
 
+    /**
+     * 发送 SUBSCRIBE 但不等待 SUBACK。
+     *
+     * @param topic      主题过滤器
+     * @param option     订阅选项
+     * @param properties 订阅属性
+     * @return 报文标识
+     */
+    public int sendSubscribe(String topic, MqttSubscriptionOption option, MqttProperties properties) {
+        int messageId = nextPacketId();
+        MqttSubscribeMessage subscribe = MqttMessageBuilders.subscribe()
+                .messageId(messageId)
+                .addSubscription(topic, option)
+                .properties(properties == null ? MqttProperties.NO_PROPERTIES : properties)
+                .build();
+        writeAndFlush(subscribe);
+        return messageId;
+    }
+
+    /**
+     * 订阅并返回原始 SUBACK，不把拒绝码当作异常。
+     *
+     * @param topic      主题过滤器
+     * @param option     订阅选项
+     * @param properties 订阅属性
+     * @return SUBACK
+     */
+    public MqttSubAckMessage subscribeAndAwaitRaw(String topic, MqttSubscriptionOption option,
+                                                  MqttProperties properties) {
+        int messageId = sendSubscribe(topic, option, properties);
+        MqttSubAckMessage ack = (MqttSubAckMessage) awaitMessage(
+                msg -> msg instanceof MqttSubAckMessage
+                        && ((MqttSubAckMessage) msg).variableHeader().messageId() == messageId,
+                Duration.ofSeconds(5));
+        if (ack == null) {
+            throw new IllegalStateException("SUBACK timeout: " + topic);
+        }
+        return ack;
+    }
+
     private MqttSubAckMessage awaitSubAck(String topic, int messageId) {
         MqttSubAckMessage ack = (MqttSubAckMessage) awaitMessage(
                 msg -> msg instanceof MqttSubAckMessage
