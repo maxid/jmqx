@@ -9,6 +9,10 @@ import plus.jmqx.broker.mqtt.util.TopicUtils;
  * 因此 {@code a/#} 匹配 {@code a/b} 但不匹配父级 {@code a}。共享集群路由使用本类；
  * 普通订阅与普通集群路由的既有 {@code matchFilter} 不改动。</p>
  *
+ * <p>调用方应保证 {@code filter} 已通过 {@link SharedTopicFilter#isValidFilter(String)}。
+ * 本类不处理 MQTT {@code $} 命名空间隔离，该偏差与既有 {@link TreeNode} 一致，
+ * 设计文档已将其列为非目标。</p>
+ *
  * @author maxid
  * @since 2026/12/6
  */
@@ -33,23 +37,33 @@ public final class TopicMatcher {
         if (filterLevels.length == 0 || topicLevels.length == 0) {
             return false;
         }
-        return match(filterLevels, 0, topicLevels, 0);
+        return match(filterLevels, topicLevels);
     }
 
-    private static boolean match(String[] filter, int filterIndex, String[] topic, int topicIndex) {
-        if (filterIndex == filter.length) {
-            return topicIndex == topic.length;
+    /**
+     * 逐层迭代匹配，避免深层层级触发递归栈溢出。
+     *
+     * @param filter 过滤器层级
+     * @param topic  主题层级
+     * @return 是否匹配
+     */
+    private static boolean match(String[] filter, String[] topic) {
+        int filterIndex = 0;
+        int topicIndex = 0;
+        while (filterIndex < filter.length) {
+            if (topicIndex == topic.length) {
+                return false;
+            }
+            String level = filter[filterIndex];
+            if ("#".equals(level)) {
+                return filterIndex == filter.length - 1;
+            }
+            if (!"+".equals(level) && !level.equals(topic[topicIndex])) {
+                return false;
+            }
+            filterIndex++;
+            topicIndex++;
         }
-        if (topicIndex == topic.length) {
-            return false;
-        }
-        String level = filter[filterIndex];
-        if ("#".equals(level)) {
-            return topicIndex < topic.length;
-        }
-        if ("+".equals(level) || level.equals(topic[topicIndex])) {
-            return match(filter, filterIndex + 1, topic, topicIndex + 1);
-        }
-        return false;
+        return topicIndex == topic.length;
     }
 }

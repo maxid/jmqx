@@ -13,7 +13,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class TopicMatcherTest {
 
     private static final String[] FILTERS = {
-            "#", "+", "a", "a/#", "a/+", "a/b", "+/b", "a/+/c", "a/", "/+", "a//b", "$SYS/#"
+            "#", "+", "a", "a/#", "a/+", "a/b", "+/b", "a/+/c", "a/", "/+", "a//b", "$SYS/#",
+            "+/#", "a/+/#"
     };
 
     private static final String[] TOPICS = {
@@ -31,12 +32,47 @@ class TopicMatcherTest {
     }
 
     @Test
-    void documentsParentLevelHashBehaviour() {
+    void mirrorsTreeNodeParentLevelHashBehaviour() {
+        // 与既有 TreeNode 一致：a/# 不匹配父级 a，这是设计文档已声明的已知规范偏差。
         assertTrue(TopicMatcher.matches("a/#", "a/b"));
         assertFalse(TopicMatcher.matches("a/#", "a"));
         assertTrue(TopicMatcher.matches("#", "a"));
         assertTrue(TopicMatcher.matches("a/+", "a/"));
         assertFalse(TopicMatcher.matches("a/+", "a"));
+        // 沿用 TreeNode，不隔离 $ 命名空间，设计文档已列为非目标。
+        assertTrue(TopicMatcher.matches("#", "$SYS/x"));
+    }
+
+    @Test
+    void rejectsNullAndEmptyInputs() {
+        assertFalse(TopicMatcher.matches(null, "a"));
+        assertFalse(TopicMatcher.matches("a", null));
+        assertFalse(TopicMatcher.matches("", ""));
+        assertFalse(TopicMatcher.matches("a", ""));
+    }
+
+    @Test
+    void rejectsIllegalFilterWildcardPlacement() {
+        assertFalse(TopicMatcher.matches("a/#/b", "a/b"));
+    }
+
+    @Test
+    void matchesDeepLevelsWithoutRecursion() {
+        String deepFilter = deepTopic(10_000, "a");
+        assertTrue(TopicMatcher.matches(deepFilter, deepFilter));
+        String lastLevelDiffers = deepFilter.substring(0, deepFilter.length() - 1) + "b";
+        assertFalse(TopicMatcher.matches(deepFilter, lastLevelDiffers));
+    }
+
+    private static String deepTopic(int levels, String level) {
+        StringBuilder builder = new StringBuilder(levels * 2);
+        for (int i = 0; i < levels; i++) {
+            if (i > 0) {
+                builder.append('/');
+            }
+            builder.append(level);
+        }
+        return builder.toString();
     }
 
     private static boolean treeMatches(String filter, String topic) {
