@@ -242,10 +242,11 @@ public record ScramCredential(byte[] salt, int iterations,
   - `c=` 必须与 GS2 header 的 base64 一致（`n,,` → `biws`，`y,,` → `eSws`）；`r=` 必须等于 server-first 的 combined nonce。
 - server-final（CONNACK Authentication Data 或 AUTH `0x00`）：
   `v=<base64 ServerSignature>`
+- 输入上限：Authentication Data ≤ 8192 字节；单个属性值 ≤ 1024 字符；属性 ≤ 4 个；username/client nonce ≤ 256 字符；username/client nonce 仅允许可打印 ASCII（`0x21..0x7E`，不含逗号）；超限按 Malformed Packet `0x81` 拒绝。
 
 ### 7.2 校验算法
 
-1. 从 `ScramCredentialStore` 查 verifier；不存在时生成随机假 verifier，走相同计算并返回 `0x87`（避免用户枚举与时序差异）。
+1. 从 `ScramCredentialStore` 查 verifier；不存在时生成确定性假 verifier：salt/StoredKey/ServerKey 由进程级 `FAKE_SECRET` 与用户名域分离 HMAC 派生，**不执行 PBKDF2**；走相同的 proof 校验路径并返回 `0x87`。这样已知用户与未知用户的 start/next 成本一致，避免用户名枚举与时序差异。
 2. `ClientSignature = HMAC-SHA-256(StoredKey, AuthMessage)`；
    `ClientKey = proof XOR ClientSignature`；
    `StoredKey' = SHA-256(ClientKey)`；与存储值常量时间比较。
@@ -349,6 +350,7 @@ public record ScramCredential(byte[] salt, int iterations,
 - 未实现 `SCRAM-SHA-*-PLUS`/channel binding；不支持 `p=`。
 - 未实现完整 SASLprep；用户名按 UTF-8 原样处理。
 - 默认内存凭据存储为空；生产需实现 `ScramCredentialStore` 或自行装配。
+- 假 verifier 的盐/迭代次数使用进程内固定策略（16 字节 / 4096）；若真实凭据使用不同迭代次数或盐长度，或跨节点/进程重启，`i=`/`s=` 仍可能提供弱枚举信号。生产应统一策略，或由 Store/配置提供假 verifier 策略与集群级 secret。
 - Provider 的 `requiresOffload()` 由实现方声明；错误声明可能阻塞认证线程。
 - 认证状态只存在连接内存中，进程重启/重连后必须重新认证；不作为会话恢复的一部分。
 - 重认证不重跑 ACL；若业务需要按新身份重新授权，需扩展为后续阶段。
