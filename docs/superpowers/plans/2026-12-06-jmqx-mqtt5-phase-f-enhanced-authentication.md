@@ -1335,6 +1335,7 @@ git commit -m "feat(v5): 增加 SCRAM-SHA-256 认证方法"
 - Create: `jmqx-broker/src/main/java/plus/jmqx/broker/auth/enhanced/EnhancedAuthState.java`
 - Create: `jmqx-broker/src/main/java/plus/jmqx/broker/auth/enhanced/EnhancedAuthExecutor.java`
 - Create: `jmqx-broker/src/main/java/plus/jmqx/broker/auth/enhanced/EnhancedAuthCoordinator.java`
+- Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/channel/MqttConnection.java`
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/auth/enhanced/EnhancedAuthCoordinatorTest.java`
 
 - [ ] **Step 1: 写失败测试**
@@ -2186,6 +2187,46 @@ public final class EnhancedAuthCoordinator {
 }
 ```
 
+`MqttConnection`（Task 4 先加入连接级状态，Task 7 只加接收守卫）：
+- 字段（`connectReserved` 后）：
+```java
+    /** 连接级增强认证状态；null 表示未使用增强认证 */
+    private volatile EnhancedAuthState enhancedAuthState;
+```
+- 方法（`currentSession()` 后）：
+```java
+    /**
+     * 当前增强认证状态
+     *
+     * @return 状态；未使用增强认证返回 null
+     */
+    public EnhancedAuthState getEnhancedAuthState() {
+        return enhancedAuthState;
+    }
+
+    /**
+     * 设置增强认证状态
+     *
+     * @param state 状态
+     */
+    public void setEnhancedAuthState(EnhancedAuthState state) {
+        this.enhancedAuthState = state;
+    }
+
+    /**
+     * 关闭连接时清理增强认证会话与超时任务。
+     */
+    public void clearEnhancedAuth() {
+        EnhancedAuthState state = this.enhancedAuthState;
+        this.enhancedAuthState = null;
+        if (state != null) {
+            state.closeSession();
+        }
+    }
+```
+- `close()` 开头调用 `clearEnhancedAuth();`。
+- 补 import `plus.jmqx.broker.auth.enhanced.EnhancedAuthState`。
+
 - [ ] **Step 4: 运行测试确认通过**
 
 Run: `mvn -pl jmqx-broker -Dtest=EnhancedAuthCoordinatorTest test`
@@ -2199,6 +2240,7 @@ git add jmqx-broker/src/main/java/plus/jmqx/broker/auth/enhanced/EnhancedAuthCom
         jmqx-broker/src/main/java/plus/jmqx/broker/auth/enhanced/EnhancedAuthState.java \
         jmqx-broker/src/main/java/plus/jmqx/broker/auth/enhanced/EnhancedAuthExecutor.java \
         jmqx-broker/src/main/java/plus/jmqx/broker/auth/enhanced/EnhancedAuthCoordinator.java \
+        jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/channel/MqttConnection.java \
         jmqx-broker/src/test/java/plus/jmqx/broker/auth/enhanced/EnhancedAuthCoordinatorTest.java
 git commit -m "feat(v5): 增加增强认证状态机与卸载执行器"
 ```
@@ -2646,7 +2688,6 @@ git commit -m "feat(v5): 解析增强认证属性并构造 AUTH 报文"
 ### Task 7: 连接状态与接收守卫
 
 **Files:**
-- Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/channel/MqttConnection.java`
 - Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/context/MqttReceiveContext.java`
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/context/MqttReceiveContextAuthGuardTest.java`
 
@@ -2727,44 +2768,7 @@ Expected: 编译失败。
 
 - [ ] **Step 3: 实现**
 
-`MqttConnection`：
-- 字段（`connectReserved` 后）：
-```java
-    /** 连接级增强认证状态；null 表示未使用增强认证 */
-    private volatile EnhancedAuthState enhancedAuthState;
-```
-- 方法（`currentSession()` 后）：
-```java
-    /**
-     * 当前增强认证状态
-     *
-     * @return 状态；未使用增强认证返回 null
-     */
-    public EnhancedAuthState getEnhancedAuthState() {
-        return enhancedAuthState;
-    }
-
-    /**
-     * 设置增强认证状态
-     *
-     * @param state 状态
-     */
-    public void setEnhancedAuthState(EnhancedAuthState state) {
-        this.enhancedAuthState = state;
-    }
-
-    /**
-     * 关闭连接时清理增强认证会话与超时任务。
-     */
-    public void clearEnhancedAuth() {
-        EnhancedAuthState state = this.enhancedAuthState;
-        this.enhancedAuthState = null;
-        if (state != null) {
-            state.closeSession();
-        }
-    }
-```
-- `close()` 开头调用 `clearEnhancedAuth();`。
+`MqttConnection`：Task 4 已加入 `enhancedAuthState` 字段、`get/setEnhancedAuthState` 与 `clearEnhancedAuth()`；本任务只确认存在，不再修改该文件。
 
 `MqttReceiveContext`：
 - 在 `accept(MqttConnection, ...)` 的 `session == null` 检查后加入：
@@ -2828,10 +2832,9 @@ Expected: BUILD SUCCESS。
 - [ ] **Step 5: 提交**
 
 ```bash
-git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/channel/MqttConnection.java \
-        jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/context/MqttReceiveContext.java \
+git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/context/MqttReceiveContext.java \
         jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/context/MqttReceiveContextAuthGuardTest.java
-git commit -m "feat(v5): 增加连接级认证状态与接收守卫"
+git commit -m "feat(v5): 增加增强认证接收守卫"
 ```
 
 ---
