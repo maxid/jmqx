@@ -6,6 +6,7 @@ import io.netty.handler.codec.mqtt.MqttMessage;
 import io.netty.handler.codec.mqtt.MqttMessageIdVariableHeader;
 import io.netty.handler.codec.mqtt.MqttMessageType;
 import io.netty.handler.codec.mqtt.MqttProperties;
+import io.netty.handler.codec.mqtt.MqttPubReplyMessageVariableHeader;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import io.netty.handler.codec.mqtt.MqttQoS;
 import io.netty.handler.codec.mqtt.MqttReasonCodeAndPropertiesVariableHeader;
@@ -36,6 +37,7 @@ import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.SUBSCR
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -93,8 +95,10 @@ class Mqtt5SharedSubscriptionTest {
         try (RawMqttClient client = new RawMqttClient(config.getPort())) {
             MqttConnAckMessage ack = client.connect(MqttVersion.MQTT_5, "shared-connack", true, 0, null);
             MqttProperties properties = ack.variableHeader().properties();
-            assertEquals(1, ((MqttProperties.IntegerProperty) properties.getProperty(
-                    SHARED_SUBSCRIPTION_AVAILABLE.value())).value());
+            MqttProperties.MqttProperty<?> shared = properties.getProperty(
+                    SHARED_SUBSCRIPTION_AVAILABLE.value());
+            assertNotNull(shared, "shared subscription available property missing");
+            assertEquals(1, ((MqttProperties.IntegerProperty) shared).value());
         } finally {
             broker.shutdown();
         }
@@ -160,33 +164,42 @@ class Mqtt5SharedSubscriptionTest {
         MqttConfiguration config = config(randomPort());
         Bootstrap broker = start(config);
         String offlineClientId = "shared-offline";
-        try (RawMqttClient first = new RawMqttClient(config.getPort());
-             RawMqttClient second = new RawMqttClient(config.getPort())) {
-            first.connect(MqttVersion.MQTT_5, "shared-online", true, 0, null);
-            second.connect(MqttVersion.MQTT_5, offlineClientId, true, 30, null);
-            first.subscribeAndAwait("$share/g/off/topic", option(MqttQoS.AT_MOST_ONCE),
-                    MqttProperties.NO_PROPERTIES);
-            second.subscribeAndAwait("$share/g/off/topic", option(MqttQoS.AT_MOST_ONCE),
-                    MqttProperties.NO_PROPERTIES);
-        }
-        awaitStatus(config, offlineClientId, SessionStatus.OFFLINE);
-
-        try (RawMqttClient online = new RawMqttClient(config.getPort());
-             RawMqttClient resumed = new RawMqttClient(config.getPort());
-             RawMqttClient publisher = new RawMqttClient(config.getPort())) {
-            online.connect(MqttVersion.MQTT_5, "shared-online-2", true, 30, null);
-            online.subscribeAndAwait("$share/g/off/topic", option(MqttQoS.AT_MOST_ONCE),
-                    MqttProperties.NO_PROPERTIES);
-            publisher.connect(MqttVersion.MQTT_5, "off-pub", true, 0, null);
-            for (int i = 0; i < 3; i++) {
-                publisher.publish("off/topic", "o" + i, MqttQoS.AT_MOST_ONCE);
+        try {
+            try (RawMqttClient first = new RawMqttClient(config.getPort());
+                 RawMqttClient second = new RawMqttClient(config.getPort())) {
+                first.connect(MqttVersion.MQTT_5, "shared-online", true, 0, null);
+                second.connect(MqttVersion.MQTT_5, offlineClientId, true, 30, null);
+                first.subscribeAndAwait("$share/g/off/topic", option(MqttQoS.AT_MOST_ONCE),
+                        MqttProperties.NO_PROPERTIES);
+                second.subscribeAndAwait("$share/g/off/topic", option(MqttQoS.AT_MOST_ONCE),
+                        MqttProperties.NO_PROPERTIES);
             }
-            assertEquals(3, awaitPayloads(online, 3).size());
+            awaitStatus(config, offlineClientId, SessionStatus.OFFLINE);
 
-            MqttConnAckMessage ack = resumed.connect(MqttVersion.MQTT_5, offlineClientId,
-                    false, 30, null);
-            assertTrue(ack.variableHeader().isSessionPresent());
-            assertNoPublish(resumed);
+            try (RawMqttClient online = new RawMqttClient(config.getPort());
+                 RawMqttClient resumed = new RawMqttClient(config.getPort());
+                 RawMqttClient publisher = new RawMqttClient(config.getPort())) {
+                online.connect(MqttVersion.MQTT_5, "shared-online-2", true, 30, null);
+                online.subscribeAndAwait("$share/g/off/topic", option(MqttQoS.AT_MOST_ONCE),
+                        MqttProperties.NO_PROPERTIES);
+                publisher.connect(MqttVersion.MQTT_5, "off-pub", true, 0, null);
+                for (int i = 0; i < 3; i++) {
+                    publisher.publish("off/topic", "o" + i, MqttQoS.AT_MOST_ONCE);
+                }
+                assertEquals(3, awaitPayloads(online, 3).size());
+
+                MqttConnAckMessage ack = resumed.connect(MqttVersion.MQTT_5, offlineClientId,
+                        false, 30, null);
+                assertTrue(ack.variableHeader().isSessionPresent());
+                ReceiveContext<?> context = NamespaceContextHolder.get(
+                        config.getClusterConfig().getNamespace(), config.getClusterConfig().getNode())
+                        .getContext();
+                MqttSession resumedSession = context.getSessionRegistry().get(offlineClientId);
+                assertNotNull(resumedSession);
+                assertNotNull(resumedSession.getSubscription("$share/g/off/topic"),
+                        "shared subscription should be restored after resume");
+                assertNoPublish(resumed);
+            }
         } finally {
             broker.shutdown();
         }
@@ -279,6 +292,8 @@ class Mqtt5SharedSubscriptionTest {
             assertNotNull(disconnect, "expected DISCONNECT");
             assertEquals(0x82, ((MqttReasonCodeAndPropertiesVariableHeader)
                     disconnect.variableHeader()).reasonCode() & 0xFF);
+            // DISCONNECT 后服务端应关闭连接：PINGREQ 无法再取得 PINGRESP
+            assertThrows(IllegalStateException.class, client::ping);
         } finally {
             broker.shutdown();
         }
@@ -298,9 +313,13 @@ class Mqtt5SharedSubscriptionTest {
 
             MqttPublishMessage message = shared.awaitPublishPayload("q2", TIMEOUT);
             assertNotNull(message);
-            int packetId = message.variableHeader().packetId();
-            assertEquals(MqttQoS.EXACTLY_ONCE, message.fixedHeader().qosLevel());
-            ReferenceCountUtil.release(message);
+            int packetId;
+            try {
+                packetId = message.variableHeader().packetId();
+                assertEquals(MqttQoS.EXACTLY_ONCE, message.fixedHeader().qosLevel());
+            } finally {
+                ReferenceCountUtil.release(message);
+            }
 
             shared.write(new MqttMessage(
                     new MqttFixedHeader(MqttMessageType.PUBREC, false, MqttQoS.AT_MOST_ONCE, false, 2),
@@ -353,6 +372,13 @@ class Mqtt5SharedSubscriptionTest {
             publisher.write(new MqttMessage(
                     new MqttFixedHeader(MqttMessageType.PUBREL, false, MqttQoS.AT_LEAST_ONCE, false, 2),
                     MqttMessageIdVariableHeader.from(packetId)));
+            MqttMessage duplicatePubComp = publisher.awaitMessage(
+                    msg -> msg.fixedHeader().messageType() == MqttMessageType.PUBCOMP
+                            && ((MqttMessageIdVariableHeader) msg.variableHeader()).messageId() == packetId,
+                    TIMEOUT);
+            assertNotNull(duplicatePubComp, "expected PUBCOMP for duplicate PUBREL");
+            assertEquals(0x92, ((MqttPubReplyMessageVariableHeader)
+                    duplicatePubComp.variableHeader()).reasonCode() & 0xFF);
             assertNoPublish(shared);
         } finally {
             broker.shutdown();
@@ -435,7 +461,7 @@ class Mqtt5SharedSubscriptionTest {
     }
 
     private static void assertNoPublish(RawMqttClient client) {
-        MqttPublishMessage message = client.awaitPublish(Duration.ofMillis(500));
+        MqttPublishMessage message = client.awaitPublish(Duration.ofSeconds(1));
         if (message != null) {
             ReferenceCountUtil.release(message);
         }
