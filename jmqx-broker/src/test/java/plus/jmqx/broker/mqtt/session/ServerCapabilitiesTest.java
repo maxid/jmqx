@@ -14,7 +14,6 @@ import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.SUBSCR
 import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.TOPIC_ALIAS_MAXIMUM;
 import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.WILDCARD_SUBSCRIPTION_AVAILABLE;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -159,6 +158,7 @@ class ServerCapabilitiesTest {
         MqttProperties properties = capabilities.toConnackProperties();
 
         assertEquals(1, intProperty(properties, WILDCARD_SUBSCRIPTION_AVAILABLE));
+        assertEquals(0, intProperty(properties, SHARED_SUBSCRIPTION_AVAILABLE));
         assertEquals(0, intProperty(properties, SUBSCRIPTION_IDENTIFIER_AVAILABLE));
     }
 }

@@ -11,9 +11,9 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * 服务端 MQTT 5 能力集（每次 CONNECT 从配置派生）
  *
- * <p>{@code wildcardSubscriptionAvailable} 与 {@code subscriptionIdentifierAvailable}
- * 在 {@link #DEFAULTS} 与 {@link #from(MqttConfiguration)} 中固定为 {@code true}，
- * 不从配置派生。</p>
+ * <p>{@code sharedSubscriptionAvailable}、{@code wildcardSubscriptionAvailable} 与
+ * {@code subscriptionIdentifierAvailable} 在 {@link #DEFAULTS} 与
+ * {@link #from(MqttConfiguration)} 中固定为 {@code true}，不从配置派生。</p>
  *
  * @author maxid
  * @since 2026/12/3
