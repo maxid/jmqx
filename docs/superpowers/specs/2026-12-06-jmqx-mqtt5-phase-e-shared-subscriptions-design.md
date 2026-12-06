@@ -555,11 +555,11 @@ SchedulerTasks.subscribeOnCluster(
 | `SubscribeProcessorTest` | 0x8F、ACL baseFilter、无 retained、No Local 断开、共享注册/回滚 |
 | `UnsubscribeProcessorTest` | 共享退订、最后成员才发集群退订 |
 | `PublishProcessorTest` | 仅共享匹配时 PUBACK 0x00、`PUBLISH_SHARED` 仅本地投递、定向不扇出共享 |
-| `CommonProcessorTest` | QoS2 在 PUBREL 后投递共享成员 |
+| `CommonProcessorTest` | PUBREL 路径的共享扇出由 `Mqtt5SharedSubscriptionTest#qos2SharedDeliveryCompletesHandshake` 网络闭环覆盖 |
 | `DefaultSessionManagerTest` | 销毁清理共享成员、最后成员集群退订、Will 共享投递 |
 | `ServerCapabilitiesTest` / `MqttMessageBuilderTest` / `MqttProtocolCompatibilityTest` | CONNACK `Shared Subscription Available=1` |
 | `ClusterMessageCodecTest` | `shareName/shareFilter/targetNode/PUBLISH_SHARED` Jackson 往返 |
-| `ClusterReceiverTest` | `SUBSCRIBE` 共享路由分发、`PUBLISH_SHARED` wrapper 字段、过期折算 |
+| `ClusterReceiverTest` | `PUBLISH_SHARED` wrapper 字段、过期折算；`SUBSCRIBE` 共享路由分发由 `ScubeClusterRegistryTest` 与 `BootstrapTest#testSharedSubscriptionClusterRoundRobin` 覆盖 |
 | `ScubeClusterRegistryTest` | 共享路由注册/解析/排除本节点/节点移除/定向发送 |
 
 ### 12.2 网络测试（jmqx-broker）
@@ -717,10 +717,12 @@ Phase D 基线（`284aaea`，7101 msg/s，同一默认参数）；中位数比�
 ### 16.4 残余风险 / 已知限制
 
 1. **集群共享投递 best-effort**：目标节点无成员或退出时，该组消息丢弃，不重选、不回退广播；集群发送失败仅记录 debug 日志。
-2. **订阅应用窗口**：`SubscribeProcessor` 的 apply 阶段先写会话索引、后注册共享注册表，极端并发（订阅应用与集群退订/销毁交错）可能留下“注册表有成员而会话索引缺失”的窗口（根因已记录）。
+2. **订阅应用窗口**：`SubscribeProcessor` 的 apply 阶段先写会话索引、后注册共享注册表，二者之间没有共享锁；并发本地 UNSUBSCRIBE（不止集群退订/销毁）可能在两步之间移除索引项，留下“注册表 `hasMembers=true` 而会话无对应订阅”的窗口（根因已记录）。
 3. **墓碑集合无上限**：`ScubeClusterRegistry.removedSharedNodes` 目前无上限，节点长期频繁上下线会累积；节点重新加入或 coordinator shutdown 时清理。
 4. **构造器装配差异**：6 参 `DefaultSessionManager` 构造会自建独立的 `DefaultSharedSubscriptionRegistry`；7 参构造接受调用方提供的注册表并自建 dispatcher；两者都不会像 8 参构造那样由调用方显式注入同一注册表/分发器实例。生产路径使用 8 参构造；直接使用 6/7 参构造的自定义装配需自行保证共享注册表与 dispatcher 的一致性。
 5. **主题树无裁剪**：`TreeNode` 无裁剪/压缩，长期大量短生命周期订阅的主题树节点会累积（共享树沿用同一实现）。
 6. **沿用既有主题语义**：共享匹配沿用 broker 既有语义，`a/#` 不匹配父级 `a`，`$` 命名空间未与 `#` 隔离（Phase E 设计非目标）。
 7. **集群 Will 不对称**：Will 可通过 `PUBLISH_SHARED` 投递到远程共享组，但普通订阅的 Will fan-out 仍只在本地节点（既有行为，本阶段未改变）。
 8. **既有缺陷（Phase E 外）**：`MqttReceiveContext.handleDecoded` 在解码失败消息 `fixedHeader()` 为 null 时直接解引用，NPE 会掩盖真实解码错误并跳过 DISCONNECT/close 诊断路径；未在本阶段修复。
+9. **集群成员瞬断丢失共享路由**：集群成员短暂 REMOVED→ADDED 会清空该节点的共享路由（`nodeRemoved` → `removeSharedRouteByNode`），而 `nodeAdded` 只清除墓碑、不会恢复路由，需重新订阅才能重建。持有持久会话的客户端可能永不重新 SUBSCRIBE，导致其他节点发布端不再选中该节点（best-effort 丢弃 / `shared_no_member`）。该行为与既有普通主题路由同步模型一致，Phase E 不做自动重同步。
+10. **跨节点共享负载中转**：跨节点 `PUBLISH_SHARED` 沿用普通集群 PUBLISH 的 `String`/UTF-8 + `JacksonUtil.dynamic` 转换；形似 JSON 的负载会被重新序列化，非 UTF-8 二进制负载可能被破坏。这是既有传输限制，现由 `PUBLISH_SHARED` 继承。

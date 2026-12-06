@@ -767,7 +767,7 @@ public class ScubeClusterRegistry implements ClusterRegistry {
                 .findFirst()
                 .map(member -> cluster.send(member, Message.withData(clusterMessage).build()).then())
                 .orElseGet(() -> {
-                    log.warn("shared target node [{}] not found, drop message", nodeId);
+                    log.debug("shared target node [{}] not found, drop message", nodeId);
                     MetricsManagerHolder.get().recordDroppedMessage("shared_route_missing");
                     return Mono.empty();
                 });

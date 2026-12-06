@@ -19,7 +19,9 @@ import plus.jmqx.broker.mqtt.MqttConfiguration;
 import plus.jmqx.broker.mqtt.channel.MqttConnection;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
 import plus.jmqx.broker.mqtt.channel.SessionStatus;
+import plus.jmqx.broker.mqtt.context.ReceiveContext;
 import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
+import plus.jmqx.broker.mqtt.message.MessageWrapper;
 import plus.jmqx.broker.mqtt.message.RetainMessage;
 import plus.jmqx.broker.mqtt.registry.SharedSubscriptionRegistry;
 import plus.jmqx.broker.mqtt.registry.TopicRegistry;
@@ -29,6 +31,8 @@ import plus.jmqx.broker.mqtt.topic.SharedTopicFilter;
 import plus.jmqx.broker.mqtt.topic.SubscribeTopic;
 import plus.jmqx.broker.mqtt.topic.Subscription;
 import plus.jmqx.broker.mqtt.util.MessageUtils;
+import reactor.util.context.Context;
+import reactor.util.context.ContextView;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -525,6 +529,27 @@ class SubscribeProcessorTest {
     }
 
     @Test
+    void invalidSharedFilterWithNoLocalDisconnectsBeforeSubAck() {
+        RecordingConnection connection = new RecordingConnection();
+        MqttSession session = connection.currentSession();
+        session.setProtocolVersion(MqttVersion.MQTT_5.protocolLevel());
+        MqttSubscriptionOption noLocal = new MqttSubscriptionOption(
+                MqttQoS.AT_LEAST_ONCE, true, false,
+                MqttSubscriptionOption.RetainedHandlingPolicy.SEND_AT_SUBSCRIBE);
+        MqttSubscribeMessage message = MqttMessageBuilder.subMessage(1, List.of(
+                new MqttTopicSubscription("$share/g/#/b", noLocal)));
+        MessageWrapper<MqttSubscribeMessage> wrapper =
+                new MessageWrapper<>(message, System.currentTimeMillis(), false);
+        wrapper.setConnection(connection);
+
+        new SubscribeProcessor().process(wrapper, session, contextView());
+
+        assertEquals((byte) 0x82, connection.disconnectReason);
+        assertTrue(session.subscriptionFilters().isEmpty());
+        assertEquals(0, session.subscriptionCount());
+    }
+
+    @Test
     void sharedSubscriptionRollbackRestoresRegistryMember() {
         MqttSession session = MqttConnection.init(null, null).currentSession();
         session.setStatus(SessionStatus.ONLINE);
@@ -569,5 +594,34 @@ class SubscribeProcessorTest {
         assertThrows(IllegalArgumentException.class, () ->
                 SubscribeProcessor.rollbackSubscribe(
                         session, registry, List.of(entry), Map.of()));
+    }
+
+    private static ContextView contextView() {
+        ReceiveContext<?> context = (ReceiveContext<?>) java.lang.reflect.Proxy.newProxyInstance(
+                SubscribeProcessorTest.class.getClassLoader(),
+                new Class<?>[]{ReceiveContext.class},
+                (proxy, method, args) -> method.getReturnType() == boolean.class ? false : null);
+        return Context.of(ReceiveContext.class, context);
+    }
+
+    private static final class RecordingConnection extends MqttConnection {
+
+        private final MqttSession session = new MqttSession();
+        private byte disconnectReason;
+
+        private RecordingConnection() {
+            super(null, null);
+            session.setMqttConnection(this);
+        }
+
+        @Override
+        public MqttSession currentSession() {
+            return session;
+        }
+
+        @Override
+        public void closeWithDisconnect(byte reasonCode, MqttProperties properties) {
+            disconnectReason = reasonCode;
+        }
     }
 }

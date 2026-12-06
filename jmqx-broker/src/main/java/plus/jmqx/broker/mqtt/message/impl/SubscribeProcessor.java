@@ -245,8 +245,7 @@ public class SubscribeProcessor extends NamespceMessageProcessor<MqttSubscribeMe
      */
     static boolean hasSharedNoLocal(List<MqttTopicSubscription> subscriptions) {
         for (MqttTopicSubscription subscription : subscriptions) {
-            if (SharedTopicFilter.status(subscription.topicFilter())
-                    == SharedTopicFilter.Status.SHARED
+            if (SharedTopicFilter.isShared(subscription.topicFilter())
                     && subscription.option().isNoLocal()) {
                 return true;
             }

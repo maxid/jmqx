@@ -672,6 +672,7 @@ default void recordAssignedClientId() {}
 - 集群共享集成 `BootstrapTest#testSharedSubscriptionClusterRoundRobin`：10 条发布在两节点 **5/5** 均分且无重复。
 - 集群集成全量中的失败为既有测试隔离问题：`BootstrapTest.clusterDispatcher01/02` 复用固定 namespace `jmqx-cluster` 的 node-1/node-2，与同 JVM 先前用例冲突（`NamespaceContextHolder` 静态保留，见 §11.1）；`MassiveConnectionTest` 固定端口 7771/7772/1883/2883 与同 JVM 其他集群用例交错，出现 `Can't assign requested address`（macOS 临时端口耗尽）。隔离复跑 `clusterDispatcher01/02` 2/2、`MassiveConnectionTest` 1/1 均通过，与 Phase E 实现无关。
 - 无共享订阅基准 `MqttLoadBenchmarkTest`（QoS0、`bench.subscribers=10`、`bench.publishers=1`、`bench.messages=5000`、`bench.payloadBytes=32`、`bench.port=18830`，均为默认值）：三次 **6867 / 7455 / 7239 msg/s**，中位数 **7239 msg/s**；Phase D 基线（`284aaea`）7101 msg/s，比值 **101.94%**（要求 ≥90%，即 ≥6391 msg/s），未发现共享匹配快路径回退。
+- 已知限制：集群节点瞬断后重新加入不会自动恢复共享路由（需重新订阅；best-effort 语义）；跨节点 `PUBLISH_SHARED` 沿用普通集群 PUBLISH 的 UTF-8/JSON 负载中转，二进制的非 UTF-8 负载可能失真（既有传输限制）。
 
 ## 12. 风险与缓解
 
