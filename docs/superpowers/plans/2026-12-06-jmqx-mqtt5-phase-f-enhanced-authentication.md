@@ -1336,6 +1336,9 @@ git commit -m "feat(v5): 增加 SCRAM-SHA-256 认证方法"
 - Create: `jmqx-broker/src/main/java/plus/jmqx/broker/auth/enhanced/EnhancedAuthExecutor.java`
 - Create: `jmqx-broker/src/main/java/plus/jmqx/broker/auth/enhanced/EnhancedAuthCoordinator.java`
 - Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/channel/MqttConnection.java`
+- Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/MqttConfiguration.java`（仅超时/轮次字段）
+- Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/MqttMessageBuilder.java`（仅 `authMessage`）
+- Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/metrics/MetricsManager.java`（仅增强认证默认方法）
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/auth/enhanced/EnhancedAuthCoordinatorTest.java`
 
 - [ ] **Step 1: 写失败测试**
@@ -2187,6 +2190,43 @@ public final class EnhancedAuthCoordinator {
 }
 ```
 
+前置 API（从 Task 5/6/10 提前，只加本任务所需部分）：
+
+`MqttConfiguration`：
+
+```java
+    /**
+     * 增强认证单轮超时（秒）；null/<=0 回退 30
+     */
+    private Long                enhancedAuthTimeoutSeconds = 30L;
+    /**
+     * 增强认证最大轮次；null/<=0 回退 10
+     */
+    private Integer             enhancedAuthMaxRounds      = 10;
+```
+
+`MqttMessageBuilder`：
+
+```java
+    /**
+     * 创建 MQTT 5 AUTH 报文。
+     *
+     * @param reasonCode 原因码
+     * @param properties 属性
+     * @return AUTH 消息
+     */
+    public static MqttMessage authMessage(byte reasonCode, MqttProperties properties) {
+        return MqttMessageBuilders.auth()
+                .reasonCode(reasonCode)
+                .properties(properties == null ? MqttProperties.NO_PROPERTIES : properties)
+                .build();
+    }
+```
+
+`MetricsManager`：加入 Task 10 的 8 个空默认方法
+（`recordEnhancedAuthStarted/Succeeded/Failed/Timeout/RoundExceeded`、
+`recordReauthStarted/Succeeded/Failed`）。
+
 `MqttConnection`（Task 4 先加入连接级状态，Task 7 只加接收守卫）：
 - 字段（`connectReserved` 后）：
 ```java
@@ -2241,6 +2281,9 @@ git add jmqx-broker/src/main/java/plus/jmqx/broker/auth/enhanced/EnhancedAuthCom
         jmqx-broker/src/main/java/plus/jmqx/broker/auth/enhanced/EnhancedAuthExecutor.java \
         jmqx-broker/src/main/java/plus/jmqx/broker/auth/enhanced/EnhancedAuthCoordinator.java \
         jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/channel/MqttConnection.java \
+        jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/MqttConfiguration.java \
+        jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/MqttMessageBuilder.java \
+        jmqx-broker/src/main/java/plus/jmqx/broker/metrics/MetricsManager.java \
         jmqx-broker/src/test/java/plus/jmqx/broker/auth/enhanced/EnhancedAuthCoordinatorTest.java
 git commit -m "feat(v5): 增加增强认证状态机与卸载执行器"
 ```
@@ -2362,7 +2405,7 @@ Expected: 编译失败（方法/字段不存在）。
 
 - [ ] **Step 3: 实现**
 
-`MqttConfiguration` 增加（放在 `authQueueSize` 之后）：
+`MqttConfiguration` 增加（Task 4 已提前加入；若已存在则跳过）：
 
 ```java
     /**
@@ -2649,7 +2692,7 @@ Expected: 编译失败。
                     authenticationMethod, authenticationData);
 ```
 
-`MqttMessageBuilder` 增加（放在 `disconnectMessage` 前）：
+`MqttMessageBuilder` 增加（Task 4 已提前加入；本任务只补测试与验证）：
 
 ```java
     /**
@@ -3488,7 +3531,7 @@ Expected: 失败（指标方法缺失/行为未覆盖）。
 - [ ] **Step 3: 实现**
 
 - `EnhancedAuthCoordinator` 的重认证路径已在 Task 4 实现；本任务验证失败语义。若测试暴露 `ReauthCompletion.success` 取不到 method，使用构造时保存的 `method`（Task 4 已保存）。
-- `MetricsManager` 增加默认方法（放在既有默认方法区域）：
+- `MetricsManager` 增加默认方法（Task 4 已提前加入；若已存在则跳过，只补验证）：
 
 ```java
     /**
