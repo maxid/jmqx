@@ -1006,6 +1006,119 @@ class DefaultSessionManagerTest {
     }
 
     @Test
+    void publishWillDeliversToNormalAndSharedMembers() {
+        MqttConfiguration config = config();
+        config.setSessionExpirySweepIntervalMillis(60_000L);
+        DefaultSharedSubscriptionRegistry shared = new DefaultSharedSubscriptionRegistry();
+        DefaultTopicRegistry topicRegistry = new DefaultTopicRegistry();
+        SharedSubscriptionRegistry.SharedKey key =
+                new SharedSubscriptionRegistry.SharedKey("g", "w/both");
+        SharedSubscriptionDispatcher dispatcher =
+                new SharedSubscriptionDispatcher(config, null, shared);
+        DefaultSessionManager manager = new DefaultSessionManager(config, new DefaultSessionRegistry(),
+                topicRegistry, new DefaultMessageRegistry(), null, session -> {
+        }, shared, dispatcher);
+        List<MqttMessage> normalCaptured = new ArrayList<>();
+        MqttSession normal = new MqttSession() {
+            @Override
+            public boolean write(MqttMessage message, boolean retry) {
+                normalCaptured.add(message);
+                return true;
+            }
+        };
+        normal.setClientId("will-normal-sub");
+        normal.setStatus(SessionStatus.ONLINE);
+        normal.setProtocolVersion(MqttVersion.MQTT_5.protocolLevel());
+        normal.putSubscription(new Subscription("w/both", MqttQoS.AT_MOST_ONCE, false, false,
+                MqttSubscriptionOption.RetainedHandlingPolicy.SEND_AT_SUBSCRIBE, null));
+        topicRegistry.registrySubscribeTopic("w/both", normal, MqttQoS.AT_MOST_ONCE);
+        List<MqttMessage> sharedCaptured = new ArrayList<>();
+        MqttSession sharedMember = new MqttSession() {
+            @Override
+            public boolean write(MqttMessage message, boolean retry) {
+                sharedCaptured.add(message);
+                return true;
+            }
+        };
+        sharedMember.setClientId("will-shared-sub");
+        sharedMember.setStatus(SessionStatus.ONLINE);
+        sharedMember.setProtocolVersion(MqttVersion.MQTT_5.protocolLevel());
+        sharedMember.putSubscription(new Subscription("$share/g/w/both", MqttQoS.AT_MOST_ONCE,
+                false, false,
+                MqttSubscriptionOption.RetainedHandlingPolicy.SEND_AT_SUBSCRIBE, null));
+        shared.register(key, sharedMember);
+        try {
+            MqttConnection connection = MqttConnection.init(null, null);
+            MqttSession session = manager.connect(connection,
+                    request("c-both-will", false, 0)).session();
+            session.setWill(MqttSession.Will.builder()
+                    .willTopic("w/both")
+                    .willMessage(new byte[]{1})
+                    .mqttQoS(MqttQoS.AT_MOST_ONCE)
+                    .build());
+
+            manager.detach(connection);
+
+            assertEquals(1, normalCaptured.size());
+            assertEquals(1, sharedCaptured.size());
+            MqttPublishMessage normalPublish = (MqttPublishMessage) normalCaptured.get(0);
+            MqttPublishMessage sharedPublish = (MqttPublishMessage) sharedCaptured.get(0);
+            assertEquals("w/both", normalPublish.variableHeader().topicName());
+            assertEquals("w/both", sharedPublish.variableHeader().topicName());
+            MessageUtils.safeRelease(normalPublish);
+            MessageUtils.safeRelease(sharedPublish);
+        } finally {
+            manager.shutdown();
+        }
+    }
+
+    @Test
+    void expiredWillIsNotDispatchedToSharedMember() {
+        MqttConfiguration config = config();
+        config.setSessionExpirySweepIntervalMillis(60_000L);
+        DefaultSharedSubscriptionRegistry shared = new DefaultSharedSubscriptionRegistry();
+        SharedSubscriptionRegistry.SharedKey key =
+                new SharedSubscriptionRegistry.SharedKey("g", "w/expired-shared");
+        SharedSubscriptionDispatcher dispatcher =
+                new SharedSubscriptionDispatcher(config, null, shared);
+        DefaultSessionManager manager = new DefaultSessionManager(config, new DefaultSessionRegistry(),
+                new DefaultTopicRegistry(), new DefaultMessageRegistry(), null, session -> {
+        }, shared, dispatcher);
+        List<MqttMessage> captured = new ArrayList<>();
+        MqttSession sharedMember = new MqttSession() {
+            @Override
+            public boolean write(MqttMessage message, boolean retry) {
+                captured.add(message);
+                return true;
+            }
+        };
+        sharedMember.setClientId("expired-will-shared-sub");
+        sharedMember.setStatus(SessionStatus.ONLINE);
+        sharedMember.setProtocolVersion(MqttVersion.MQTT_5.protocolLevel());
+        sharedMember.putSubscription(new Subscription("$share/g/w/expired-shared",
+                MqttQoS.AT_MOST_ONCE, false, false,
+                MqttSubscriptionOption.RetainedHandlingPolicy.SEND_AT_SUBSCRIBE, null));
+        shared.register(key, sharedMember);
+        try {
+            MqttConnection connection = MqttConnection.init(null, null);
+            MqttSession session = manager.connect(connection,
+                    request("c-expired-shared-will", false, 0)).session();
+            session.setWill(MqttSession.Will.builder()
+                    .willTopic("w/expired-shared")
+                    .willMessage(new byte[]{1})
+                    .mqttQoS(MqttQoS.AT_MOST_ONCE)
+                    .messageExpiryInterval(0)
+                    .build());
+
+            manager.detach(connection);
+
+            assertTrue(captured.isEmpty());
+        } finally {
+            manager.shutdown();
+        }
+    }
+
+    @Test
     void destroyClearsSessionIndexAndRegistry() {
         DefaultTopicRegistry topics = new DefaultTopicRegistry();
         DefaultSessionManager manager = new DefaultSessionManager(config(), new DefaultSessionRegistry(),

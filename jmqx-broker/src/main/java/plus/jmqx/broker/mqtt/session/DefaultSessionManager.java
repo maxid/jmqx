@@ -38,6 +38,7 @@ import plus.jmqx.broker.mqtt.topic.SubscribeTopic;
 import plus.jmqx.broker.mqtt.util.MessageUtils;
 
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -89,7 +90,7 @@ public class DefaultSessionManager implements SessionManager {
         this.clusterRegistry = clusterRegistry;
         this.eventSink = eventSink;
         this.sharedRegistry = sharedRegistry;
-        this.sharedDispatcher = sharedDispatcher;
+        this.sharedDispatcher = Objects.requireNonNull(sharedDispatcher, "sharedDispatcher");
         this.expiryQueue = new ExpiryQueue(
                 config.getSessionExpirySweepIntervalMillis() == null ? 1000L : config.getSessionExpirySweepIntervalMillis(),
                 config.getMaxExpiryTasksPerTick() == null ? 10000 : config.getMaxExpiryTasksPerTick());
