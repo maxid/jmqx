@@ -724,5 +724,5 @@ Phase D 基线（`284aaea`，7101 msg/s，同一默认参数）；中位数比�
 6. **沿用既有主题语义**：共享匹配沿用 broker 既有语义，`a/#` 不匹配父级 `a`，`$` 命名空间未与 `#` 隔离（Phase E 设计非目标）。
 7. **集群 Will 不对称**：Will 可通过 `PUBLISH_SHARED` 投递到远程共享组，但普通订阅的 Will fan-out 仍只在本地节点（既有行为，本阶段未改变）。
 8. **既有缺陷（Phase E 外）**：`MqttReceiveContext.handleDecoded` 在解码失败消息 `fixedHeader()` 为 null 时直接解引用，NPE 会掩盖真实解码错误并跳过 DISCONNECT/close 诊断路径；未在本阶段修复。
-9. **集群成员瞬断丢失共享路由**：集群成员短暂 REMOVED→ADDED 会清空该节点的共享路由（`nodeRemoved` → `removeSharedRouteByNode`），而 `nodeAdded` 只清除墓碑、不会恢复路由，需重新订阅才能重建。持有持久会话的客户端可能永不重新 SUBSCRIBE，导致其他节点发布端不再选中该节点（best-effort 丢弃 / `shared_no_member`）。该行为与既有普通主题路由同步模型一致，Phase E 不做自动重同步。
+9. **集群成员瞬断丢失共享路由**：集群成员短暂 REMOVED→ADDED 会清空该节点的共享路由（`nodeRemoved` → `removeSharedRouteByNode`），而 `nodeAdded` 只清除墓碑，不恢复已清除的路由；节点上的持久会话客户端通常不会重新 SUBSCRIBE，且对已存在 filter 的幂等重订阅也不会重新宣告集群路由（`newFilters` 仅含新 filter），因此恢复需 Clean Start / 新建会话或 UNSUBSCRIBE 后重新 SUBSCRIBE，直到后续版本提供幂等重宣告。在此期间其他节点发布端不再选中该节点（best-effort 丢弃 / `shared_no_member`）。该行为与既有普通主题路由同步模型一致，Phase E 不做自动重同步。
 10. **跨节点共享负载中转**：跨节点 `PUBLISH_SHARED` 沿用普通集群 PUBLISH 的 `String`/UTF-8 + `JacksonUtil.dynamic` 转换；形似 JSON 的负载会被重新序列化，非 UTF-8 二进制负载可能被破坏。这是既有传输限制，现由 `PUBLISH_SHARED` 继承。
