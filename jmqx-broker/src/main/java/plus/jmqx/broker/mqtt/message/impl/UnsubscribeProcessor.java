@@ -61,8 +61,9 @@ public class UnsubscribeProcessor extends NamespceMessageProcessor<MqttUnsubscri
         List<Integer> reasonCodes = removeSubscriptions(session, topicRegistry, sharedRegistry, topics);
         for (int i = 0; i < topics.size(); i++) {
             String filter = topics.get(i);
-            if (reasonCodes.get(i) == MqttReasonCodes.UnsubAck.SUCCESS.byteValue()
-                    && shouldUnsubscribeCluster(filter, sharedRegistry)) {
+            boolean shared = SharedTopicFilter.status(filter) == SharedTopicFilter.Status.SHARED;
+            if (shared ? shouldUnsubscribeCluster(filter, sharedRegistry)
+                    : reasonCodes.get(i) == MqttReasonCodes.UnsubAck.SUCCESS.byteValue()) {
                 clusterUnsubscribe(context, filter);
             }
         }
@@ -88,7 +89,7 @@ public class UnsubscribeProcessor extends NamespceMessageProcessor<MqttUnsubscri
     static List<Integer> removeSubscriptions(MqttSession session, TopicRegistry topicRegistry,
                                              List<String> topics) {
         for (String filter : topics) {
-            if (SharedTopicFilter.status(filter) != SharedTopicFilter.Status.NOT_SHARED) {
+            if (SharedTopicFilter.status(filter) == SharedTopicFilter.Status.SHARED) {
                 throw new IllegalArgumentException(
                         "shared unsubscribe requires shared registry: " + filter);
             }
@@ -147,9 +148,11 @@ public class UnsubscribeProcessor extends NamespceMessageProcessor<MqttUnsubscri
             return true;
         }
         SharedTopicFilter.Parsed parsed = SharedTopicFilter.parse(filter);
-        return parsed == null || sharedRegistry == null
-                || !sharedRegistry.hasMembers(new SharedKey(
-                        parsed.shareName(), parsed.baseFilter()));
+        if (parsed == null || sharedRegistry == null) {
+            return false;
+        }
+        return !sharedRegistry.hasMembers(new SharedKey(
+                parsed.shareName(), parsed.baseFilter()));
     }
 
     private void clusterUnsubscribe(ReceiveContext<?> context, String topicFilter) {
