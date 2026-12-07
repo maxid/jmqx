@@ -3,6 +3,7 @@ package plus.jmqx.broker.auth.enhanced;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufAllocator;
 import io.netty.channel.Channel;
+import io.netty.channel.EventLoop;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.mqtt.MqttMessage;
 import io.netty.handler.codec.mqtt.MqttMessageType;
@@ -19,6 +20,9 @@ import reactor.netty.Connection;
 import reactor.netty.NettyOutbound;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -26,6 +30,7 @@ import java.util.Deque;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
@@ -37,6 +42,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -475,10 +481,58 @@ class EnhancedAuthCoordinatorTest {
 
         connection.getConnection().dispose();
         channel.runPendingTasks();
-        connection.clearEnhancedAuth();
 
         assertNull(connection.getEnhancedAuthState());
         assertEquals(1, provider.closeCount());
+    }
+
+    @Test
+    void nonEventLoopCloseDispatchesToEventLoop() throws Exception {
+        TrackingProvider provider = new TrackingProvider();
+        EnhancedAuthState state = stateWithSession(provider);
+        List<Runnable> tasks = new ArrayList<>();
+        EventLoop eventLoop = eventLoopProxy(false, tasks, false);
+
+        closeEnhancedAuthOnLoop(state, eventLoop);
+
+        assertEquals(0, provider.closeCount());
+        assertEquals(EnhancedAuthState.Phase.CONNECT_WAIT_CLIENT, state.phase());
+        assertEquals(1, tasks.size());
+        tasks.get(0).run();
+        assertEquals(1, provider.closeCount());
+        assertEquals(EnhancedAuthState.Phase.CLOSED, state.phase());
+    }
+
+    @Test
+    void rejectedEventLoopCloseFallsBackInline() throws Exception {
+        TrackingProvider provider = new TrackingProvider();
+        EnhancedAuthState state = stateWithSession(provider);
+        EventLoop eventLoop = eventLoopProxy(false, new ArrayList<>(), true);
+
+        closeEnhancedAuthOnLoop(state, eventLoop);
+
+        assertEquals(1, provider.closeCount());
+        assertEquals(EnhancedAuthState.Phase.CLOSED, state.phase());
+    }
+
+    @Test
+    void conditionalClearDoesNotRemoveNewState() {
+        EmbeddedChannel channel = new EmbeddedChannel();
+        MqttConnection connection = connection(channel);
+        TrackingProvider oldProvider = new TrackingProvider();
+        TrackingProvider newProvider = new TrackingProvider();
+        EnhancedAuthState oldState = stateWithSession(oldProvider);
+        EnhancedAuthState newState = stateWithSession(newProvider);
+        connection.setEnhancedAuthState(newState);
+
+        assertFalse(connection.clearEnhancedAuth(oldState));
+        assertSame(newState, connection.getEnhancedAuthState());
+        assertEquals(0, oldProvider.closeCount());
+        assertEquals(0, newProvider.closeCount());
+
+        assertTrue(connection.clearEnhancedAuth(newState));
+        assertNull(connection.getEnhancedAuthState());
+        assertEquals(1, newProvider.closeCount());
     }
 
     @Test
@@ -665,6 +719,48 @@ class EnhancedAuthCoordinatorTest {
             Thread.sleep(10);
         }
         fail("expected enhanced auth timeout scheduled");
+    }
+
+    private static EnhancedAuthState stateWithSession(TrackingProvider provider) {
+        EnhancedAuthState state = new EnhancedAuthState("M", provider, new TestCompletion(),
+                EnhancedAuthState.Phase.CONNECT_WAIT_CLIENT, "client", "user");
+        state.session(provider.start(
+                new EnhancedAuthContext("client", "user", "M", (byte) 5, false)));
+        return state;
+    }
+
+    private static void closeEnhancedAuthOnLoop(EnhancedAuthState state, EventLoop eventLoop)
+            throws Exception {
+        Method method = MqttConnection.class.getDeclaredMethod(
+                "closeEnhancedAuthOnLoop", EnhancedAuthState.class, EventLoop.class);
+        method.setAccessible(true);
+        method.invoke(null, state, eventLoop);
+    }
+
+    private static EventLoop eventLoopProxy(boolean inEventLoop, List<Runnable> tasks,
+                                            boolean rejectExecute) {
+        InvocationHandler handler = (proxy, method, args) -> {
+            switch (method.getName()) {
+                case "inEventLoop":
+                    return args == null || args.length == 0 ? inEventLoop : false;
+                case "execute":
+                    if (rejectExecute) {
+                        throw new RejectedExecutionException("event loop terminated");
+                    }
+                    tasks.add((Runnable) args[0]);
+                    return null;
+                case "toString":
+                    return "test-event-loop";
+                case "hashCode":
+                    return System.identityHashCode(proxy);
+                case "equals":
+                    return proxy == args[0];
+                default:
+                    throw new UnsupportedOperationException(method.getName());
+            }
+        };
+        return (EventLoop) Proxy.newProxyInstance(EventLoop.class.getClassLoader(),
+                new Class<?>[]{EventLoop.class}, handler);
     }
 
     private static void withMetrics(CountingMetrics metrics, MetricsTestBody body) throws Exception {

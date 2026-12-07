@@ -1,5 +1,6 @@
 package plus.jmqx.broker.mqtt.channel;
 
+import io.netty.channel.EventLoop;
 import io.netty.handler.codec.mqtt.MqttFixedHeader;
 import io.netty.handler.codec.mqtt.MqttMessage;
 import io.netty.handler.codec.mqtt.MqttMessageIdVariableHeader;
@@ -182,22 +183,51 @@ public class MqttConnection {
      * <p>使用 getAndSet 保证并发/重复调用时状态只被取出一次。正常路径在连接 EventLoop
      * 上关闭；连接销毁路径从其他线程调用时投递回 EventLoop，EventLoop 已终止则回退到
      * 当前线程执行。</p>
+     * <p>仅在当前状态等于期望值时才清理的条件语义，见
+     * {@link #clearEnhancedAuth(EnhancedAuthState)}。</p>
      */
     public void clearEnhancedAuth() {
         EnhancedAuthState state = this.enhancedAuthState.getAndSet(null);
-        if (state == null) {
-            return;
+        if (state != null) {
+            closeEnhancedAuthState(state);
         }
-        if (connection == null || connection.channel() == null) {
-            state.closeSession();
-            return;
+    }
+
+    /**
+     * 条件清理增强认证状态：仅当当前状态仍是 {@code expected} 时原子摘除并关闭。
+     * <p>用于失败路径，避免“判等后无条件 clear”把并发安装的新状态一并清掉。
+     * CAS 失败表示状态已被替换或已清理，由调用方决定是否单独关闭旧状态。</p>
+     *
+     * @param expected 期望的当前状态
+     * @return true 表示本调用摘除并关闭了状态；false 表示状态已变化
+     */
+    public boolean clearEnhancedAuth(EnhancedAuthState expected) {
+        if (expected == null || !enhancedAuthState.compareAndSet(expected, null)) {
+            return false;
         }
-        if (connection.channel().eventLoop().inEventLoop()) {
+        closeEnhancedAuthState(expected);
+        return true;
+    }
+
+    private void closeEnhancedAuthState(EnhancedAuthState state) {
+        EventLoop eventLoop = connection == null || connection.channel() == null
+                ? null : connection.channel().eventLoop();
+        closeEnhancedAuthOnLoop(state, eventLoop);
+    }
+
+    /**
+     * 在连接 EventLoop 上关闭增强认证状态；无法投递时回退到当前线程。
+     *
+     * @param state     待关闭状态
+     * @param eventLoop 连接 EventLoop，可空
+     */
+    static void closeEnhancedAuthOnLoop(EnhancedAuthState state, EventLoop eventLoop) {
+        if (eventLoop == null || eventLoop.inEventLoop()) {
             state.closeSession();
             return;
         }
         try {
-            connection.channel().eventLoop().execute(state::closeSession);
+            eventLoop.execute(state::closeSession);
         } catch (RejectedExecutionException e) {
             // EventLoop 已终止：仍需在当前线程释放，Provider close 必须幂等
             state.closeSession();

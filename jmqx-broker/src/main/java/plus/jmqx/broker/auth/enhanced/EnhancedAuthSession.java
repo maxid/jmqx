@@ -18,8 +18,9 @@ public interface EnhancedAuthSession {
 
     /**
      * 交换中止/连接关闭时释放状态。
-     * <p>由核心在连接 EventLoop 上调用，实现必须非阻塞且快速；需要阻塞的清理逻辑必须由
-     * provider 自行异步执行。</p>
+     * <p>核心保证本方法不与 {@link #next(byte[])} 并发；正常在连接 EventLoop 上调用。
+     * 连接销毁且 EventLoop 已终止时，可能在调用方线程执行，因此实现必须幂等、非阻塞且快速；
+     * 需要阻塞的清理逻辑必须由 provider 自行异步执行。</p>
      */
     default void close() {
     }

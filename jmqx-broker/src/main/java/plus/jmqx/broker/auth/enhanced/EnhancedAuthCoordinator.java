@@ -1,5 +1,6 @@
 package plus.jmqx.broker.auth.enhanced;
 
+import io.netty.channel.EventLoop;
 import io.netty.handler.codec.mqtt.MqttProperties;
 import lombok.extern.slf4j.Slf4j;
 import plus.jmqx.broker.metrics.MetricsManagerHolder;
@@ -10,6 +11,7 @@ import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
 import plus.jmqx.broker.mqtt.util.MqttPropertiesUtils;
 
 import java.util.Objects;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -249,6 +251,9 @@ public final class EnhancedAuthCoordinator {
                 try {
                     state.completion().success(step.data());
                 } finally {
+                    // success 回调抛异常时抑制 failure 通知是有意为之：
+                    // 避免 CONNECT 已成功建会话后又回失败 CONNACK；
+                    // 传输关闭由调用方（ConnectProcessor）负责。
                     state.clearCompletion();
                 }
                 return;
@@ -261,10 +266,8 @@ public final class EnhancedAuthCoordinator {
 
     private void fail(MqttConnection connection, EnhancedAuthState state, byte reasonCode) {
         cancelTimeout(state);
-        if (connection.getEnhancedAuthState() == state) {
-            // 原子摘除并关闭；若状态已被替换则不能清掉新状态
-            connection.clearEnhancedAuth();
-        } else {
+        if (!connection.clearEnhancedAuth(state)) {
+            // 状态已被替换或已清理：只关闭本状态，不能动新状态
             state.closeSession();
         }
         state.completion().failure(reasonCode);
@@ -284,6 +287,13 @@ public final class EnhancedAuthCoordinator {
 
     private void scheduleTimeout(MqttConnection connection, EnhancedAuthState state) {
         cancelTimeout(state);
+        // 控制线程 onAuth 可能与 EventLoop handleStep 交错：
+        // Provider 执行中、状态已替换或已关闭时不再武装计时器
+        if (state.inFlight()
+                || connection.getEnhancedAuthState() != state
+                || state.phase() == EnhancedAuthState.Phase.CLOSED) {
+            return;
+        }
         if (connection.getConnection() == null) {
             return;
         }
@@ -316,10 +326,16 @@ public final class EnhancedAuthCoordinator {
             task.run();
             return;
         }
-        if (connection.getConnection().channel().eventLoop().inEventLoop()) {
+        EventLoop eventLoop = connection.getConnection().channel().eventLoop();
+        if (eventLoop.inEventLoop()) {
             task.run();
-        } else {
-            connection.getConnection().channel().eventLoop().execute(task);
+            return;
+        }
+        try {
+            eventLoop.execute(task);
+        } catch (RejectedExecutionException e) {
+            // EventLoop 已终止：此时回调不再与 Provider 执行并发，inline 执行避免延迟关闭落空
+            task.run();
         }
     }
 
