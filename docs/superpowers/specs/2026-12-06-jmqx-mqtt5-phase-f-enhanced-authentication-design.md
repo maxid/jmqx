@@ -397,7 +397,7 @@ public record ScramCredential(byte[] salt, int iterations,
 
 ### 15.1 实际提交
 
-Phase F 实现与测试提交共 22 个，位于 `e492d6f..f910538`（分支 `dev`，未推送）。`git log --oneline 4507636..HEAD` 共 29 个提交，其余 7 个为计划同步：
+Phase F 实现与测试提交共 22 个，位于 `e492d6f..f910538`（分支 `dev`，未推送），验收文档提交 `865a6fd` 起。`git log --oneline 4507636..HEAD` 共 29 个提交，其余 7 个为计划同步：
 
 ```text
 e492d6f feat(v5): 增加增强认证 SPI 与注册表
