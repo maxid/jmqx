@@ -1,8 +1,8 @@
 # jmqx MQTT v5 特性路线图与首期会话生命周期设计
 
 - **日期**: 2026-12-02
-- **状态**: Phase A、B、C、D、E 已实现并通过验收（A 2026-12-03；B 2026-12-04；C 2026-12-05；D 2026-12-06；E 2026-12-06）；F 待启动
-- **实现**: `jmqx-broker`，Phase A `0a37c90..26455f6`，遗留加固 `8571ec5..6e962cd`；Phase E `1eb0610` 至 `5d24359`（dev，未推送）；Phase A 验收证据见 §11，Phase B/C/D/E 验收证据见 §2
+- **状态**: Phase A、B、C、D、E 已实现并通过验收（A 2026-12-03；B 2026-12-04；C 2026-12-05；D 2026-12-06；E 2026-12-06）；F 已实现并通过验收（2026-12-07）
+- **实现**: `jmqx-broker`，Phase A `0a37c90..26455f6`，遗留加固 `8571ec5..6e962cd`；Phase E `1eb0610` 至 `5d24359`（dev，未推送）；Phase F `e492d6f` 至 `f910538`（dev，未推送）；Phase A 验收证据见 §11，Phase B/C/D/E/F 验收证据见 §2
 - **范围**: `jmqx-broker`（首期）；`jmqx-client` 仅在后续阶段跟进
 - **关联**: OASIS MQTT v5.0 §3.1 / §3.14、`jmqx-broker/README.md` MQTT v5 特性表、ADR-0002 线程模型
 
@@ -61,11 +61,11 @@
 | **C 订阅选项** | 订阅选项 ❌、Subscription Identifier ❌、Wildcard Available | No Local / RAP / Retain Handling、订阅标识符、重叠订阅合并语义 | A、B |
 | **D 诊断与属性持久化** | UNSUBACK/PUB* Reason Code ❌、Reason String ❌、User Property ⚠️、Request/Response ❌ | 全量 PUBLISH 属性持久化、Message Expiry、控制包 Reason String/User Property、UNSUBACK 原因码 | A、B |
 | **E 共享订阅** ✅ | Shared Subscription ✅ | `$share/{group}/{filter}` 解析、组内轮询、集群 best-effort 选路、CONNACK 宣告 1 | A、C |
-| **F 增强认证** | Enhanced Authentication ❌ | AUTH 包与多轮认证；需重构 `AuthManager` SPI | 不在计划内 |
+| **F 增强认证** ✅ | Enhanced Authentication ❌ | AUTH 包多轮认证、重认证、内置 SCRAM-SHA-256、Provider SPI 与错误码 | A、D |
 
 阶段边界：
 
-> 阶段状态：A、B、C、D、E 已实现并通过验收（A 2026-12-03；B 2026-12-04；C 2026-12-05；D 2026-12-06；E 2026-12-06）；F 待启动。非阻塞遗留见 §11.1 与各阶段实现计划。
+> 阶段状态：A、B、C、D、E、F 已实现并通过验收（A 2026-12-03；B 2026-12-04；C 2026-12-05；D 2026-12-06；E 2026-12-06；F 2026-12-07）。非阻塞遗留见 §11.1 与各阶段实现计划。
 
 - A 是 B/C/E 的会话状态地基；B 的协商参数挂在会话状态上
 - D 依赖 A 的离线队列生命周期（过期时清理队列）与 B 的报文大小约束
@@ -101,6 +101,15 @@
 - 实现：提交 `1eb0610` 至 `5d24359`（含两端）；设计见 `2026-12-06-jmqx-mqtt5-phase-e-shared-subscriptions-design.md`
 - 验收：broker 单元 469/0/84、网络 469/0/7、集成 469/0/78；client `-am` 集成 broker 469/0/78 + client 41/0/0；client IT 39/0/4；cluster 单元 22/0/9；网络共享订阅 13/13；集群共享集成 10 条发布 5/5 均分且无重复；无共享订阅基准中位数 7239 msg/s（Phase D 基线 `284aaea` 7101 msg/s 的 101.94%，≥90%）
 - 环境与抖动说明：`Darwin 27.2.0 arm64`、OpenJDK `17.0.17` LTS、Apple M1 Max；网络全量与 client `-am` 首轮曾因 macOS 本地连接/临时端口压力出现连接错误，隔离复跑相关用例均通过，整套重跑全绿；集群集成全量中的 `clusterDispatcher01/02` 与 `MassiveConnectionTest` 失败属既有固定 namespace/端口测试隔离问题（见 §11.2），与本阶段实现无关
+
+### Phase F 增强认证
+
+- 状态：已完成（2026-12-07）
+- 交付：CONNECT 阶段多轮 AUTH（`0x18`）、连接后重认证（`0x19`）、内置 SCRAM-SHA-256（verifier 存储，无 channel binding）、`EnhancedAuthProvider` SPI 与认证线程池卸载、错误码 `0x8C`（未知方法）/`0x81`（格式错误）/`0x82`（协议错误）/`0x87`（凭据错误）、严格重认证语义（认证期间仅接受 AUTH，非 AUTH `0x82`，失败/超时 `0x87`，成功 `AUTH 0x00`）；认证成功后才建立/恢复/接管会话，失败不占用新 clientId、不主动 KICK 其它连接并关闭该 TCP
+- 实现：提交 `e492d6f` 至 `f910538`（分支 `dev`，未推送）
+- 设计与计划：`2026-12-06-jmqx-mqtt5-phase-f-enhanced-authentication-design.md`、`../plans/2026-12-06-jmqx-mqtt5-phase-f-enhanced-authentication.md`
+- 验收：broker 单元 562/0/98、网络首轮 562/0/1/7（`Mqtt5EnhancedAuthTest.wrongPasswordReturnsNotAuthorized` 随机端口绑定失败）隔离复跑 14/14、整套重跑 562/0/7；broker 集成 562/0/92；client `-am` 集成 broker 562/0/92 + client 41/0/0；client IT 39/0/4；cluster 单元 22/0/9；cluster 集成 22/1/2（`clusterDispatcher01/02` 与 `MassiveConnectionTest` 既有隔离问题，隔离复跑 2/2 与 1/1 通过）；增强认证网络 14/14；基准第二组 3 次 6665/7260/6564，中位数 6665 msg/s（Phase E 基线 7239 的 92.07%，≥90%）
+- 环境与抖动说明：`Darwin 27.2.0 arm64`、OpenJDK `17.0.17` LTS、Maven `3.9.12`、Apple M1 Max（10 核）、`kern.ipc.somaxconn=128`；网络组首轮 `Mqtt5EnhancedAuthTest.wrongPasswordReturnsNotAuthorized` 因随机端口 `0.0.0.0:57402` 绑定冲突出现 `ChannelBindException`，隔离复跑 14/14、整套重跑全绿，未修改测试阈值；集群集成既有 `clusterDispatcher01/02` 固定 namespace 与 `MassiveConnectionTest` 固定端口隔离问题按 Phase E 方式隔离复跑并记录；基准首组紧接 600s 压测后运行，受高负载影响中位数 6430 msg/s（88.82%），负载衰减后第二组中位数 6665 msg/s（92.07%）通过门槛。
 
 ## 3. 首期总体设计
 

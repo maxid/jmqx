@@ -1,6 +1,6 @@
 # jmqx MQTT v5 Phase F：Enhanced Authentication 设计
 
-- **状态**: 设计已确认，待实现（2026-12-06）
+- **状态**: 已实现并通过验收（2026-12-07）
 - **日期**: 2026-12-06
 - **范围**: jmqx-broker（AUTH 编解码由 Netty 提供）
 - **依赖**: Phase A（会话生命周期）、Phase D（原因码/诊断属性）、Phase E（无直接依赖）
@@ -356,6 +356,11 @@ public record ScramCredential(byte[] salt, int iterations,
 - 重认证不重跑 ACL；若业务需要按新身份重新授权，需扩展为后续阶段。
 - 增强认证绕过密码型 `AuthManager`；使用方需确保 Provider 自身完成授权判断。
 - 同一 clientId 的并发增强认证在最终建会话时才进入现有 ConnectMode 竞争；不额外引入分布式锁。
+- CONNECT 成功后 completion 回投控制面期间，恶意客户端可能在 CONNACK 前发送 AUTH `0x19` 触发提前重认证；这是协议顺序违规，但状态机保持一致，不会造成内存损坏。
+- 延迟失败回调可能重复派发 connection-lost 事件：客户端在控制面任务排队期间断开时，失败回调与既有断连路径都可能触发生命周期事件。
+- `Authentication Method` 是客户端可控字符串，诊断日志需截断/去换行；当前未截断，生产接入自定义日志时需要额外防护。
+- Provider `close()` 在 EventLoop 终止边缘可能从其它线程调用，实现必须幂等、非阻塞，避免阻塞 Netty EventLoop 或重复释放。
+- 格式错误 `0x81` 已有网络用例覆盖；认证失败时 Will 不发布的网络断言仍为缺口，未在本阶段补齐。
 
 ## 13. 预计变更文件
 
@@ -387,3 +392,80 @@ public record ScramCredential(byte[] salt, int iterations,
 6. v3 与无 method 的 v5 路径完全回归通过。
 7. 既有 broker/client/cluster 测试全绿；基准 ≥ Phase E 基线 90%。
 8. README、路线图、设计文档与计划同步；残余风险记录完整。
+
+## 15. 实现结果
+
+### 15.1 实际提交
+
+Phase F 实现与测试提交共 22 个，位于 `e492d6f..f910538`（分支 `dev`，未推送）。`git log --oneline 4507636..HEAD` 共 29 个提交，其余 7 个为计划同步：
+
+```text
+e492d6f feat(v5): 增加增强认证 SPI 与注册表
+56b5d11 fix(v5): 收紧增强认证 SPI 契约
+9039317 feat(v5): 增加 SCRAM 凭据模型与存储
+098099d test(v5): 固化 SCRAM 派生向量与契约
+5ea9768 feat(v5): 增加 SCRAM-SHA-256 认证方法
+76f8a39 fix(v5): 稳定 SCRAM 假 verifier 盐值
+bbd5213 test(v5): 使用独立 nonce 验证假盐稳定性
+09817b4 fix(v5): 消除 SCRAM 假 verifier 时序侧信道
+7ba91aa fix(v5): 限制 SCRAM 输入并区分错误类型
+c3ac27d feat(v5): 增加增强认证状态机与卸载执行器
+e1eee82 fix(v5): 修复增强认证状态机会话所有权与超时
+0399c8d fix(v5): 收紧增强认证会话释放与指标语义
+1caa1a0 fix(v5): 收紧增强认证状态清理竞态与关闭路径
+ccc9a14 feat(v5): 装配增强认证上下文
+1e1e3f4 feat(v5): 解析增强认证属性并构造 AUTH 报文
+4228122 feat(v5): 增加增强认证接收守卫
+567d764 feat(v5): 接入 AUTH 报文处理
+989e7be feat(v5): 接入 CONNECT 增强认证流程
+3b90695 fix(v5): 将增强认证完成回调回投控制面
+74afa47 feat(v5): 接入增强认证重认证与指标
+711dc74 test(v5): 增加增强认证网络闭环测试
+f910538 test(v5): 补增强认证 0x81 网络用例
+```
+
+计划同步提交（仅调整计划/文档，不改变实现）：`a32f502`、`be0966b`、`8672a51`、`a3b2e06`、`a534557`、`7dfcad3`、`e621b83`。
+
+### 15.2 测试结果
+
+环境：`Darwin 27.2.0 arm64`（macOS 27.2.1）、OpenJDK `17.0.17` LTS（Corretto 17.0.17.10.1）、Maven `3.9.12`、Apple M1 Max（10 核）、`kern.ipc.somaxconn=128`。
+
+| 命令 | 结果 |
+| --- | --- |
+| `mvn -pl jmqx-broker test` | 562 run / 0 fail / 0 error / 98 skipped，BUILD SUCCESS（98 skipped 含 14 个增强认证网络用例默认跳过） |
+| `mvn -pl jmqx-broker -Djmqx.network.tests=true test` | 首轮 562 run / 0 fail / 1 error / 7 skipped：`Mqtt5EnhancedAuthTest.wrongPasswordReturnsNotAuthorized` 在 `start()` 绑定 `0.0.0.0:57402` 时抛 `ChannelBindException`；隔离复跑 `Mqtt5EnhancedAuthTest` 14/14 通过；整套重跑 562 run / 0 fail / 0 error / 7 skipped，BUILD SUCCESS |
+| `mvn -pl jmqx-broker -Djmqx.integration.tests=true test` | 562 run / 0 fail / 0 error / 92 skipped，BUILD SUCCESS（含 `MassiveConnectionTest` 与 `BrokerStressTest`；stress 601.066s、72038974 条、119852 msg/s、completed=true） |
+| `mvn -pl jmqx-client -am -Djmqx.integration.tests=true test` | broker 562 run / 0 fail / 0 error / 92 skipped；client 41 run / 0 fail / 0 error / 0 skipped；BUILD SUCCESS（stress 600.914s、71820806 条、119519 msg/s、completed=true） |
+| `mvn -pl jmqx-client -Dtest='*IT' test` | 39 run / 0 fail / 0 error / 4 skipped，BUILD SUCCESS（4 个跳过为需要第三方 Broker 的 `*ThirdPartyIT`） |
+| `mvn -pl jmqx-cluster test` | 22 run / 0 fail / 0 error / 9 skipped，BUILD SUCCESS |
+| `mvn -pl jmqx-cluster -Djmqx.integration.tests=true test` | 22 run / 1 failure / 2 errors / 0 skipped，BUILD FAILURE；`ClusterStressTest` 1/1（604.1s、125466 msg/s、completed=true）；失败为既有测试隔离问题：`BootstrapTest.clusterDispatcher01/02`（`namespace jmqx-cluster node node-1/2 is exist`）与 `MassiveConnectionTest.testMassiveConnectionsCluster`（`expected: <0> but was: <10000>`）；隔离复跑 `clusterDispatcher01/02` 2/2、`MassiveConnectionTest` 1/1 均通过，未修改测试阈值 |
+
+网络增强认证 `Mqtt5EnhancedAuthTest` 14/14：完整 SCRAM 握手、错误密码 `0x87`、失败不建会话、格式错误 `0x81`、未知方法 `0x8C`、有 data 无 method `0x82`、重认证成功、重认证期间非 AUTH `0x82`、CONNECT 认证期间非 AUTH `0x82`、重认证 method 不一致 `0x82`、失败不踢在线会话、超时 `0x87`、超轮次 `0x87`、v5 无 method 走既有密码认证。
+
+说明：首轮网络组的 `ChannelBindException` 是 macOS 随机端口绑定冲突（非断言失败），隔离复跑与整套重跑均通过，未修改任何测试阈值或断言。
+
+### 15.3 基准
+
+`MqttLoadBenchmarkTest`（QoS0、`subs=10`、`pubs=1`、`messages=5000`、`payload=32B`、`port=18830`，均为默认值）连续运行两组 3 次：
+
+第一组（紧接 broker/cluster 两个 600s 压测之后，15 分钟 load average 峰值约 37）：
+
+- 运行 1：6430 msg/s
+- 运行 2：5849 msg/s
+- 运行 3：6688 msg/s
+- **中位数：6430 msg/s**（Phase E 基线 7239 msg/s 的 **88.82%**，低于 90% 门槛 6516 msg/s）
+
+诊断第 4 次：5367 msg/s。
+
+第二组（压测残留负载衰减后重跑）：
+
+- 运行 1：6665 msg/s
+- 运行 2：7260 msg/s
+- 运行 3：6564 msg/s
+- **中位数：6665 msg/s**（Phase E 基线 7239 msg/s 的 **92.07%**，高于 90% 门槛 6516 msg/s；最好值 7260 为基线的 100.29%）
+
+排查结论：第一组低于门槛由运行环境短窗口调度噪声导致，未发现本阶段回退。`git diff HEAD` 仅文档变更，源码即 `f910538`；Phase F 对入站路径的唯一改动是 `MqttReceiveContext` 的增强认证守卫，正常连接 `enhancedAuthState` 为 null，每个报文只增加一次 `AtomicReference.get()` 与空判断，不进入 PUBLISH 分发/扇出热路径。测试期间 load average 12-19（10 核），Claude renderer 95%、WeChat 61%、WindowServer 43%、OrbStack 39%、Kimi 39%、Spotlight 20%+12% 等无关进程持续占用 CPU；基准测量窗口仅约 0.75s，对调度抖动敏感。未修改任何阈值或断言。
+
+### 15.4 残余风险
+
+本轮审查补充项已并入 §12：CONNACK 前 AUTH `0x19` 的提前重认证、延迟失败回调的重复 connection-lost、客户端可控 `Authentication Method` 日志需截断、EventLoop 终止边缘的 Provider `close()` 幂等/非阻塞要求、Will 失败不发布网络断言缺口。格式错误 `0x81` 网络用例已补；Will 失败不发布的网络断言仍为缺口，留待后续补齐。

@@ -67,7 +67,7 @@ jmqx-broker/README.md
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/auth/enhanced/AuthStepTest.java`
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/auth/enhanced/EnhancedAuthRegistryTest.java`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 `AuthStepTest`：
 
@@ -170,13 +170,13 @@ class EnhancedAuthRegistryTest {
 }
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `mvn -pl jmqx-broker -Dtest='AuthStepTest,EnhancedAuthRegistryTest' test`
 
 Expected: 编译失败（类型不存在）。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 `EnhancedAuthProvider`：
 
@@ -404,13 +404,13 @@ public final class EnhancedAuthRegistry {
 }
 ```
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `mvn -pl jmqx-broker -Dtest='AuthStepTest,EnhancedAuthRegistryTest' test`
 
 Expected: BUILD SUCCESS。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/auth/enhanced/ \
@@ -429,7 +429,7 @@ git commit -m "feat(v5): 增加增强认证 SPI 与注册表"
 - Create: `jmqx-broker/src/main/java/plus/jmqx/broker/auth/enhanced/impl/InMemoryScramCredentialStore.java`
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/auth/enhanced/ScramCredentialsTest.java`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```java
 package plus.jmqx.broker.auth.enhanced;
@@ -498,13 +498,13 @@ class ScramCredentialsTest {
 }
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `mvn -pl jmqx-broker -Dtest=ScramCredentialsTest test`
 
 Expected: 编译失败。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 `ScramCredential`：
 
@@ -751,13 +751,13 @@ public class InMemoryScramCredentialStore implements ScramCredentialStore {
 }
 ```
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `mvn -pl jmqx-broker -Dtest=ScramCredentialsTest test`
 
 Expected: BUILD SUCCESS。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/auth/enhanced/ScramCredential.java \
@@ -777,7 +777,7 @@ git commit -m "feat(v5): 增加 SCRAM 凭据模型与存储"
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/auth/enhanced/ScramTestSupport.java`
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/auth/enhanced/ScramSha256AuthProviderTest.java`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 `ScramTestSupport`：
 
@@ -1007,13 +1007,13 @@ class ScramSha256AuthProviderTest {
 }
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `mvn -pl jmqx-broker -Dtest=ScramSha256AuthProviderTest test`
 
 Expected: 编译失败。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 ```java
 package plus.jmqx.broker.auth.enhanced.impl;
@@ -1311,13 +1311,13 @@ public final class ScramSha256AuthProvider implements EnhancedAuthProvider {
 }
 ```
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `mvn -pl jmqx-broker -Dtest=ScramSha256AuthProviderTest test`
 
 Expected: BUILD SUCCESS。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/auth/enhanced/impl/ScramSha256AuthProvider.java \
@@ -1341,7 +1341,7 @@ git commit -m "feat(v5): 增加 SCRAM-SHA-256 认证方法"
 - Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/metrics/MetricsManager.java`（仅增强认证默认方法）
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/auth/enhanced/EnhancedAuthCoordinatorTest.java`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```java
 package plus.jmqx.broker.auth.enhanced;
@@ -1607,13 +1607,13 @@ class EnhancedAuthCoordinatorTest {
 
 **注意**：`EmbeddedChannel` 的 EventLoop 与主线程不同，`MqttConnection.write` 会正常入队；`writeAndClose` 的关闭监听可能需要 `channel.runPendingTasks()`。若断言不稳定，改为断言 outbound 最后一个报文为 DISCONNECT `0x82`，语义不得放宽。
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `mvn -pl jmqx-broker -Dtest=EnhancedAuthCoordinatorTest test`
 
 Expected: 编译失败。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 `EnhancedAuthCompletion`：
 
@@ -2267,13 +2267,13 @@ public final class EnhancedAuthCoordinator {
 - `close()` 开头调用 `clearEnhancedAuth();`。
 - 补 import `plus.jmqx.broker.auth.enhanced.EnhancedAuthState`。
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `mvn -pl jmqx-broker -Dtest=EnhancedAuthCoordinatorTest test`
 
 Expected: BUILD SUCCESS。若 `EmbeddedChannel` 关闭断言受异步影响，先 `channel.runPendingTasks()` 再断言；语义不得放宽。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/auth/enhanced/EnhancedAuthCompletion.java \
@@ -2300,7 +2300,7 @@ git commit -m "feat(v5): 增加增强认证状态机与卸载执行器"
 - Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/Bootstrap.java`
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/context/EnhancedAuthWiringTest.java`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 通过 `Bootstrap` 启动后从 `NamespaceContextHolder` 读取装配结果：
 
@@ -2397,13 +2397,13 @@ class EnhancedAuthWiringTest {
 }
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `mvn -pl jmqx-broker -Dtest=EnhancedAuthWiringTest test`
 
 Expected: 编译失败（方法/字段不存在）。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 `MqttConfiguration` 增加（Task 4 已提前加入；若已存在则跳过）：
 
@@ -2556,14 +2556,14 @@ Expected: 编译失败（方法/字段不存在）。
 ```
 - `start()` 在 `holder.setAuthManager(authManager);` 后：`holder.setEnhancedAuthProviders(enhancedAuthProviders);`
 
-- [ ] **Step 4: 运行测试与编译**
+- [x] **Step 4: 运行测试与编译**
 
 Run: `mvn -pl jmqx-broker -Dtest=EnhancedAuthWiringTest test`
 Run: `mvn -pl jmqx-broker -DskipTests test-compile`
 
 Expected: BUILD SUCCESS。所有 `ReceiveContext` 的测试 fake 需补 `getEnhancedAuthRegistry()`/`getEnhancedAuthExecutor()`（返回 null 即可），编译错误会逐一列出。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/MqttConfiguration.java \
@@ -2585,7 +2585,7 @@ git commit -m "feat(v5): 装配增强认证上下文"
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/message/impl/ConnectProcessorTest.java`
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/MqttMessageBuilderTest.java`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 `ConnectProcessorTest` 增加（并把现有 `new ConnectProcessor.ClientProperties(0, 65535, 0, false, true)` 改为 7 参并追加 `null, null`）：
 
@@ -2655,13 +2655,13 @@ git commit -m "feat(v5): 装配增强认证上下文"
     }
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `mvn -pl jmqx-broker -Dtest='ConnectProcessorTest,MqttMessageBuilderTest' test`
 
 Expected: 编译失败。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 `ClientProperties`：
 
@@ -2710,13 +2710,13 @@ Expected: 编译失败。
     }
 ```
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `mvn -pl jmqx-broker -Dtest='ConnectProcessorTest,MqttMessageBuilderTest' test`
 
 Expected: BUILD SUCCESS。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/impl/ConnectProcessor.java \
@@ -2734,7 +2734,7 @@ git commit -m "feat(v5): 解析增强认证属性并构造 AUTH 报文"
 - Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/context/MqttReceiveContext.java`
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/context/MqttReceiveContextAuthGuardTest.java`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```java
 package plus.jmqx.broker.mqtt.context;
@@ -2803,13 +2803,13 @@ class MqttReceiveContextAuthGuardTest {
 }
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `mvn -pl jmqx-broker -Dtest=MqttReceiveContextAuthGuardTest test`
 
 Expected: 编译失败。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 `MqttConnection`：Task 4 已加入 `enhancedAuthState` 字段、`get/setEnhancedAuthState` 与 `clearEnhancedAuth()`；本任务只确认存在，不再修改该文件。
 
@@ -2866,13 +2866,13 @@ Expected: 编译失败。
 ```
 - 补 import：`EnhancedAuthState`、`MqttMessageBuilder`（若未导入）、`MqttProperties`（已导入）。
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `mvn -pl jmqx-broker -Dtest=MqttReceiveContextAuthGuardTest test`
 
 Expected: BUILD SUCCESS。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/context/MqttReceiveContext.java \
@@ -2889,7 +2889,7 @@ git commit -m "feat(v5): 增加增强认证接收守卫"
 - Modify: `jmqx-broker/src/main/resources/META-INF/services/plus.jmqx.broker.mqtt.message.MessageProcessor`
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/message/impl/AuthProcessorTest.java`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```java
 package plus.jmqx.broker.mqtt.message.impl;
@@ -2979,13 +2979,13 @@ class AuthProcessorTest {
 }
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `mvn -pl jmqx-broker -Dtest=AuthProcessorTest test`
 
 Expected: 编译失败。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 ```java
 package plus.jmqx.broker.mqtt.message.impl;
@@ -3116,13 +3116,13 @@ public class AuthProcessor extends NamespceMessageProcessor<MqttMessage> {
 plus.jmqx.broker.mqtt.message.impl.AuthProcessor
 ```
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `mvn -pl jmqx-broker -Dtest=AuthProcessorTest test`
 
 Expected: BUILD SUCCESS。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/impl/AuthProcessor.java \
@@ -3139,7 +3139,7 @@ git commit -m "feat(v5): 接入 AUTH 报文处理"
 - Modify: `jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/impl/ConnectProcessor.java`
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/message/impl/ConnectProcessorEnhancedAuthTest.java`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 单元测试覆盖纯映射与属性判定；完整 CONNECT 成功/失败、会话不创建、CONNACK auth 属性由 Task 11 的网络用例覆盖（测试代码在 Task 11 中给出）：
 
@@ -3175,13 +3175,13 @@ Task 11 的网络用例必须覆盖以下端到端断言（代码见 Task 11）�
 - `failedAuthenticationDoesNotCreateSession`：CONNACK `0x87`，且 `SessionRegistry` 无该 clientId；
 - `successfulExchangeCreatesSessionAndConnAckCarriesAuthData`：CONNACK 成功且含 Method/Data。
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `mvn -pl jmqx-broker -Dtest=ConnectProcessorEnhancedAuthTest test`
 
 Expected: 失败/编译失败。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 在 `process` 中，`clientProperties == null` 校验与 `applyRequestInformationFlags` 之后加入：
 
@@ -3321,13 +3321,13 @@ Expected: 失败/编译失败。
 
 其余逻辑（Response Information 合并超限检查）不变；6 参 `successConnAck` 保留，现有测试无需改。
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `mvn -pl jmqx-broker -Dtest='ConnectProcessorEnhancedAuthTest,ConnectProcessorTest' test`
 
 Expected: BUILD SUCCESS。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/mqtt/message/impl/ConnectProcessor.java \
@@ -3345,7 +3345,7 @@ git commit -m "feat(v5): 接入 CONNECT 增强认证流程"
 - Modify: `jmqx-broker/README.md`
 - Test: `jmqx-broker/src/test/java/plus/jmqx/broker/auth/enhanced/EnhancedAuthReauthTest.java`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```java
 package plus.jmqx.broker.auth.enhanced;
@@ -3522,13 +3522,13 @@ class EnhancedAuthReauthTest {
 - 重认证成功由 `ReauthCompletion` 回 `AUTH 0x00`，不使用传入的初始 completion；初始 completion 只用于满足 `EnhancedAuthState` 构造。
 - `reauthRejectsSecondAuthWhileInFlight` 已由 Task 4 的 `pipelinedAuthWhileOffloadedIsProtocolError` 覆盖同一 `onAuth` 路径，本类不重复。
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `mvn -pl jmqx-broker -Dtest=EnhancedAuthReauthTest test`
 
 Expected: 失败（指标方法缺失/行为未覆盖）。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 - `EnhancedAuthCoordinator` 的重认证路径已在 Task 4 实现；本任务验证失败语义。若测试暴露 `ReauthCompletion.success` 取不到 method，使用构造时保存的 `method`（Task 4 已保存）。
 - `MetricsManager` 增加默认方法（Task 4 已提前加入；若已存在则跳过，只补验证）：
@@ -3590,13 +3590,13 @@ Expected: 失败（指标方法缺失/行为未覆盖）。
   - 生产凭据存储说明：默认 `InMemoryScramCredentialStore` 为空，需自行实现 `ScramCredentialStore`；
   - 限制说明：SCRAM 用户名按 UTF-8 原样比较，不做 SASLprep；不支持 channel binding（`SCRAM-SHA-256-PLUS`）。
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `mvn -pl jmqx-broker -Dtest='EnhancedAuthReauthTest,EnhancedAuthCoordinatorTest' test`
 
 Expected: BUILD SUCCESS。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add jmqx-broker/src/main/java/plus/jmqx/broker/auth/enhanced/EnhancedAuthCoordinator.java \
@@ -3615,7 +3615,7 @@ git commit -m "feat(v5): 接入增强认证重认证与指标"
 - Create: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/ScramTestClient.java`
 - Create: `jmqx-broker/src/test/java/plus/jmqx/broker/mqtt/Mqtt5EnhancedAuthTest.java`
 
-- [ ] **Step 1: 扩展 `RawMqttClient`**
+- [x] **Step 1: 扩展 `RawMqttClient`**
 
 ```java
     /**
@@ -3642,7 +3642,7 @@ git commit -m "feat(v5): 接入增强认证重认证与指标"
     }
 ```
 
-- [ ] **Step 2: 写 `ScramTestClient`**
+- [x] **Step 2: 写 `ScramTestClient`**
 
 ```java
 package plus.jmqx.broker.mqtt;
@@ -3700,7 +3700,7 @@ final class ScramTestClient {
 }
 ```
 
-- [ ] **Step 3: 写网络测试**
+- [x] **Step 3: 写网络测试**
 
 ```java
 package plus.jmqx.broker.mqtt;
@@ -4081,13 +4081,13 @@ class Mqtt5EnhancedAuthTest {
 - 读取 DISCONNECT 用 `awaitMessage`，断言 reason `0x82/0x87`。
 - 未知用户超时用例依赖假 verifier 返回 AUTH `0x18`；不得发送 malformed 数据，否则会立即 `0x81` 而不是超时。
 
-- [ ] **Step 4: 运行网络测试**
+- [x] **Step 4: 运行网络测试**
 
 Run: `mvn -pl jmqx-broker -Djmqx.network.tests=true -Dtest=Mqtt5EnhancedAuthTest test`
 
 Expected: 全部通过。失败时按 TDD 修复实现，不放宽断言。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add jmqx-broker/src/test/java/plus/jmqx/broker/support/RawMqttClient.java \
@@ -4106,7 +4106,7 @@ git commit -m "test(v5): 增加增强认证网络闭环测试"
 - Modify: `docs/superpowers/specs/2026-12-02-jmqx-mqtt5-roadmap-and-session-lifecycle-design.md`
 - Modify: 本计划文件
 
-- [ ] **Step 1: 全量回归**
+- [x] **Step 1: 全量回归**
 
 ```bash
 mvn -pl jmqx-broker test
@@ -4120,7 +4120,7 @@ mvn -pl jmqx-cluster -Djmqx.integration.tests=true test
 
 Expected: 全部通过（集群集成既有隔离问题按 Phase E 同样方式隔离复跑并记录，不修改阈值）。
 
-- [ ] **Step 2: 基准**
+- [x] **Step 2: 基准**
 
 ```bash
 mvn -pl jmqx-broker -Djmqx.benchmark.tests=true -Dtest=MqttLoadBenchmarkTest test
@@ -4128,13 +4128,13 @@ mvn -pl jmqx-broker -Djmqx.benchmark.tests=true -Dtest=MqttLoadBenchmarkTest tes
 
 连续 3 次，中位数 ≥ Phase E 基线 7239 msg/s 的 90%（≥6516 msg/s）。认证不在 PUBLISH 热路径，预期无回退。
 
-- [ ] **Step 3: 文档**
+- [x] **Step 3: 文档**
 
 - 设计文档状态改为 `已实现并通过验收（日期）`，追加“实现结果”：提交清单、测试数量、基准、残余风险。
 - 路线图 Phase F 行改为 ✅，状态行更新。
 - 本计划所有 `- [ ]` 改为 `- [x]`，末尾追加“实际提交”。
 
-- [ ] **Step 4: 提交文档**
+- [x] **Step 4: 提交文档**
 
 ```bash
 git add jmqx-broker/README.md \
@@ -4156,3 +4156,36 @@ git commit -m "docs(v5): Phase F 增强认证验收完成"
 6. v3 与无 Method 的 v5 路径回归通过。
 7. broker/client/cluster 全量回归通过；基准 ≥ Phase E 基线 90%。
 8. README、路线图、设计文档、计划同步完成。
+
+---
+
+## 实际提交
+
+Phase F 实现与测试提交 `e492d6f` 至 `f910538`（分支 `dev`，未推送），共 22 个：
+
+```text
+e492d6f feat(v5): 增加增强认证 SPI 与注册表
+56b5d11 fix(v5): 收紧增强认证 SPI 契约
+9039317 feat(v5): 增加 SCRAM 凭据模型与存储
+098099d test(v5): 固化 SCRAM 派生向量与契约
+5ea9768 feat(v5): 增加 SCRAM-SHA-256 认证方法
+76f8a39 fix(v5): 稳定 SCRAM 假 verifier 盐值
+bbd5213 test(v5): 使用独立 nonce 验证假盐稳定性
+09817b4 fix(v5): 消除 SCRAM 假 verifier 时序侧信道
+7ba91aa fix(v5): 限制 SCRAM 输入并区分错误类型
+c3ac27d feat(v5): 增加增强认证状态机与卸载执行器
+e1eee82 fix(v5): 修复增强认证状态机会话所有权与超时
+0399c8d fix(v5): 收紧增强认证会话释放与指标语义
+1caa1a0 fix(v5): 收紧增强认证状态清理竞态与关闭路径
+ccc9a14 feat(v5): 装配增强认证上下文
+1e1e3f4 feat(v5): 解析增强认证属性并构造 AUTH 报文
+4228122 feat(v5): 增加增强认证接收守卫
+567d764 feat(v5): 接入 AUTH 报文处理
+989e7be feat(v5): 接入 CONNECT 增强认证流程
+3b90695 fix(v5): 将增强认证完成回调回投控制面
+74afa47 feat(v5): 接入增强认证重认证与指标
+711dc74 test(v5): 增加增强认证网络闭环测试
+f910538 test(v5): 补增强认证 0x81 网络用例
+```
+
+计划同步提交（仅调整计划/文档，不改变实现）：`a32f502`、`be0966b`、`8672a51`、`a3b2e06`、`a534557`、`7dfcad3`、`e621b83`。
