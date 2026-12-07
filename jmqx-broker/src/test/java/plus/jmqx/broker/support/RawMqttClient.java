@@ -163,6 +163,29 @@ public final class RawMqttClient implements AutoCloseable {
         return (MqttConnAckMessage) awaitMessage(msg -> msg instanceof MqttConnAckMessage, timeout);
     }
 
+    /**
+     * 发送 AUTH 报文。
+     *
+     * @param reasonCode 原因码
+     * @param properties 属性
+     */
+    public void sendAuth(byte reasonCode, MqttProperties properties) {
+        writeAndFlush(MqttMessageBuilders.auth()
+                .reasonCode(reasonCode)
+                .properties(properties == null ? MqttProperties.NO_PROPERTIES : properties)
+                .build());
+    }
+
+    /**
+     * 等待 AUTH 报文。
+     *
+     * @param timeout 超时
+     * @return AUTH；超时返回 null
+     */
+    public MqttMessage awaitAuth(Duration timeout) {
+        return awaitMessage(msg -> msg.fixedHeader().messageType() == MqttMessageType.AUTH, timeout);
+    }
+
     public void ping() {
         writeAndFlush(MqttMessageBuilder.pingMessage());
         if (awaitMessage(msg -> msg.fixedHeader().messageType() == MqttMessageType.PINGRESP,
