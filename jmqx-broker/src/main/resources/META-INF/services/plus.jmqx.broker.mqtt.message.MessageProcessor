@@ -7,3 +7,4 @@ plus.jmqx.broker.mqtt.message.impl.SubscribeProcessor
 plus.jmqx.broker.mqtt.message.impl.SubscribeAckProcessor
 plus.jmqx.broker.mqtt.message.impl.UnsubscribeProcessor
 plus.jmqx.broker.mqtt.message.impl.UnsubscribeAckProcessor
+plus.jmqx.broker.mqtt.message.impl.AuthProcessor
