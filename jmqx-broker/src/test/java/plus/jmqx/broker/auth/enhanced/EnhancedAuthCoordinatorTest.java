@@ -10,12 +10,15 @@ import io.netty.handler.codec.mqtt.MqttProperties;
 import io.netty.handler.codec.mqtt.MqttReasonCodeAndPropertiesVariableHeader;
 import org.junit.jupiter.api.Test;
 import org.reactivestreams.Publisher;
+import plus.jmqx.broker.metrics.MetricsManagerHolder;
+import plus.jmqx.broker.metrics.impl.NoopMetricsManager;
 import plus.jmqx.broker.mqtt.MqttConfiguration;
 import plus.jmqx.broker.mqtt.channel.MqttConnection;
 import reactor.core.publisher.Mono;
 import reactor.netty.Connection;
 import reactor.netty.NettyOutbound;
 
+import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.Deque;
@@ -23,6 +26,7 @@ import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
@@ -33,6 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 class EnhancedAuthCoordinatorTest {
 
@@ -267,9 +272,12 @@ class EnhancedAuthCoordinatorTest {
         release.countDown();
         channel.runPendingTasks();
 
-        assertFalse(channel.isActive());
+        // CONNECT 阶段协议错误交由 ConnectProcessor 回 CONNACK，不写 DISCONNECT
+        assertTrue(completion.failure);
+        assertEquals((byte) 0x82, completion.reasonCode);
         assertFalse(completion.success);
-        assertFalse(completion.failure);
+        assertTrue(channel.isActive());
+        assertNull(channel.readOutbound());
     }
 
     @Test
@@ -285,6 +293,331 @@ class EnhancedAuthCoordinatorTest {
         assertTrue(completion.failure);
         assertEquals((byte) 0x87, completion.reasonCode);
         assertNull(channel.readOutbound());
+    }
+
+    @Test
+    void offloadStartClosedBeforeCallbackClosesSessionOnce() throws Exception {
+        EmbeddedChannel channel = new EmbeddedChannel();
+        MqttConnection connection = connection(channel);
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch closed = new CountDownLatch(1);
+        AtomicInteger closeCount = new AtomicInteger();
+        EnhancedAuthProvider provider = new EnhancedAuthProvider() {
+            @Override
+            public String method() {
+                return "M";
+            }
+
+            @Override
+            public EnhancedAuthSession start(EnhancedAuthContext context) {
+                return new EnhancedAuthSession() {
+                    @Override
+                    public AuthStep next(byte[] data) {
+                        entered.countDown();
+                        awaitQuietly(release);
+                        return AuthStep.cont(new byte[]{1});
+                    }
+
+                    @Override
+                    public void close() {
+                        closeCount.incrementAndGet();
+                        closed.countDown();
+                    }
+                };
+            }
+
+            @Override
+            public boolean requiresOffload() {
+                return true;
+            }
+        };
+        TestCompletion completion = new TestCompletion();
+        EnhancedAuthCoordinator coordinator = coordinator(config(30, 10), provider);
+
+        coordinator.startConnect(connection, "M", new byte[0], "client", "user", completion);
+        assertTrue(entered.await(3, TimeUnit.SECONDS));
+        connection.clearEnhancedAuth();
+        release.countDown();
+
+        assertTrue(closed.await(3, TimeUnit.SECONDS));
+        channel.runPendingTasks();
+        assertEquals(1, closeCount.get());
+        assertNull(connection.getEnhancedAuthState());
+        assertFalse(completion.success);
+        assertFalse(completion.failure);
+    }
+
+    @Test
+    void clientAuthCancelsWaitTimeout() throws Exception {
+        EmbeddedChannel channel = new EmbeddedChannel();
+        MqttConnection connection = connection(channel);
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger calls = new AtomicInteger();
+        EnhancedAuthProvider provider = new EnhancedAuthProvider() {
+            @Override
+            public String method() {
+                return "M";
+            }
+
+            @Override
+            public EnhancedAuthSession start(EnhancedAuthContext context) {
+                return data -> {
+                    if (calls.incrementAndGet() == 1) {
+                        return AuthStep.cont(new byte[]{1});
+                    }
+                    entered.countDown();
+                    awaitQuietly(release);
+                    return AuthStep.success(new byte[]{2});
+                };
+            }
+
+            @Override
+            public boolean requiresOffload() {
+                return true;
+            }
+        };
+        TestCompletion completion = new TestCompletion();
+        EnhancedAuthCoordinator coordinator = coordinator(config(1, 10), provider);
+
+        coordinator.startConnect(connection, "M", new byte[0], "client", "user", completion);
+        awaitAuth(channel);
+        // 等待首轮超时调度完成后再投递客户端 AUTH
+        awaitTimeoutScheduled(connection.getEnhancedAuthState());
+        coordinator.onAuth(connection, (byte) 0x18, properties("M", "x"));
+        assertTrue(entered.await(3, TimeUnit.SECONDS));
+
+        // 客户端已回复 AUTH，旧计时器必须取消；Provider 执行期间不得超时
+        channel.advanceTimeBy(2, TimeUnit.SECONDS);
+        channel.runScheduledPendingTasks();
+        assertFalse(completion.failure);
+        assertNotNull(connection.getEnhancedAuthState());
+
+        release.countDown();
+        assertTrue(completion.await(3, TimeUnit.SECONDS));
+        assertTrue(completion.success);
+    }
+
+    @Test
+    void closeDuringWaitClearsStateAndClosesSession() {
+        EmbeddedChannel channel = new EmbeddedChannel();
+        MqttConnection connection = connection(channel);
+        TrackingProvider provider = new TrackingProvider(AuthStep.cont(new byte[]{1}));
+        TestCompletion completion = new TestCompletion();
+        EnhancedAuthCoordinator coordinator = coordinator(config(30, 10), provider);
+
+        coordinator.startConnect(connection, "M", new byte[0], "client", "user", completion);
+        readAuth(channel);
+        EnhancedAuthState state = connection.getEnhancedAuthState();
+        assertNotNull(state);
+
+        connection.close();
+        connection.clearEnhancedAuth();
+
+        assertNull(connection.getEnhancedAuthState());
+        assertEquals(1, provider.closeCount());
+        assertNull(state.timeoutTask());
+        assertFalse(channel.isActive());
+        channel.advanceTimeBy(2, TimeUnit.SECONDS);
+        channel.runScheduledPendingTasks();
+        assertFalse(completion.failure);
+    }
+
+    @Test
+    void connectProtocolErrorInvokesCompletionFailure82() {
+        EmbeddedChannel channel = new EmbeddedChannel();
+        MqttConnection connection = connection(channel);
+        TrackingProvider provider = new TrackingProvider(AuthStep.cont(new byte[]{1}));
+        TestCompletion completion = new TestCompletion();
+        EnhancedAuthCoordinator coordinator = coordinator(config(30, 10), provider);
+
+        coordinator.startConnect(connection, "M", new byte[0], "client", "user", completion);
+        readAuth(channel);
+        EnhancedAuthState state = connection.getEnhancedAuthState();
+        assertNotNull(state);
+
+        coordinator.onAuth(connection, (byte) 0x00, MqttProperties.NO_PROPERTIES);
+
+        assertTrue(completion.failure);
+        assertEquals((byte) 0x82, completion.reasonCode);
+        assertNull(connection.getEnhancedAuthState());
+        assertEquals(1, provider.closeCount());
+        assertNull(state.timeoutTask());
+        assertTrue(channel.isActive());
+        assertNull(channel.readOutbound());
+    }
+
+    @Test
+    void reauthSuccessMetricsAreNotDoubleCounted() throws Exception {
+        CountingMetrics metrics = new CountingMetrics();
+        withMetrics(metrics, () -> {
+            EmbeddedChannel channel = new EmbeddedChannel();
+            MqttConnection connection = connection(channel);
+            TestCompletion completion = new TestCompletion();
+            TrackingProvider provider = new TrackingProvider(
+                    AuthStep.success(new byte[]{1}), AuthStep.success(new byte[]{2}));
+            EnhancedAuthCoordinator coordinator = coordinator(config(30, 10), provider);
+
+            coordinator.startConnect(connection, "M", new byte[0], "client", "user", completion);
+            assertTrue(completion.success);
+            assertEquals(1, metrics.enhancedAuthSucceeded);
+
+            coordinator.startReauth(connection, null, new byte[0]);
+            MqttMessage auth = readAuth(channel);
+            assertEquals((byte) 0x00,
+                    ((MqttReasonCodeAndPropertiesVariableHeader) auth.variableHeader()).reasonCode());
+            assertEquals(1, metrics.reauthSucceeded);
+            assertEquals(0, metrics.reauthFailed);
+            assertEquals(1, metrics.enhancedAuthSucceeded);
+        });
+    }
+
+    @Test
+    void reauthFailureMetricsAreNotDoubleCounted() throws Exception {
+        CountingMetrics metrics = new CountingMetrics();
+        withMetrics(metrics, () -> {
+            EmbeddedChannel channel = new EmbeddedChannel();
+            MqttConnection connection = connection(channel);
+            TestCompletion completion = new TestCompletion();
+            TrackingProvider provider = new TrackingProvider(
+                    AuthStep.success(new byte[]{1}), AuthStep.failure((byte) 0x87));
+            EnhancedAuthCoordinator coordinator = coordinator(config(30, 10), provider);
+
+            coordinator.startConnect(connection, "M", new byte[0], "client", "user", completion);
+            assertTrue(completion.success);
+            assertEquals(1, metrics.enhancedAuthSucceeded);
+
+            coordinator.startReauth(connection, null, new byte[0]);
+
+            assertEquals(1, metrics.reauthFailed);
+            assertEquals(0, metrics.reauthSucceeded);
+            assertEquals(0, metrics.enhancedAuthFailed);
+            assertNull(connection.getEnhancedAuthState());
+            MqttMessage disconnect = channel.readOutbound();
+            assertNotNull(disconnect);
+            assertEquals(MqttMessageType.DISCONNECT, disconnect.fixedHeader().messageType());
+        });
+    }
+
+    private static MqttMessage awaitAuth(EmbeddedChannel channel) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+        while (System.nanoTime() < deadline) {
+            MqttMessage message = channel.readOutbound();
+            if (message != null) {
+                assertEquals(MqttMessageType.AUTH, message.fixedHeader().messageType());
+                return message;
+            }
+            Thread.sleep(10);
+        }
+        fail("expected AUTH outbound");
+        return null;
+    }
+
+    private static void awaitQuietly(CountDownLatch latch) {
+        try {
+            latch.await(3, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static void awaitTimeoutScheduled(EnhancedAuthState state) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+        while (System.nanoTime() < deadline) {
+            if (state != null && state.timeoutTask() != null) {
+                return;
+            }
+            Thread.sleep(10);
+        }
+        fail("expected enhanced auth timeout scheduled");
+    }
+
+    private static void withMetrics(CountingMetrics metrics, MetricsTestBody body) throws Exception {
+        Field field = MetricsManagerHolder.class.getDeclaredField("instance");
+        field.setAccessible(true);
+        Object previous = field.get(null);
+        field.set(null, metrics);
+        try {
+            body.run();
+        } finally {
+            field.set(null, previous);
+        }
+    }
+
+    @FunctionalInterface
+    private interface MetricsTestBody {
+        void run() throws Exception;
+    }
+
+    private static final class TrackingProvider implements EnhancedAuthProvider {
+        private final Deque<AuthStep> steps = new ArrayDeque<>();
+        private final AtomicInteger closeCount = new AtomicInteger();
+        private final CountDownLatch closed = new CountDownLatch(1);
+
+        private TrackingProvider(AuthStep... steps) {
+            this.steps.addAll(List.of(steps));
+        }
+
+        @Override
+        public String method() {
+            return "M";
+        }
+
+        @Override
+        public EnhancedAuthSession start(EnhancedAuthContext context) {
+            return new EnhancedAuthSession() {
+                @Override
+                public AuthStep next(byte[] data) {
+                    synchronized (steps) {
+                        return steps.isEmpty()
+                                ? AuthStep.failure((byte) 0x87) : steps.poll();
+                    }
+                }
+
+                @Override
+                public void close() {
+                    closeCount.incrementAndGet();
+                    closed.countDown();
+                }
+            };
+        }
+
+        private int closeCount() {
+            return closeCount.get();
+        }
+
+        @SuppressWarnings("unused")
+        private boolean awaitClosed(long timeout, TimeUnit unit) throws InterruptedException {
+            return closed.await(timeout, unit);
+        }
+    }
+
+    private static final class CountingMetrics extends NoopMetricsManager {
+        private int enhancedAuthSucceeded;
+        private int enhancedAuthFailed;
+        private int reauthSucceeded;
+        private int reauthFailed;
+
+        @Override
+        public void recordEnhancedAuthSucceeded() {
+            enhancedAuthSucceeded++;
+        }
+
+        @Override
+        public void recordEnhancedAuthFailed() {
+            enhancedAuthFailed++;
+        }
+
+        @Override
+        public void recordReauthSucceeded() {
+            reauthSucceeded++;
+        }
+
+        @Override
+        public void recordReauthFailed() {
+            reauthFailed++;
+        }
     }
 
     private static final class ScriptedProvider implements EnhancedAuthProvider {

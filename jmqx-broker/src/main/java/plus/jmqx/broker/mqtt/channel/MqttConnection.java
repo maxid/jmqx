@@ -37,6 +37,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 /**
@@ -60,7 +61,8 @@ public class MqttConnection {
     private final AtomicBoolean    connectReserved = new AtomicBoolean(false);
 
     /** 连接级增强认证状态；null 表示未使用增强认证 */
-    private volatile EnhancedAuthState enhancedAuthState;
+    @Getter(AccessLevel.NONE)
+    private final AtomicReference<EnhancedAuthState> enhancedAuthState = new AtomicReference<>();
 
     /** 客户端声明的最大报文长度，用于约束服务端发往客户端的 PUBLISH（0=未声明/不限制） */
     private volatile int           clientMaximumPacketSize;
@@ -141,6 +143,9 @@ public class MqttConnection {
     public static MqttConnection init(Connection connection, TimeAckManager timeAckManager) {
         MqttConnection mqttConnection = new MqttConnection(connection, timeAckManager);
         mqttConnection.session = MqttSession.placeholder(mqttConnection, timeAckManager);
+        if (connection != null) {
+            connection.onDispose(mqttConnection::clearEnhancedAuth);
+        }
         return mqttConnection;
     }
 
@@ -159,7 +164,7 @@ public class MqttConnection {
      * @return 状态；未使用增强认证返回 null
      */
     public EnhancedAuthState getEnhancedAuthState() {
-        return enhancedAuthState;
+        return enhancedAuthState.get();
     }
 
     /**
@@ -168,15 +173,15 @@ public class MqttConnection {
      * @param state 状态
      */
     public void setEnhancedAuthState(EnhancedAuthState state) {
-        this.enhancedAuthState = state;
+        this.enhancedAuthState.set(state);
     }
 
     /**
      * 关闭连接时清理增强认证会话与超时任务。
+     * <p>使用 getAndSet 保证并发/重复调用时状态只被取出一次，避免重复关闭。</p>
      */
     public void clearEnhancedAuth() {
-        EnhancedAuthState state = this.enhancedAuthState;
-        this.enhancedAuthState = null;
+        EnhancedAuthState state = this.enhancedAuthState.getAndSet(null);
         if (state != null) {
             state.closeSession();
         }

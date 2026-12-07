@@ -19,11 +19,12 @@ public final class EnhancedAuthState {
     private final EnhancedAuthCompletion completion;
     private final String clientId;
     private final String username;
-    private EnhancedAuthSession session;
-    private Phase phase;
+    private volatile EnhancedAuthSession session;
+    private volatile Phase phase;
     private int rounds;
-    private boolean inFlight;
-    private ScheduledFuture<?> timeoutTask;
+    private volatile boolean inFlight;
+    private volatile boolean closeDeferred;
+    private volatile ScheduledFuture<?> timeoutTask;
 
     public EnhancedAuthState(String method, EnhancedAuthProvider provider,
                              EnhancedAuthCompletion completion, Phase phase,
@@ -98,27 +99,42 @@ public final class EnhancedAuthState {
 
     /**
      * 释放 Provider 会话与超时任务，保留状态对象。
+     * <p>幂等：会话引用先置空再关闭，重复调用不会重复关闭。</p>
      */
     public void releaseSession() {
-        if (session != null) {
+        closeDeferred = false;
+        cancelTimeoutTask();
+        EnhancedAuthSession current = session;
+        session = null;
+        if (current != null) {
             try {
-                session.close();
+                current.close();
             } catch (RuntimeException ignored) {
                 // 会话释放为 best-effort
             }
-            session = null;
-        }
-        if (timeoutTask != null) {
-            timeoutTask.cancel(false);
-            timeoutTask = null;
         }
     }
 
     /**
      * 终止状态机。
+     * <p>若 Provider 调用仍在卸载线程中执行，延迟会话关闭到回调线程，
+     * 保证会话的发布与关闭都发生在连接 EventLoop 上。</p>
      */
     public void closeSession() {
-        releaseSession();
         phase = Phase.CLOSED;
+        cancelTimeoutTask();
+        if (inFlight) {
+            closeDeferred = true;
+            return;
+        }
+        releaseSession();
+    }
+
+    private void cancelTimeoutTask() {
+        ScheduledFuture<?> task = timeoutTask;
+        timeoutTask = null;
+        if (task != null) {
+            task.cancel(false);
+        }
     }
 }

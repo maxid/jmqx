@@ -231,6 +231,20 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
         }
     }
 
+    /**
+     * 增强认证失败原因码映射到 CONNACK。
+     *
+     * @param reasonCode 0x81、0x82 或 0x87
+     * @return CONNACK 返回码
+     */
+    static MqttConnectReturnCode authFailureCode(byte reasonCode) {
+        return switch (reasonCode & 0xFF) {
+            case 0x81 -> MqttConnectReturnCode.CONNECTION_REFUSED_MALFORMED_PACKET;
+            case 0x82 -> MqttConnectReturnCode.CONNECTION_REFUSED_PROTOCOL_ERROR;
+            default -> MqttConnectReturnCode.CONNECTION_REFUSED_NOT_AUTHORIZED_5;
+        };
+    }
+
     private void afterAuthenticated(MqttConnectMessage message, MqttSession placeholder, MqttConnection source,
                                     MqttReceiveContext context, MqttConnectVariableHeader header,
                                     MqttConnectPayload payload, String clientId, String assignedClientId,

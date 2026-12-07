@@ -18,7 +18,7 @@ public interface EnhancedAuthCompletion {
     /**
      * 认证失败。
      *
-     * @param reasonCode 0x81 或 0x87
+     * @param reasonCode 0x81（Malformed Packet）、0x82（Protocol Error）或 0x87（Not Authorized）
      */
     void failure(byte reasonCode);
 }

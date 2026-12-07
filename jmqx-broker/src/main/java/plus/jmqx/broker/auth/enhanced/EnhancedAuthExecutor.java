@@ -1,5 +1,6 @@
 package plus.jmqx.broker.auth.enhanced;
 
+import lombok.extern.slf4j.Slf4j;
 import plus.jmqx.broker.concurrent.OffloadExecutor;
 import plus.jmqx.broker.config.Configuration;
 
@@ -12,6 +13,7 @@ import java.util.function.Supplier;
  * @author maxid
  * @since 2026/12/6
  */
+@Slf4j
 public final class EnhancedAuthExecutor {
 
     private static final int DEFAULT_THREADS = Math.max(Runtime.getRuntime().availableProcessors() * 4, 16);
@@ -46,8 +48,10 @@ public final class EnhancedAuthExecutor {
             try {
                 return task.get();
             } catch (IllegalArgumentException e) {
+                log.warn("enhanced auth provider rejected input: {}", e.getClass().getName());
                 return AuthStep.failure((byte) 0x81);
             } catch (RuntimeException e) {
+                log.warn("enhanced auth provider failed: {}", e.getClass().getName());
                 return AuthStep.failure((byte) 0x87);
             }
         };
