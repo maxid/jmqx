@@ -37,6 +37,20 @@ final class ScramTestClient {
         return withoutProof + ",p=" + Base64.getEncoder().encodeToString(proof);
     }
 
+    /**
+     * 计算服务端最终签名（server-final 的 v=），用于校验 CONNACK 完整性。
+     */
+    static String serverSignature(String clientFirst, String serverFirst, String password,
+                                  byte[] salt, int iterations) {
+        String combined = attribute(serverFirst, "r");
+        String bare = clientFirst.substring(clientFirst.indexOf(",,") + 2);
+        String withoutProof = "c=biws,r=" + combined;
+        String authMessage = bare + "," + serverFirst + "," + withoutProof;
+        byte[] salted = ScramCredentials.saltedPassword(password, salt, iterations);
+        byte[] serverKey = ScramCredentials.hmac(salted, "Server Key");
+        return Base64.getEncoder().encodeToString(ScramCredentials.hmac(serverKey, authMessage));
+    }
+
     static String attribute(String message, String name) {
         for (String part : message.split(",", -1)) {
             int eq = part.indexOf('=');

@@ -119,6 +119,9 @@ class Mqtt5EnhancedAuthTest {
                 .getProperty(MqttProperties.MqttPropertyType.AUTHENTICATION_DATA.value()).value();
         assertNotNull(serverFinal);
         assertTrue(serverFinal.length > 0);
+        // 校验服务端签名，证明完整 SCRAM 交换而非仅 CONNACK 成功
+        assertEquals(ScramTestClient.serverSignature(clientFirst, serverFirst, PASSWORD, SALT, 4096),
+                ScramTestClient.attribute(ScramTestClient.utf8(serverFinal), "v"));
     }
 
     private static Bootstrap scramBootstrap(MqttConfiguration config) throws Exception {
@@ -195,6 +198,25 @@ class Mqtt5EnhancedAuthTest {
             assertEquals(MqttConnectReturnCode.CONNECTION_REFUSED_NOT_AUTHORIZED_5,
                     ack.variableHeader().connectReturnCode());
             assertNull(context(config).getSessionRegistry().get("not-created"));
+        } finally {
+            bootstrap.shutdown();
+        }
+    }
+
+    @Test
+    void malformedAuthenticationDataReturnsMalformedPacket() throws Exception {
+        int port = randomPort();
+        Bootstrap bootstrap = scramBootstrap(port);
+        try (RawMqttClient client = new RawMqttClient(port)) {
+            client.open();
+            // 合法 MQTT 属性、非法 SCRAM client-first（缺 gs2 头/逗号），provider 返回 0x81
+            client.sendConnect(MqttVersion.MQTT_5, "bad", USER, true, 0, null,
+                    authProperties(ScramSha256AuthProvider.METHOD,
+                            "not-a-scram-client-first".getBytes(StandardCharsets.UTF_8)));
+            MqttConnAckMessage ack = client.awaitConnAck(TIMEOUT);
+            assertNotNull(ack);
+            assertEquals(MqttConnectReturnCode.CONNECTION_REFUSED_MALFORMED_PACKET,
+                    ack.variableHeader().connectReturnCode());
         } finally {
             bootstrap.shutdown();
         }
