@@ -10,6 +10,9 @@ import plus.jmqx.broker.acl.AclManager;
 import plus.jmqx.broker.acl.impl.DefaultAclManager;
 import plus.jmqx.broker.auth.AuthExecutor;
 import plus.jmqx.broker.auth.AuthManager;
+import plus.jmqx.broker.auth.enhanced.EnhancedAuthExecutor;
+import plus.jmqx.broker.auth.enhanced.EnhancedAuthProvider;
+import plus.jmqx.broker.auth.enhanced.EnhancedAuthRegistry;
 import plus.jmqx.broker.auth.impl.DefaultAuthManager;
 import plus.jmqx.broker.cluster.ClusterRegistry;
 import plus.jmqx.broker.cluster.impl.DefaultClusterRegistry;
@@ -40,6 +43,7 @@ import plus.jmqx.broker.mqtt.session.SessionManager;
 import plus.jmqx.broker.mqtt.transport.Transport;
 import reactor.netty.resources.LoopResources;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
@@ -124,6 +128,14 @@ public abstract class AbstractReceiveContext<T extends Configuration> implements
      */
     private final AuthExecutor         authExecutor;
     /**
+     * 增强认证 Provider 注册表
+     */
+    private final EnhancedAuthRegistry   enhancedAuthRegistry;
+    /**
+     * 增强认证卸载执行器
+     */
+    private final EnhancedAuthExecutor   enhancedAuthExecutor;
+    /**
      * 会话生命周期管理
      */
     private final SessionManager       sessionManager;
@@ -155,6 +167,9 @@ public abstract class AbstractReceiveContext<T extends Configuration> implements
         this.aclExecutor = aclExecutor();
         this.authManager = authManager();
         this.authExecutor = authExecutor();
+        this.enhancedAuthRegistry = enhancedAuthRegistry();
+        this.enhancedAuthExecutor = new EnhancedAuthExecutor(configuration,
+                enhancedAuthTimeoutSeconds());
         this.sessionManager = sessionManager();
     }
 
@@ -335,6 +350,30 @@ public abstract class AbstractReceiveContext<T extends Configuration> implements
     }
 
     /**
+     * 创建增强认证注册表
+     *
+     * @return 注册表
+     */
+    private EnhancedAuthRegistry enhancedAuthRegistry() {
+        List<EnhancedAuthProvider> providers = contextHolder().getEnhancedAuthProviders();
+        return providers == null ? EnhancedAuthRegistry.load() : new EnhancedAuthRegistry(providers);
+    }
+
+    /**
+     * 增强认证超时秒数
+     *
+     * @return 超时秒数
+     */
+    private int enhancedAuthTimeoutSeconds() {
+        if (configuration instanceof MqttConfiguration mqttConfig
+                && mqttConfig.getEnhancedAuthTimeoutSeconds() != null
+                && mqttConfig.getEnhancedAuthTimeoutSeconds() > 0) {
+            return (int) Math.min(mqttConfig.getEnhancedAuthTimeoutSeconds(), Integer.MAX_VALUE);
+        }
+        return 30;
+    }
+
+    /**
      * 创建会话生命周期管理
      *
      * @return 会话管理器
@@ -395,6 +434,11 @@ public abstract class AbstractReceiveContext<T extends Configuration> implements
         runQuietly("auth executor shutdown", () -> {
             if (authExecutor != null) {
                 authExecutor.shutdown();
+            }
+        });
+        runQuietly("enhanced auth executor shutdown", () -> {
+            if (enhancedAuthExecutor != null) {
+                enhancedAuthExecutor.shutdown();
             }
         });
         runQuietly("acl executor shutdown", () -> {

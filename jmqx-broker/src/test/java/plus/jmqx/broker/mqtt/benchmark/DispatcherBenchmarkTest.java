@@ -8,6 +8,8 @@ import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import io.netty.handler.codec.mqtt.MqttPublishVariableHeader;
 import io.netty.handler.codec.mqtt.MqttQoS;
 import org.junit.jupiter.api.Test;
+import plus.jmqx.broker.auth.enhanced.EnhancedAuthExecutor;
+import plus.jmqx.broker.auth.enhanced.EnhancedAuthRegistry;
 import plus.jmqx.broker.config.Configuration;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
 import plus.jmqx.broker.mqtt.context.ReceiveContext;
@@ -535,6 +537,16 @@ class DispatcherBenchmarkTest {
          */
         @Override
         public plus.jmqx.broker.auth.AuthExecutor getAuthExecutor() {
+            return null;
+        }
+
+        @Override
+        public EnhancedAuthRegistry getEnhancedAuthRegistry() {
+            return null;
+        }
+
+        @Override
+        public EnhancedAuthExecutor getEnhancedAuthExecutor() {
             return null;
         }
 

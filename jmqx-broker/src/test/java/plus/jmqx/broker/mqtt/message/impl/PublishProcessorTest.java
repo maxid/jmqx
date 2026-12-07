@@ -20,6 +20,8 @@ import org.reactivestreams.Publisher;
 import plus.jmqx.broker.acl.AclAction;
 import plus.jmqx.broker.acl.AclExecutor;
 import plus.jmqx.broker.acl.AclManager;
+import plus.jmqx.broker.auth.enhanced.EnhancedAuthExecutor;
+import plus.jmqx.broker.auth.enhanced.EnhancedAuthRegistry;
 import plus.jmqx.broker.cluster.ClusterMessage;
 import plus.jmqx.broker.cluster.ClusterNode;
 import plus.jmqx.broker.cluster.ClusterRegistry;
@@ -1079,6 +1081,16 @@ class PublishProcessorTest {
         }
 
         @Override
+        public EnhancedAuthRegistry getEnhancedAuthRegistry() {
+            return null;
+        }
+
+        @Override
+        public EnhancedAuthExecutor getEnhancedAuthExecutor() {
+            return null;
+        }
+
+        @Override
         public void dispatch(Consumer<plus.jmqx.broker.mqtt.message.dispatch.PlatformDispatcher> consumer) {
         }
 
@@ -1229,6 +1241,16 @@ class PublishProcessorTest {
 
         @Override
         public plus.jmqx.broker.auth.AuthExecutor getAuthExecutor() {
+            return null;
+        }
+
+        @Override
+        public EnhancedAuthRegistry getEnhancedAuthRegistry() {
+            return null;
+        }
+
+        @Override
+        public EnhancedAuthExecutor getEnhancedAuthExecutor() {
             return null;
         }
 

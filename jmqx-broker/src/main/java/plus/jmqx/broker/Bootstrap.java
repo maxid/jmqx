@@ -4,6 +4,7 @@ import lombok.ToString;
 import lombok.extern.slf4j.Slf4j;
 import plus.jmqx.broker.acl.AclManager;
 import plus.jmqx.broker.auth.AuthManager;
+import plus.jmqx.broker.auth.enhanced.EnhancedAuthProvider;
 import plus.jmqx.broker.concurrent.SchedulerTasks;
 import plus.jmqx.broker.mqtt.MqttConfiguration;
 import plus.jmqx.broker.mqtt.context.ContextHolder;
@@ -36,6 +37,7 @@ public class Bootstrap {
     private final        AclManager         aclManager;
     private final        AuthManager        authManager;
     private final        PlatformDispatcher platformDispatcher;
+    private final        List<EnhancedAuthProvider> enhancedAuthProviders;
     private volatile     ContextHolder      holder;
 
     /**
@@ -48,10 +50,49 @@ public class Bootstrap {
      */
     public Bootstrap(MqttConfiguration config, AclManager aclManager,
                      AuthManager authManager, PlatformDispatcher platformDispatcher) {
+        this(config, aclManager, authManager, platformDispatcher, null);
+    }
+
+    /**
+     * 创建服务入口（显式增强认证 Provider）
+     *
+     * @param config                MQTT 配置
+     * @param aclManager            ACL 管理器
+     * @param authManager           鉴权管理器
+     * @param platformDispatcher    平台分发器
+     * @param enhancedAuthProviders 增强认证 Provider 列表；null 表示 SPI 发现
+     */
+    public Bootstrap(MqttConfiguration config, AclManager aclManager,
+                     AuthManager authManager, PlatformDispatcher platformDispatcher,
+                     List<EnhancedAuthProvider> enhancedAuthProviders) {
         this.config = config;
         this.aclManager = aclManager;
         this.authManager = authManager;
         this.platformDispatcher = platformDispatcher;
+        this.enhancedAuthProviders = enhancedAuthProviders;
+    }
+
+    /**
+     * 创建服务入口（配置 + Provider 列表）
+     *
+     * @param config                MQTT 配置
+     * @param enhancedAuthProviders 增强认证 Provider 列表
+     */
+    public Bootstrap(MqttConfiguration config,
+                     List<EnhancedAuthProvider> enhancedAuthProviders) {
+        this(config, null, null, null, enhancedAuthProviders);
+    }
+
+    /**
+     * 创建服务入口（配置 + 鉴权 + Provider 列表）
+     *
+     * @param config                MQTT 配置
+     * @param authManager           鉴权管理器
+     * @param enhancedAuthProviders 增强认证 Provider 列表
+     */
+    public Bootstrap(MqttConfiguration config, AuthManager authManager,
+                     List<EnhancedAuthProvider> enhancedAuthProviders) {
+        this(config, null, authManager, null, enhancedAuthProviders);
     }
 
     /**
@@ -115,6 +156,7 @@ public class Bootstrap {
         this.holder = holder;
         holder.setAclManager(aclManager);
         holder.setAuthManager(authManager);
+        holder.setEnhancedAuthProviders(enhancedAuthProviders);
         int dispatchThreads = SchedulerTasks.resolveSize(
                 config.getDispatchThreadSize(), config.getBusinessThreadSize());
         int dispatchQueue = SchedulerTasks.resolveSize(

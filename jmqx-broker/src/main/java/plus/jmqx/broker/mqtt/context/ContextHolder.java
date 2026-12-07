@@ -4,8 +4,11 @@ import lombok.Builder;
 import lombok.Data;
 import plus.jmqx.broker.acl.AclManager;
 import plus.jmqx.broker.auth.AuthManager;
+import plus.jmqx.broker.auth.enhanced.EnhancedAuthProvider;
 import plus.jmqx.broker.mqtt.message.dispatch.PlatformDispatcher;
 import reactor.core.scheduler.Scheduler;
+
+import java.util.List;
 
 /**
  * 全局上下文工具
@@ -33,6 +36,10 @@ public final class ContextHolder {
      * MQTT 生命周开放接口
      */
     private PlatformDispatcher platformDispatcher;
+    /**
+     * 增强认证 Provider 列表；null 表示通过 SPI 自动发现
+     */
+    private List<EnhancedAuthProvider> enhancedAuthProviders;
     /**
      * 平台生命周期回调调度器（阻塞友好，boundedElastic）
      */

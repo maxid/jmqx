@@ -6,6 +6,8 @@ import io.netty.handler.codec.mqtt.MqttSubscriptionOption;
 import io.netty.handler.codec.mqtt.MqttUnsubscribeMessage;
 import io.netty.handler.codec.mqtt.MqttVersion;
 import org.junit.jupiter.api.Test;
+import plus.jmqx.broker.auth.enhanced.EnhancedAuthExecutor;
+import plus.jmqx.broker.auth.enhanced.EnhancedAuthRegistry;
 import plus.jmqx.broker.cluster.ClusterMessage;
 import plus.jmqx.broker.cluster.ClusterRegistry;
 import plus.jmqx.broker.cluster.impl.DefaultClusterRegistry;
@@ -317,6 +319,16 @@ class UnsubscribeProcessorTest {
 
         @Override
         public plus.jmqx.broker.auth.AuthExecutor getAuthExecutor() {
+            return null;
+        }
+
+        @Override
+        public EnhancedAuthRegistry getEnhancedAuthRegistry() {
+            return null;
+        }
+
+        @Override
+        public EnhancedAuthExecutor getEnhancedAuthExecutor() {
             return null;
         }
 

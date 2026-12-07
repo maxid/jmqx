@@ -5,6 +5,8 @@ import plus.jmqx.broker.acl.AclExecutor;
 import plus.jmqx.broker.acl.AclManager;
 import plus.jmqx.broker.auth.AuthExecutor;
 import plus.jmqx.broker.auth.AuthManager;
+import plus.jmqx.broker.auth.enhanced.EnhancedAuthExecutor;
+import plus.jmqx.broker.auth.enhanced.EnhancedAuthRegistry;
 import plus.jmqx.broker.cluster.ClusterRegistry;
 import plus.jmqx.broker.config.Configuration;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
@@ -128,6 +130,20 @@ public interface ReceiveContext<C extends Configuration> extends BiConsumer<Mqtt
      * @return 鉴权执行器
      */
     AuthExecutor getAuthExecutor();
+
+    /**
+     * 增强认证 Provider 注册表
+     *
+     * @return 注册表
+     */
+    EnhancedAuthRegistry getEnhancedAuthRegistry();
+
+    /**
+     * 增强认证卸载执行器
+     *
+     * @return 执行器
+     */
+    EnhancedAuthExecutor getEnhancedAuthExecutor();
 
     /**
      * MQTT 生命周期分发
