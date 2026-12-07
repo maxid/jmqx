@@ -1,9 +1,14 @@
 package plus.jmqx.broker.auth.enhanced;
 
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * 连接级增强认证状态；只在连接 EventLoop 上读写。
+ * 连接级增强认证状态。
+ * <p>正常路径只在连接 EventLoop 上读写；连接销毁路径可能从其他线程把
+ * {@link #closeSession()} 投递到 EventLoop。</p>
+ * <p>{@link EnhancedAuthSession#close()} 保证不与 {@link EnhancedAuthSession#next(byte[])} 并发；
+ * EventLoop 已终止时允许在其他线程执行，因此 Provider 的 {@code close()} 必须幂等。</p>
  *
  * @author maxid
  * @since 2026/12/6
@@ -14,16 +19,25 @@ public final class EnhancedAuthState {
         CONNECT_WAIT_CLIENT, CONNECTED, REAUTH_WAIT_CLIENT, CLOSED
     }
 
+    private static final EnhancedAuthCompletion NOOP_COMPLETION = new EnhancedAuthCompletion() {
+        @Override
+        public void success(byte[] finalData) {
+        }
+
+        @Override
+        public void failure(byte reasonCode) {
+        }
+    };
+
     private final String method;
     private final EnhancedAuthProvider provider;
-    private final EnhancedAuthCompletion completion;
+    private volatile EnhancedAuthCompletion completion;
     private final String clientId;
     private final String username;
-    private volatile EnhancedAuthSession session;
+    private final AtomicReference<EnhancedAuthSession> session = new AtomicReference<>();
     private volatile Phase phase;
     private int rounds;
     private volatile boolean inFlight;
-    private volatile boolean closeDeferred;
     private volatile ScheduledFuture<?> timeoutTask;
 
     public EnhancedAuthState(String method, EnhancedAuthProvider provider,
@@ -49,6 +63,13 @@ public final class EnhancedAuthState {
         return completion;
     }
 
+    /**
+     * 释放完成回调引用，避免长期持有 CONNECT 报文与 payload。
+     */
+    public void clearCompletion() {
+        this.completion = NOOP_COMPLETION;
+    }
+
     public String clientId() {
         return clientId;
     }
@@ -58,11 +79,11 @@ public final class EnhancedAuthState {
     }
 
     public EnhancedAuthSession session() {
-        return session;
+        return session.get();
     }
 
     public void session(EnhancedAuthSession session) {
-        this.session = session;
+        this.session.set(session);
     }
 
     public Phase phase() {
@@ -99,13 +120,12 @@ public final class EnhancedAuthState {
 
     /**
      * 释放 Provider 会话与超时任务，保留状态对象。
-     * <p>幂等：会话引用先置空再关闭，重复调用不会重复关闭。</p>
+     * <p>会话引用通过 {@code getAndSet(null)} 摘除，只有取得非空引用的调用者执行
+     * {@code close()}，保证 close-once 且重复调用幂等。</p>
      */
     public void releaseSession() {
-        closeDeferred = false;
         cancelTimeoutTask();
-        EnhancedAuthSession current = session;
-        session = null;
+        EnhancedAuthSession current = session.getAndSet(null);
         if (current != null) {
             try {
                 current.close();
@@ -117,14 +137,13 @@ public final class EnhancedAuthState {
 
     /**
      * 终止状态机。
-     * <p>若 Provider 调用仍在卸载线程中执行，延迟会话关闭到回调线程，
-     * 保证会话的发布与关闭都发生在连接 EventLoop 上。</p>
+     * <p>若 Provider 调用仍在卸载线程中执行，这里只标记 CLOSED 并取消超时；
+     * 延迟关闭由事件循环回调中的 {@link #releaseSession()} 完成。</p>
      */
     public void closeSession() {
         phase = Phase.CLOSED;
         cancelTimeoutTask();
         if (inFlight) {
-            closeDeferred = true;
             return;
         }
         releaseSession();

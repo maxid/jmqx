@@ -222,6 +222,9 @@ public final class EnhancedAuthCoordinator {
             case CONTINUE:
                 if (state.incrementRounds() > maxRounds()) {
                     MetricsManagerHolder.get().recordEnhancedAuthRoundExceeded();
+                    if (phase == EnhancedAuthState.Phase.REAUTH_WAIT_CLIENT) {
+                        MetricsManagerHolder.get().recordReauthFailed();
+                    }
                     log.warn("enhanced auth round limit exceeded: clientId=[{}], method=[{}], "
                                     + "rounds={}, maxRounds={}",
                             state.clientId(), state.method(), state.rounds(), maxRounds());
@@ -240,8 +243,14 @@ public final class EnhancedAuthCoordinator {
             case SUCCESS:
                 state.releaseSession();
                 state.phase(EnhancedAuthState.Phase.CONNECTED);
-                recordSuccess(phase);
-                state.completion().success(step.data());
+                if (phase == EnhancedAuthState.Phase.CONNECT_WAIT_CLIENT) {
+                    MetricsManagerHolder.get().recordEnhancedAuthSucceeded();
+                }
+                try {
+                    state.completion().success(step.data());
+                } finally {
+                    state.clearCompletion();
+                }
                 return;
             case FAILURE:
             default:
@@ -252,9 +261,11 @@ public final class EnhancedAuthCoordinator {
 
     private void fail(MqttConnection connection, EnhancedAuthState state, byte reasonCode) {
         cancelTimeout(state);
-        state.closeSession();
         if (connection.getEnhancedAuthState() == state) {
-            connection.setEnhancedAuthState(null);
+            // 原子摘除并关闭；若状态已被替换则不能清掉新状态
+            connection.clearEnhancedAuth();
+        } else {
+            state.closeSession();
         }
         state.completion().failure(reasonCode);
     }
@@ -282,6 +293,9 @@ public final class EnhancedAuthCoordinator {
                 return;
             }
             MetricsManagerHolder.get().recordEnhancedAuthTimeout();
+            if (state.phase() == EnhancedAuthState.Phase.REAUTH_WAIT_CLIENT) {
+                MetricsManagerHolder.get().recordReauthFailed();
+            }
             log.warn("enhanced auth timeout: clientId=[{}], method=[{}], rounds={}, phase={}",
                     state.clientId(), state.method(), state.rounds(), state.phase());
             state.inFlight(false);
@@ -338,14 +352,6 @@ public final class EnhancedAuthCoordinator {
             session.close();
         } catch (RuntimeException e) {
             log.debug("enhanced auth session close failed: {}", e.getClass().getName());
-        }
-    }
-
-    private static void recordSuccess(EnhancedAuthState.Phase phase) {
-        if (phase == EnhancedAuthState.Phase.REAUTH_WAIT_CLIENT) {
-            MetricsManagerHolder.get().recordReauthSucceeded();
-        } else {
-            MetricsManagerHolder.get().recordEnhancedAuthSucceeded();
         }
     }
 
@@ -415,7 +421,9 @@ public final class EnhancedAuthCoordinator {
                 log.warn("reauth AUTH 0x00 write failed: clientId=[{}], method=[{}]",
                         clientId, method);
                 connection.close();
+                return;
             }
+            MetricsManagerHolder.get().recordReauthSucceeded();
         }
 
         @Override

@@ -35,6 +35,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -178,11 +179,27 @@ public class MqttConnection {
 
     /**
      * 关闭连接时清理增强认证会话与超时任务。
-     * <p>使用 getAndSet 保证并发/重复调用时状态只被取出一次，避免重复关闭。</p>
+     * <p>使用 getAndSet 保证并发/重复调用时状态只被取出一次。正常路径在连接 EventLoop
+     * 上关闭；连接销毁路径从其他线程调用时投递回 EventLoop，EventLoop 已终止则回退到
+     * 当前线程执行。</p>
      */
     public void clearEnhancedAuth() {
         EnhancedAuthState state = this.enhancedAuthState.getAndSet(null);
-        if (state != null) {
+        if (state == null) {
+            return;
+        }
+        if (connection == null || connection.channel() == null) {
+            state.closeSession();
+            return;
+        }
+        if (connection.channel().eventLoop().inEventLoop()) {
+            state.closeSession();
+            return;
+        }
+        try {
+            connection.channel().eventLoop().execute(state::closeSession);
+        } catch (RejectedExecutionException e) {
+            // EventLoop 已终止：仍需在当前线程释放，Provider close 必须幂等
             state.closeSession();
         }
     }
