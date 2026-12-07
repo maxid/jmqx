@@ -466,7 +466,16 @@ f910538 test(v5): 补增强认证 0x81 网络用例
 - 运行 3：6564 msg/s
 - **中位数：6665 msg/s**（Phase E 基线 7239 msg/s 的 **92.07%**，高于 90% 门槛 6516 msg/s；最好值 7260 为基线的 100.29%）
 
-排查结论：第一组低于门槛由运行环境短窗口调度噪声导致，未发现本阶段回退。`git diff HEAD` 仅文档变更，源码即 `f910538`；Phase F 对入站路径的唯一改动是 `MqttReceiveContext` 的增强认证守卫，正常连接 `enhancedAuthState` 为 null，每个报文只增加一次 `AtomicReference.get()` 与空判断，不进入 PUBLISH 分发/扇出热路径。测试期间 load average 12-19（10 核），Claude renderer 95%、WeChat 61%、WindowServer 43%、OrbStack 39%、Kimi 39%、Spotlight 20%+12% 等无关进程持续占用 CPU；基准测量窗口仅约 0.75s，对调度抖动敏感。未修改任何阈值或断言。
+验收后独立复跑（机器空闲、无并行压测/构建负载）：
+
+- 运行 1：7031 msg/s
+- 运行 2：6861 msg/s
+- 运行 3：6876 msg/s
+- **中位数：6876 msg/s**（Phase E 基线 7239 msg/s 的 **94.98%**，高于 90% 门槛 6516 msg/s）
+
+该组为 Phase F 全部实现/测试/文档提交完成后的干净复跑，确认无 PUBLISH 热路径回退。
+
+排查结论：三组中位数均不低于 6430，干净复跑 6876 msg/s 达标；第一组低于门槛由运行环境短窗口调度噪声导致，未发现本阶段回退。`git diff HEAD` 仅文档变更，源码即 `f910538`；Phase F 对入站路径的唯一改动是 `MqttReceiveContext` 的增强认证守卫，正常连接 `enhancedAuthState` 为 null，每个报文只增加一次 `AtomicReference.get()` 与空判断，不进入 PUBLISH 分发/扇出热路径。测试期间 load average 12-19（10 核），Claude renderer 95%、WeChat 61%、WindowServer 43%、OrbStack 39%、Kimi 39%、Spotlight 20%+12% 等无关进程持续占用 CPU；基准测量窗口仅约 0.75s，对调度抖动敏感。未修改任何阈值或断言。
 
 ### 15.4 残余风险
 
