@@ -441,6 +441,7 @@ f910538 test(v5): 补增强认证 0x81 网络用例
 | `mvn -pl jmqx-client -Dtest='*IT' test` | 39 run / 0 fail / 0 error / 4 skipped，BUILD SUCCESS（4 个跳过为需要第三方 Broker 的 `*ThirdPartyIT`） |
 | `mvn -pl jmqx-cluster test` | 22 run / 0 fail / 0 error / 9 skipped，BUILD SUCCESS |
 | `mvn -pl jmqx-cluster -Djmqx.integration.tests=true test` | 22 run / 1 failure / 2 errors / 0 skipped，BUILD FAILURE；`ClusterStressTest` 1/1（604.1s、125466 msg/s、completed=true）；失败为既有测试隔离问题：`BootstrapTest.clusterDispatcher01/02`（`namespace jmqx-cluster node node-1/2 is exist`）与 `MassiveConnectionTest.testMassiveConnectionsCluster`（`expected: <0> but was: <10000>`）；隔离复跑 `clusterDispatcher01/02` 2/2、`MassiveConnectionTest` 1/1 均通过，未修改测试阈值 |
+| `mvn -pl jmqx-broker -Djmqx.enhanced.auth.stress=true -Dtest=EnhancedAuthStressTest test` | 1 run / 0 fail / 0 error，BUILD SUCCESS（600.8s）；attempts/success/failure 11491 / 11491 / 0，successRate=1.0000，rate=19.1 handshakes/s；connect p50=17ms、p99=36ms；reauthAttempts/reauthSuccess/reauthFailure 114910 / 114910 / 0，p50=17ms、p99=37ms；processCpu=742.9s、heapDelta=43MB、heapEnd=66MB、probeHealthy=true、completed=true |
 
 网络增强认证 `Mqtt5EnhancedAuthTest` 14/14：完整 SCRAM 握手、错误密码 `0x87`、失败不建会话、格式错误 `0x81`、未知方法 `0x8C`、有 data 无 method `0x82`、重认证成功、重认证期间非 AUTH `0x82`、CONNECT 认证期间非 AUTH `0x82`、重认证 method 不一致 `0x82`、失败不踢在线会话、超时 `0x87`、超轮次 `0x87`、v5 无 method 走既有密码认证。
 
@@ -480,3 +481,24 @@ f910538 test(v5): 补增强认证 0x81 网络用例
 ### 15.4 残余风险
 
 本轮审查补充项已并入 §12：CONNACK 前 AUTH `0x19` 的提前重认证、延迟失败回调的重复 connection-lost、客户端可控 `Authentication Method` 日志需截断、EventLoop 终止边缘的 Provider `close()` 幂等/非阻塞要求、Will 失败不发布网络断言缺口。格式错误 `0x81` 网络用例已补；Will 失败不发布的网络断言仍为缺口，留待后续补齐。
+
+### 15.5 增强认证压测
+
+最终版 `6719761` 通过专用系统属性运行 10 分钟端到端 SCRAM 压测：
+
+```bash
+mvn -pl jmqx-broker -Djmqx.enhanced.auth.stress=true -Dtest=EnhancedAuthStressTest test
+```
+
+默认参数：`jmqx.stress.auth.durationSeconds=600`、`jmqx.stress.auth.threads=4`、`jmqx.stress.auth.reauths=10`（每连接 10 次 AUTH `0x19` 重认证）、`jmqx.stress.auth.maxFailureRate=0.01`；均可通过 `-D` 覆盖。
+
+实测结果（Apple M1 Max，客户端与服务端同 JVM）：
+
+- duration=600s、threads=4、reauthPerConn=10
+- attempts/success/failure：11491 / 11491 / 0，successRate=1.0000，rate=19.1 handshakes/s
+- CONNECT 认证延迟：p50=17ms、p99=36ms
+- 重认证：reauthAttempts/reauthSuccess/reauthFailure 114910 / 114910 / 0，p50=17ms、p99=37ms
+- processCpu=742.9s，heapDelta=43MB，heapEnd=66MB，probeHealthy=true，completed=true
+- `Tests run: 1, Failures: 0, Errors: 0`，BUILD SUCCESS，耗时 600.8s
+
+说明：压测客户端与服务端运行在同一 JVM，客户端每次重认证都会重新计算 PBKDF2(4096)，因此上述吞吐为端到端口径，不能直接等同于服务端上限。

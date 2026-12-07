@@ -267,3 +267,11 @@ ScaleCube 成员/种子等字段见 [`jmqx-cluster/README.md`](../jmqx-cluster/R
 
 单节点（M1 Mac mini）200 线程持续 600 秒，64 字节负载，稳定达到约 **122,000 msg/s** 吞吐。
 集群双节点约 **95,000 msg/s**。详细压测配置与方法见根目录 README。
+
+增强认证专用压测：
+
+```bash
+mvn -pl jmqx-broker -Djmqx.enhanced.auth.stress=true -Dtest=EnhancedAuthStressTest test
+```
+
+默认 10 分钟、4 线程、每连接 10 次 AUTH `0x19` 重认证；可通过 `-Djmqx.stress.auth.durationSeconds`、`-Djmqx.stress.auth.threads`、`-Djmqx.stress.auth.reauths` 覆盖。M1 Max 实测 11,491 次 SCRAM 握手 + 114,910 次重认证，0 失败，连接 p99 36ms、重认证 p99 37ms，压后 probe 健康。客户端与服务端同 JVM，客户端每次重认证重算 PBKDF2(4096)，吞吐为端到端口径。
