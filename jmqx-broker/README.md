@@ -44,7 +44,7 @@ Jmqx 的核心模块，提供完整的 MQTT Broker 实现。作为一个可内�
 | Request/Response（Response Topic / Correlation Data 等）     | ✅   | Response Topic / Correlation Data 随在线、离线、保留、QoS2 与 Will 透传；集群转发经 `PublishProperties` 序列化往返，属性在跨节点投递后保持；CONNACK 按 `Request Response Information` 下发 `Response Information`；Response Topic 校验非法通配符（v5 QoS1/2 回 `0x90`，QoS0 断开 `0x82`）；不含完整 RPC/超时/回复路由 | MQTT 上的 RPC/请求响应关联                              |
 | Receive Maximum / 协议流控                                   | ✅   | 双向：入站配额超限 DISCONNECT `0x93`；出站按客户端 Receive Maximum 排队并在 ACK 后排空，`maxPendingMessages` 限定队列；QoS1/2 在途消息跨重连不重放（既有残余）                              | 限制飞行中 QoS>0 报文数，防接收端过载                   |
 | Assigned Client Identifier                                   | ✅   | 空 clientId 按协议分配并通过 CONNACK 回传（v5）；v3.1.1 仅内部生成、不宣告                                                                                                           | 匿名/临时客户端由 Broker 分配 ID                        |
-| Enhanced Authentication（AUTH 包）                           | ❌   | 仅用户名/密码等 `AuthManager` SPI                                                                                                                                                    | SCRAM、挑战应答等多轮增强认证                           |
+| Enhanced Authentication（AUTH 包）                           | ✅   | 支持 CONNECT 阶段多轮 AUTH（0x18）、连接后重认证（0x19）、内置 SCRAM-SHA-256（verifier 存储，无 channel binding）、Provider SPI 与认证线程池卸载；错误码 0x8C（未知方法）/0x81（格式错误）/0x82（协议错误）/0x87（凭据错误）；认证成功后才建立/恢复/接管会话，失败不占用 clientId、不踢旧连接；重认证期间仅接受 AUTH，其他报文 0x82、失败 0x87 | SCRAM、挑战应答等多轮增强认证                           |
 | UNSUBACK / 成功路径 PUB* Reason Code                         | ✅   | PUBACK 区分 `0x00`/`0x10`/`0x87`/`0x90`，PUBREC 另有 QoS2 配额 `0x97`；SUBACK 拒绝码 `0x87` 附带诊断属性；UNSUBACK 按 filter 回 `0x00`/`0x11`；PUBCOMP 未知 packetId 回 `0x92`；服务端主动 DISCONNECT（协议错误、QoS 不支持、Receive Maximum、decode、Topic Alias、takeover）附带诊断属性且不受 Request Problem Information 抑制                                             | 成功/失败路径统一用 Reason Code 诊断                    |
 | Reason String / 控制包 User Property                         | ✅   | 默认仅在错误/非成功路径（reasonCode ≥ `0x80`）附带；SUBACK 与 PUB* 等受 CONNECT `Request Problem Information` 抑制，主动 DISCONNECT 不受该开关限制；SUBACK 拒绝与主动 DISCONNECT 均已接入；`reasonStringEnabled=false` 时仍保留下发 User Property；Reason String 文案与附加 User Property 均可配置                                                                 | 给人读的失败说明、控制面扩展元数据                      |
 | Message Expiry                                               | ✅   | 接收时按 `Publication Expiry Interval` 计算绝对 deadline；投递时回填剩余秒数；过期消息不入离线队列、保留消息惰性清理；进程重启后不保留                                                                 | 控制消息有效期，避免陈旧数据下发                        |
@@ -53,6 +53,17 @@ Jmqx 的核心模块，提供完整的 MQTT Broker 实现。作为一个可内�
 > Will 不写离线队列；普通订阅的 Will 仅在本地节点按在线订阅者 fan-out，不参与集群扩散；共享订阅的 Will 通过 best-effort `PUBLISH_SHARED` 投递到远程共享组（目标节点无成员或退出时丢弃）。retain=true 的遗愿（未过期时）写入保留消息表；会话过期或集群同 ID 接管会清空离线队列。
 > 共享订阅为在线语义：离线成员不参与选路、不进入离线队列；共享订阅不投递 retained。集群共享投递是 best-effort，目标节点无成员或节点退出时该组消息丢弃，不回退广播。
 > 自定义客户端若依赖上表 ❌ / ⚠️ 项，请先按实际行为验证，或停留在 MQTT 3.1.1。`jmqx-client` 的 v5 API 能力面更宽，**仍受本 Broker 实现范围约束**。
+
+### 增强认证
+
+增强认证通过 `EnhancedAuthProvider` SPI 接入：CONNECT 携带 Authentication Method 时启动多轮交换，连接建立后可由客户端发送 AUTH `0x19` 发起重认证。可通过 `Bootstrap(config, List<EnhancedAuthProvider>)` 或 `Bootstrap(config, AuthManager, List)` 显式装配 Provider 列表；传入 `null` 时按 SPI 发现。
+
+- 内置 `ScramSha256AuthProvider` 使用 `ScramCredentialStore` 只读取 verifier（`salt` / `iterations` / `StoredKey` / `ServerKey`），不保存或校验明文密码。默认 `InMemoryScramCredentialStore` 为空，生产环境需实现 `ScramCredentialStore` 并注入，或通过上述构造函数显式传入 Provider 列表。
+- SCRAM 用户名限制为可打印 ASCII（`0x21..0x7E`，不含逗号），按原始字节比较，不做 SASLprep。
+- 不支持 `SCRAM-SHA-256-PLUS` 与 channel binding。
+- 认证成功后才建立、恢复或接管会话；认证失败不建立会话，也不占用 clientId、不踢出旧连接。
+- 重认证不重建会话、不重跑 ACL、不清空离线队列；重认证失败按服务端主动断开处理，Will 按正常断线规则可发布。
+- 重认证期间仅接受 AUTH 报文，其他报文按协议错误 `0x82` 断开；认证失败与超时按 `0x87` 断开。
 
 ## 架构概览
 
@@ -234,6 +245,8 @@ EL (jmqx-event-loop) ──emit──► jmqx-publish / jmqx-control (parallel, 
 | `maxSessionExpiryInterval` | v5 会话过期上限（秒），`0`=不限制                        | `0`      |
 | `v3SessionExpirySeconds`  | v3 持久会话过期（秒），`0`=永不过期                      | `0`      |
 | `assignedClientIdPrefix`  | 服务端分配 clientId 前缀                                 | `jmqx-`  |
+| `enhancedAuthTimeoutSeconds` | 增强认证单轮等待超时（秒），`null`/`<=0` 回退 30      | `30`     |
+| `enhancedAuthMaxRounds`   | 增强认证单次交换最大轮次，`null`/`<=0` 回退 10           | `10`     |
 
 ### 集群
 
