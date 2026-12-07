@@ -277,6 +277,9 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
                                    ClientProperties clientProperties) {
         String method = clientProperties.authenticationMethod();
         if (source == null || context.getEnhancedAuthRegistry().find(method) == null) {
+            // 区分 0x82（无来源连接）与 0x8C（未知方法）；不记录认证数据
+            log.warn("enhanced auth rejected: clientId=[{}], method=[{}], reason={}", clientId, method,
+                    source == null ? "protocol_error" : "bad_authentication_method");
             MetricsManagerHolder.get().recordDroppedMessage("enhanced_auth_failed");
             MetricsManagerHolder.get().recordEnhancedAuthFailed();
             dispatchConnectionLost(eventClientId, eventUsername, context, SessionStatus.INIT);
@@ -291,17 +294,20 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
         EnhancedAuthCompletion completion = new EnhancedAuthCompletion() {
             @Override
             public void success(byte[] finalData) {
-                afterAuthenticated(message, placeholder, source, context, header, payload, clientId,
-                        assignedClientId, username, eventClientId, eventUsername, mqttVersion,
-                        method, finalData);
+                // 协调器在 EventLoop 回调；会话建立/离线消息发送必须回投控制面
+                scheduleOnControl(() -> afterAuthenticated(message, placeholder, source, context,
+                        header, payload, clientId, assignedClientId, username, eventClientId,
+                        eventUsername, mqttVersion, method, finalData));
             }
 
             @Override
             public void failure(byte reasonCode) {
-                markAuthFailed(placeholder);
-                dispatchConnectionLost(eventClientId, eventUsername, context, SessionStatus.AUTH_FAILED);
-                rejected(source, placeholder, mqttVersion, authFailureCode(reasonCode),
-                        context.getConfiguration());
+                scheduleOnControl(() -> {
+                    markAuthFailed(placeholder);
+                    dispatchConnectionLost(eventClientId, eventUsername, context, SessionStatus.AUTH_FAILED);
+                    rejected(source, placeholder, mqttVersion, authFailureCode(reasonCode),
+                            context.getConfiguration());
+                });
             }
         };
         new EnhancedAuthCoordinator(context.getEnhancedAuthRegistry(),
