@@ -10,6 +10,7 @@ import io.netty.handler.codec.mqtt.MqttVersion;
 import lombok.Getter;
 import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
+import plus.jmqx.broker.auth.enhanced.EnhancedAuthState;
 import plus.jmqx.broker.cluster.ClusterReceiver;
 import plus.jmqx.broker.metrics.MetricsManagerHolder;
 import plus.jmqx.broker.mqtt.MqttConfiguration;
@@ -18,6 +19,7 @@ import plus.jmqx.broker.mqtt.channel.MqttDisconnectInfo;
 import plus.jmqx.broker.mqtt.channel.MqttSession;
 import plus.jmqx.broker.mqtt.channel.SessionStatus;
 import plus.jmqx.broker.mqtt.message.MessageWrapper;
+import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
 import plus.jmqx.broker.mqtt.message.ReasonProperties;
 import plus.jmqx.broker.mqtt.message.dispatch.PingReqHandler;
 import plus.jmqx.broker.mqtt.transport.Transport;
@@ -110,8 +112,19 @@ public class MqttReceiveContext extends AbstractReceiveContext<MqttConfiguration
         if (session == null || !connection.isCurrent(session)) {
             return;
         }
+        MqttMessageType messageType = message.getMessage().fixedHeader().messageType();
+        EnhancedAuthState authState = connection.getEnhancedAuthState();
+        if (enhancedAuthBlocks(authState, messageType)) {
+            MetricsManagerHolder.get().recordDroppedMessage("protocol_error");
+            // CONNECT 阶段 placeholder 尚未写入 protocolVersion，直接构造 v5 DISCONNECT
+            connection.writeAndClose(MqttMessageBuilder.disconnectMessage(
+                    MqttReasonCodes.Disconnect.PROTOCOL_ERROR.byteValue(),
+                    MqttProperties.NO_PROPERTIES));
+            return;
+        }
         if (session.getStatus() != SessionStatus.ONLINE
-                && message.getMessage().fixedHeader().messageType() != MqttMessageType.CONNECT) {
+                && messageType != MqttMessageType.CONNECT
+                && !enhancedAuthAllowsAuth(authState, messageType)) {
             // CONNECT 尚未完成或会话不在线（resume 前 OFFLINE 窗口）：丢弃流水线报文
             return;
         }
@@ -151,6 +164,32 @@ public class MqttReceiveContext extends AbstractReceiveContext<MqttConfiguration
         return session != null
                 && message.fixedHeader().messageType() == MqttMessageType.DISCONNECT
                 && session.getStatus() == SessionStatus.ONLINE;
+    }
+
+    /**
+     * 认证等待期是否拒绝该报文。
+     *
+     * @param state 增强认证状态，可空
+     * @param type  报文类型
+     * @return true 表示应以 0x82 断开
+     */
+    static boolean enhancedAuthBlocks(EnhancedAuthState state, MqttMessageType type) {
+        return state != null
+                && (state.phase() == EnhancedAuthState.Phase.CONNECT_WAIT_CLIENT
+                        || state.phase() == EnhancedAuthState.Phase.REAUTH_WAIT_CLIENT)
+                && type != MqttMessageType.AUTH;
+    }
+
+    /**
+     * INIT 会话是否应放行 AUTH。
+     * <p>AUTH 一律进入处理器：无增强状态（v3/普通 v5）由处理器按协议错误关闭。</p>
+     *
+     * @param state 增强认证状态，可空
+     * @param type  报文类型
+     * @return true 表示放行
+     */
+    static boolean enhancedAuthAllowsAuth(EnhancedAuthState state, MqttMessageType type) {
+        return type == MqttMessageType.AUTH;
     }
 
     /**
