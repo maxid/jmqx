@@ -683,10 +683,12 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
      */
     record ClientProperties(int maximumPacketSize, int receiveMaximum, int topicAliasMaximum,
                             boolean requestProblemInformation,
-                            boolean requestResponseInformation) {
+                            boolean requestResponseInformation,
+                            String authenticationMethod,
+                            byte[] authenticationData) {
 
         static final ClientProperties DEFAULT = new ClientProperties(0,
-                ServerCapabilities.DEFAULT_RECEIVE_MAXIMUM, 0, true, false);
+                ServerCapabilities.DEFAULT_RECEIVE_MAXIMUM, 0, true, false, null, null);
 
         /**
          * 解析并校验 v5 CONNECT 属性
@@ -727,9 +729,17 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
                     : (int) Math.min(receiveMaximum, ServerCapabilities.DEFAULT_RECEIVE_MAXIMUM);
             int alias = topicAliasMaximum == null ? 0
                     : (int) Math.min(topicAliasMaximum, ServerCapabilities.MAX_TOPIC_ALIAS_MAXIMUM);
+            String authenticationMethod = MqttPropertiesUtils.getString(properties,
+                    MqttProperties.MqttPropertyType.AUTHENTICATION_METHOD);
+            if (authenticationMethod != null && authenticationMethod.isEmpty()) {
+                return null;
+            }
+            byte[] authenticationData = MqttPropertiesUtils.getBinary(properties,
+                    MqttProperties.MqttPropertyType.AUTHENTICATION_DATA);
             return new ClientProperties(maxPacket, receive, alias,
                     requestProblem == null || requestProblem == 1,
-                    requestResponse != null && requestResponse == 1);
+                    requestResponse != null && requestResponse == 1,
+                    authenticationMethod, authenticationData);
         }
     }
 

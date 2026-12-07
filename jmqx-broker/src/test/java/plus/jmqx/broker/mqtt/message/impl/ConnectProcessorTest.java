@@ -26,6 +26,7 @@ import plus.jmqx.broker.mqtt.util.MqttPacketSize;
 import java.lang.reflect.Method;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -291,6 +292,50 @@ class ConnectProcessorTest {
     }
 
     @Test
+    void parseClientPropertiesReadsAuthenticationMethodAndData() {
+        MqttProperties properties = new MqttProperties();
+        properties.add(new MqttProperties.StringProperty(
+                MqttProperties.MqttPropertyType.AUTHENTICATION_METHOD.value(), "SCRAM-SHA-256"));
+        properties.add(new MqttProperties.BinaryProperty(
+                MqttProperties.MqttPropertyType.AUTHENTICATION_DATA.value(), new byte[]{1, 2}));
+        MqttConnectVariableHeader header = new MqttConnectVariableHeader(
+                MqttVersion.MQTT_5.protocolName(), MqttVersion.MQTT_5.protocolLevel(),
+                false, false, false, 0, false, true, 60, properties);
+
+        ConnectProcessor.ClientProperties parsed = ConnectProcessor.ClientProperties.parse(header);
+
+        assertEquals("SCRAM-SHA-256", parsed.authenticationMethod());
+        assertArrayEquals(new byte[]{1, 2}, parsed.authenticationData());
+    }
+
+    @Test
+    void parseClientPropertiesRejectsEmptyAuthenticationMethod() {
+        MqttProperties properties = new MqttProperties();
+        properties.add(new MqttProperties.StringProperty(
+                MqttProperties.MqttPropertyType.AUTHENTICATION_METHOD.value(), ""));
+        MqttConnectVariableHeader header = new MqttConnectVariableHeader(
+                MqttVersion.MQTT_5.protocolName(), MqttVersion.MQTT_5.protocolLevel(),
+                false, false, false, 0, false, true, 60, properties);
+
+        assertNull(ConnectProcessor.ClientProperties.parse(header));
+    }
+
+    @Test
+    void parseClientPropertiesKeepsAuthenticationDataWithoutMethod() {
+        MqttProperties properties = new MqttProperties();
+        properties.add(new MqttProperties.BinaryProperty(
+                MqttProperties.MqttPropertyType.AUTHENTICATION_DATA.value(), new byte[]{1}));
+        MqttConnectVariableHeader header = new MqttConnectVariableHeader(
+                MqttVersion.MQTT_5.protocolName(), MqttVersion.MQTT_5.protocolLevel(),
+                false, false, false, 0, false, true, 60, properties);
+
+        ConnectProcessor.ClientProperties parsed = ConnectProcessor.ClientProperties.parse(header);
+
+        assertNull(parsed.authenticationMethod());
+        assertArrayEquals(new byte[]{1}, parsed.authenticationData());
+    }
+
+    @Test
     void rejectedV5ConnAckMapsCodeBeforeDiagnostics() {
         MqttConfiguration config = new MqttConfiguration();
 
@@ -354,7 +399,7 @@ class ConnectProcessorTest {
         assertFalse(connection.isRequestResponseInformation());
 
         ConnectProcessor.applyRequestInformationFlags(connection,
-                new ConnectProcessor.ClientProperties(0, 65535, 0, false, true));
+                new ConnectProcessor.ClientProperties(0, 65535, 0, false, true, null, null));
 
         assertFalse(connection.isRequestProblemInformation());
         assertTrue(connection.isRequestResponseInformation());

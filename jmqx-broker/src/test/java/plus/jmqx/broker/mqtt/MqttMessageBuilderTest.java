@@ -240,6 +240,22 @@ class MqttMessageBuilderTest {
                 .getProperty(MqttProperties.MqttPropertyType.REASON_STRING.value())).value());
     }
 
+    @Test
+    void authMessageCarriesReasonCodeAndProperties() {
+        MqttProperties properties = new MqttProperties();
+        properties.add(new MqttProperties.StringProperty(
+                MqttProperties.MqttPropertyType.AUTHENTICATION_METHOD.value(), "M"));
+
+        MqttMessage message = MqttMessageBuilder.authMessage((byte) 0x18, properties);
+
+        assertEquals(MqttMessageType.AUTH, message.fixedHeader().messageType());
+        MqttReasonCodeAndPropertiesVariableHeader header =
+                (MqttReasonCodeAndPropertiesVariableHeader) message.variableHeader();
+        assertEquals((byte) 0x18, header.reasonCode());
+        assertEquals("M", header.properties()
+                .getProperty(MqttProperties.MqttPropertyType.AUTHENTICATION_METHOD.value()).value());
+    }
+
     private static int intProperty(MqttProperties properties, MqttProperties.MqttPropertyType type) {
         MqttProperties.MqttProperty<Integer> property = properties.getProperty(type.value());
         assertNotNull(property);
