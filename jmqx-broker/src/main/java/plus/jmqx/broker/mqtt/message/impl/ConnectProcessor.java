@@ -11,6 +11,8 @@ import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import io.netty.handler.codec.mqtt.MqttQoS;
 import io.netty.handler.codec.mqtt.MqttVersion;
 import lombok.extern.slf4j.Slf4j;
+import plus.jmqx.broker.auth.enhanced.EnhancedAuthCompletion;
+import plus.jmqx.broker.auth.enhanced.EnhancedAuthCoordinator;
 import plus.jmqx.broker.cluster.ClusterMessage;
 import plus.jmqx.broker.cluster.ClusterRegistry;
 import plus.jmqx.broker.concurrent.SchedulerTasks;
@@ -112,6 +114,16 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
         if (mqttVersion == MqttVersion.MQTT_5.protocolLevel() && source != null) {
             applyRequestInformationFlags(source, clientProperties);
         }
+        if (mqttVersion == MqttVersion.MQTT_5.protocolLevel()
+                && clientProperties.authenticationData() != null
+                && clientProperties.authenticationMethod() == null) {
+            MetricsManagerHolder.get().recordDroppedMessage("protocol_error");
+            dispatchConnectionLost(eventClientId, eventUsername, context, SessionStatus.INIT);
+            rejected(source, session, mqttVersion,
+                    MqttConnectReturnCode.CONNECTION_REFUSED_PROTOCOL_ERROR,
+                    context.getConfiguration());
+            return;
+        }
 
         MqttVersion version = MqttVersion.fromProtocolNameAndLevel(header.name(), mqttVersion);
         ClientIdResolver.Result idResult = ClientIdResolver.resolve(payload.clientIdentifier(), version,
@@ -162,6 +174,14 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
             }
         }
 
+        if (mqttVersion == MqttVersion.MQTT_5.protocolLevel()
+                && clientProperties.authenticationMethod() != null) {
+            startEnhancedAuth(message, session, source, context, header, payload, clientId,
+                    assignedClientId, payload.userName(), eventClientId, eventUsername, mqttVersion,
+                    clientProperties);
+            return;
+        }
+
         String username = payload.userName();
         byte[] password = payload.passwordInBytes();
         if (!context.getAuthExecutor().requiresOffload()) {
@@ -174,7 +194,7 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
                 return;
             }
             afterAuthenticated(message, session, source, context, header, payload, clientId, assignedClientId,
-                    username, eventClientId, eventUsername, mqttVersion);
+                    username, eventClientId, eventUsername, mqttVersion, null, null);
             return;
         }
         context.getAuthExecutor().execute(clientId, username, password)
@@ -188,7 +208,8 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
                         return;
                     }
                     afterAuthenticated(message, session, source, context, header, payload, clientId,
-                            assignedClientId, username, eventClientId, eventUsername, mqttVersion);
+                            assignedClientId, username, eventClientId, eventUsername, mqttVersion,
+                            null, null);
                 }));
     }
 
@@ -245,14 +266,59 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
         };
     }
 
+    /**
+     * 启动 CONNECT 增强认证；成功后才进入既有 afterAuthenticated。
+     */
+    private void startEnhancedAuth(MqttConnectMessage message, MqttSession placeholder,
+                                   MqttConnection source, MqttReceiveContext context,
+                                   MqttConnectVariableHeader header, MqttConnectPayload payload,
+                                   String clientId, String assignedClientId, String username,
+                                   String eventClientId, String eventUsername, byte mqttVersion,
+                                   ClientProperties clientProperties) {
+        String method = clientProperties.authenticationMethod();
+        if (source == null || context.getEnhancedAuthRegistry().find(method) == null) {
+            MetricsManagerHolder.get().recordDroppedMessage("enhanced_auth_failed");
+            MetricsManagerHolder.get().recordEnhancedAuthFailed();
+            dispatchConnectionLost(eventClientId, eventUsername, context, SessionStatus.INIT);
+            rejected(source, placeholder, mqttVersion,
+                    source == null
+                            ? MqttConnectReturnCode.CONNECTION_REFUSED_PROTOCOL_ERROR
+                            : MqttConnectReturnCode.CONNECTION_REFUSED_BAD_AUTHENTICATION_METHOD,
+                    context.getConfiguration());
+            return;
+        }
+        MetricsManagerHolder.get().recordEnhancedAuthStarted();
+        EnhancedAuthCompletion completion = new EnhancedAuthCompletion() {
+            @Override
+            public void success(byte[] finalData) {
+                afterAuthenticated(message, placeholder, source, context, header, payload, clientId,
+                        assignedClientId, username, eventClientId, eventUsername, mqttVersion,
+                        method, finalData);
+            }
+
+            @Override
+            public void failure(byte reasonCode) {
+                markAuthFailed(placeholder);
+                dispatchConnectionLost(eventClientId, eventUsername, context, SessionStatus.AUTH_FAILED);
+                rejected(source, placeholder, mqttVersion, authFailureCode(reasonCode),
+                        context.getConfiguration());
+            }
+        };
+        new EnhancedAuthCoordinator(context.getEnhancedAuthRegistry(),
+                context.getEnhancedAuthExecutor(), context.getConfiguration())
+                .startConnect(source, method, clientProperties.authenticationData(),
+                        clientId, username, completion);
+    }
+
     private void afterAuthenticated(MqttConnectMessage message, MqttSession placeholder, MqttConnection source,
                                     MqttReceiveContext context, MqttConnectVariableHeader header,
                                     MqttConnectPayload payload, String clientId, String assignedClientId,
                                     String username, String eventClientId, String eventUsername,
-                                    byte mqttVersion) {
+                                    byte mqttVersion, String authMethod, byte[] authData) {
         try {
             doAfterAuthenticated(message, placeholder, source, context, header, payload, clientId,
-                    assignedClientId, username, eventClientId, eventUsername, mqttVersion);
+                    assignedClientId, username, eventClientId, eventUsername, mqttVersion,
+                    authMethod, authData);
         } catch (RuntimeException e) {
             log.warn("CONNECT post-auth failed for [{}]: {}", clientId, e.toString());
             log.debug("CONNECT post-auth failure detail for [{}]", clientId, e);
@@ -264,7 +330,7 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
                                       MqttReceiveContext context, MqttConnectVariableHeader header,
                                       MqttConnectPayload payload, String clientId, String assignedClientId,
                                       String username, String eventClientId, String eventUsername,
-                                      byte mqttVersion) {
+                                      byte mqttVersion, String authMethod, byte[] authData) {
         // 只取消本次报文来源连接的 pre-auth 定时器：共享会话可能已被接管，其当前绑定属于后继连接
         if (source != null) {
             source.cancelDelayClose();
@@ -389,7 +455,7 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
         // 若在解析属性后立即配置，同连接的并发 CONNECT（含被 takeover/拒绝的一方）会互相覆盖。
         source.configureFlowControl(capabilities, clientProperties.maximumPacketSize(),
                 clientProperties.receiveMaximum(), clientProperties.topicAliasMaximum());
-        ok(session, source, context, mqttVersion, result, capabilities);
+        ok(session, source, context, mqttVersion, result, capabilities, authMethod, authData);
     }
 
     private boolean supportedVersion(byte mqttVersion) {
@@ -454,6 +520,14 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
     static MqttConnAckMessage successConnAck(MqttConnection connection, MqttSession session,
                                              ConnectResult result, ServerCapabilities capabilities,
                                              byte mqttVersion, String responseInformation) {
+        return successConnAck(connection, session, result, capabilities, mqttVersion,
+                responseInformation, null, null);
+    }
+
+    static MqttConnAckMessage successConnAck(MqttConnection connection, MqttSession session,
+                                             ConnectResult result, ServerCapabilities capabilities,
+                                             byte mqttVersion, String responseInformation,
+                                             String authMethod, byte[] authData) {
         MqttProperties extra = null;
         boolean includeResponseInformation = false;
         if (mqttVersion == MqttVersion.MQTT_5.protocolLevel()) {
@@ -462,7 +536,8 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
                     && result.sessionExpiryInterval() != Long.MAX_VALUE;
             includeResponseInformation = connection.isRequestResponseInformation()
                     && responseInformation != null && !responseInformation.isEmpty();
-            if (assignedClientId != null || expiryChanged) {
+            boolean includeAuth = authMethod != null || (authData != null && authData.length > 0);
+            if (assignedClientId != null || expiryChanged || includeAuth) {
                 extra = new MqttProperties();
                 if (assignedClientId != null) {
                     extra.add(new MqttProperties.StringProperty(
@@ -472,6 +547,14 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
                     extra.add(new MqttProperties.IntegerProperty(
                             MqttProperties.MqttPropertyType.SESSION_EXPIRY_INTERVAL.value(),
                             (int) result.sessionExpiryInterval()));
+                }
+                if (authMethod != null) {
+                    extra.add(new MqttProperties.StringProperty(
+                            MqttProperties.MqttPropertyType.AUTHENTICATION_METHOD.value(), authMethod));
+                }
+                if (authData != null && authData.length > 0) {
+                    extra.add(new MqttProperties.BinaryProperty(
+                            MqttProperties.MqttPropertyType.AUTHENTICATION_DATA.value(), authData));
                 }
             }
         }
@@ -500,12 +583,13 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
     }
 
     private void ok(MqttSession session, MqttConnection connection, MqttReceiveContext context,
-                    byte mqttVersion, ConnectResult result, ServerCapabilities capabilities) {
+                    byte mqttVersion, ConnectResult result, ServerCapabilities capabilities,
+                    String authMethod, byte[] authData) {
         if (!connection.isCurrent(session)) {
             return;
         }
         MqttConnAckMessage ack = successConnAck(connection, session, result, capabilities, mqttVersion,
-                context.getConfiguration().getResponseInformation());
+                context.getConfiguration().getResponseInformation(), authMethod, authData);
         int clientMaximumPacketSize = connection.getClientMaximumPacketSize();
         if (connAckExceedsLimit(mqttVersion, ack, clientMaximumPacketSize)) {
             Integer size = null;
