@@ -44,9 +44,10 @@ class EnhancedAuthStressTest {
 
     @Test
     void sustainedScramHandshakeAndReauth() throws Exception {
-        int durationSeconds = Integer.getInteger("jmqx.stress.auth.durationSeconds", 600);
-        int threads = Integer.getInteger("jmqx.stress.auth.threads", 4);
-        int reauths = Integer.getInteger("jmqx.stress.auth.reauths", 10);
+        int durationSeconds = Math.max(1,
+                Integer.getInteger("jmqx.stress.auth.durationSeconds", 600));
+        int threads = Math.max(1, Integer.getInteger("jmqx.stress.auth.threads", 4));
+        int reauths = Math.max(1, Integer.getInteger("jmqx.stress.auth.reauths", 10));
         double maxFailureRate = Double.parseDouble(
                 System.getProperty("jmqx.stress.auth.maxFailureRate", "0.01"));
 
@@ -56,7 +57,15 @@ class EnhancedAuthStressTest {
         store.put(USER, ScramCredentials.fromPassword(USER, PASSWORD, SALT, 4096));
         Bootstrap bootstrap = new Bootstrap(config, null, null, null,
                 List.of(new ScramSha256AuthProvider(store)));
-        bootstrap.start().block(Duration.ofSeconds(5));
+        boolean started = false;
+        try {
+            bootstrap.start().block(Duration.ofSeconds(5));
+            started = true;
+        } finally {
+            if (!started) {
+                bootstrap.shutdown();
+            }
+        }
 
         StressStats stats = new StressStats();
         ExecutorService workers = Executors.newFixedThreadPool(threads, r -> {
@@ -90,7 +99,9 @@ class EnhancedAuthStressTest {
         } finally {
             workers.shutdownNow();
             try {
-                workers.awaitTermination(10, TimeUnit.SECONDS);
+                if (!workers.awaitTermination(10, TimeUnit.SECONDS)) {
+                    log.warn("enhanced auth stress workers did not terminate within 10s");
+                }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
@@ -106,6 +117,14 @@ class EnhancedAuthStressTest {
             double failureRate = (double) failures / attempts;
             assertTrue(failureRate <= maxFailureRate,
                     "failure rate " + failureRate + " exceeds " + maxFailureRate);
+
+            long reauthAttempts = stats.reauthAttempts.get();
+            long reauthFailures = stats.reauthFailures.get();
+            assertTrue(reauthAttempts > 0, "no reauth attempted");
+            assertTrue(stats.reauthSuccesses.get() > 0, "no reauth succeeded");
+            double reauthFailureRate = (double) reauthFailures / reauthAttempts;
+            assertTrue(reauthFailureRate <= maxFailureRate,
+                    "reauth failure rate " + reauthFailureRate + " exceeds " + maxFailureRate);
         }
     }
 
@@ -114,30 +133,74 @@ class EnhancedAuthStressTest {
         String clientId = "auth-stress-" + worker + "-" + seq;
         RawMqttClient client = new RawMqttClient(port);
         stats.attempts.incrementAndGet();
+
+        // CONNECT 阶段：open + 完整 SCRAM 握手；异常只计入 CONNECT failures
+        boolean connected;
         try {
             client.open();
-            String clientFirst = ScramTestClient.clientFirst(USER,
-                    nonce(worker, seq, "c"));
-            long start = System.nanoTime();
-            client.sendConnect(MqttVersion.MQTT_5, clientId, USER, true, 0, null,
-                    auth(clientFirst));
-            MqttMessage serverFirst = client.awaitAuth(WAIT);
-            if (serverFirst == null) {
-                stats.failures.incrementAndGet();
-                return;
-            }
-            String clientFinal = ScramTestClient.clientFinal(clientFirst, authData(serverFirst),
-                    PASSWORD, SALT, 4096);
-            client.sendAuth((byte) 0x18, auth(clientFinal));
-            MqttConnAckMessage ack = client.awaitConnAck(WAIT);
-            if (ack == null || ack.variableHeader().connectReturnCode()
-                    != MqttConnectReturnCode.CONNECTION_ACCEPTED) {
-                stats.failures.incrementAndGet();
-                return;
-            }
-            stats.connectLatency.record(System.nanoTime() - start);
-            stats.successes.incrementAndGet();
+            connected = connectHandshake(client, clientId, worker, seq, stats);
+        } catch (RuntimeException e) {
+            stats.failures.incrementAndGet();
+            log.debug("enhanced auth stress connect failed: worker={}, seq={}, error={}",
+                    worker, seq, e.toString());
+            client.close();
+            return;
+        }
+        if (!connected) {
+            stats.failures.incrementAndGet();
+            client.close();
+            return;
+        }
 
+        try {
+            stats.successes.incrementAndGet();
+            reauthenticate(client, worker, seq, reauths, stats);
+            // 连接即将关闭，DISCONNECT 失败不影响统计
+            try {
+                client.disconnect((byte) 0x00);
+            } catch (RuntimeException e) {
+                log.debug("enhanced auth stress disconnect failed: worker={}, seq={}, error={}",
+                        worker, seq, e.toString());
+            }
+        } finally {
+            client.close();
+        }
+    }
+
+    /**
+     * 完成 CONNECT → AUTH 0x18 → AUTH 0x18 → CONNACK 握手。
+     *
+     * @return true 表示 CONNACK 已接受
+     */
+    private static boolean connectHandshake(RawMqttClient client, String clientId,
+                                            int worker, long seq, StressStats stats) {
+        String clientFirst = ScramTestClient.clientFirst(USER, nonce(worker, seq, "c"));
+        long start = System.nanoTime();
+        client.sendConnect(MqttVersion.MQTT_5, clientId, USER, true, 0, null,
+                auth(clientFirst));
+        MqttMessage serverFirst = client.awaitAuth(WAIT);
+        if (serverFirst == null) {
+            return false;
+        }
+        String clientFinal = ScramTestClient.clientFinal(clientFirst, authData(serverFirst),
+                PASSWORD, SALT, 4096);
+        client.sendAuth((byte) 0x18, auth(clientFinal));
+        MqttConnAckMessage ack = client.awaitConnAck(WAIT);
+        if (ack == null || ack.variableHeader().connectReturnCode()
+                != MqttConnectReturnCode.CONNECTION_ACCEPTED) {
+            return false;
+        }
+        stats.connectLatency.record(System.nanoTime() - start);
+        return true;
+    }
+
+    /**
+     * 同一连接上执行 AUTH 0x19 → 0x18 → 0x18 → AUTH 0x00 重认证。
+     * 异常只计一次 reauthFailures，不计入 CONNECT failures。
+     */
+    private static void reauthenticate(RawMqttClient client, int worker, long seq,
+                                       int reauths, StressStats stats) {
+        try {
             for (int i = 0; i < reauths; i++) {
                 stats.reauthAttempts.incrementAndGet();
                 long reauthStart = System.nanoTime();
@@ -160,13 +223,10 @@ class EnhancedAuthStressTest {
                 stats.reauthLatency.record(System.nanoTime() - reauthStart);
                 stats.reauthSuccesses.incrementAndGet();
             }
-            client.disconnect((byte) 0x00);
         } catch (RuntimeException e) {
-            stats.failures.incrementAndGet();
-            log.debug("enhanced auth stress exchange failed: worker={}, seq={}, error={}",
+            stats.reauthFailures.incrementAndGet();
+            log.debug("enhanced auth stress reauth failed: worker={}, seq={}, error={}",
                     worker, seq, e.toString());
-        } finally {
-            client.close();
         }
     }
 
@@ -237,23 +297,24 @@ class EnhancedAuthStressTest {
                                    long cpuStart, long heapStart, boolean healthy) {
         double elapsed = elapsedNanos / 1_000_000_000.0;
         long attempts = stats.attempts.get();
+        long successes = stats.successes.get();
         long failures = stats.failures.get();
-        double failureRate = attempts == 0 ? 1.0 : (double) failures / attempts;
+        double successRate = attempts == 0 ? 0.0 : (double) successes / attempts;
         long cpuEnd = processCpuNanos();
         long heapEnd = usedHeapBytes();
         log.info("enhanced auth stress result: duration={}s, threads={}, reauthPerConn={}, "
                         + "attempts={}, success={}, failure={}, successRate={}, rate={}/s, "
                         + "connect p50={}ms p99={}ms, reauthAttempts={}, reauthSuccess={}, "
                         + "reauthFailure={}, reauth p50={}ms p99={}ms, processCpu={}s, "
-                        + "heapUsed={}MB, probeHealthy={}, completed=true",
-                String.format("%.0f", elapsed), threads, reauths, attempts, stats.successes.get(),
-                failures, String.format("%.4f", 1.0 - failureRate),
-                String.format("%.1f", stats.successes.get() / Math.max(elapsed, 0.001)),
+                        + "heapDelta={}MB, heapEnd={}MB, probeHealthy={}, completed=true",
+                String.format("%.0f", elapsed), threads, reauths, attempts, successes,
+                failures, String.format("%.4f", successRate),
+                String.format("%.1f", successes / Math.max(elapsed, 0.001)),
                 stats.connectLatency.percentile(0.50), stats.connectLatency.percentile(0.99),
                 stats.reauthAttempts.get(), stats.reauthSuccesses.get(), stats.reauthFailures.get(),
                 stats.reauthLatency.percentile(0.50), stats.reauthLatency.percentile(0.99),
                 String.format("%.1f", (cpuEnd - cpuStart) / 1_000_000_000.0),
-                (heapEnd - heapStart) / (1024 * 1024), healthy);
+                (heapEnd - heapStart) / (1024 * 1024), heapEnd / (1024 * 1024), healthy);
     }
 
     private static long processCpuNanos() {
@@ -301,6 +362,7 @@ class EnhancedAuthStressTest {
 
     /**
      * 毫秒直方图（0..10000ms），用于 p50/p99 统计且避免保存全部样本。
+     * 近似百分位，并发记录期允许轻微偏差；10000ms 为 clamp 上限。
      */
     private static final class LatencyHistogram {
         private static final int MAX_MS = 10_000;
