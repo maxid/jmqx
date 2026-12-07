@@ -361,6 +361,8 @@ public record ScramCredential(byte[] salt, int iterations,
 - `Authentication Method` 是客户端可控字符串，诊断日志需截断/去换行；当前未截断，生产接入自定义日志时需要额外防护。
 - Provider `close()` 在 EventLoop 终止边缘可能从其它线程调用，实现必须幂等、非阻塞，避免阻塞 Netty EventLoop 或重复释放。
 - 格式错误 `0x81` 已有网络用例覆盖；认证失败时 Will 不发布的网络断言仍为缺口，未在本阶段补齐。
+- Provider 列表非法（method 重复/为空）时，`EnhancedAuthRegistry` 在 `LoopResources`/调度器创建之后才失败；启动配置错误路径可能遗留 daemon 线程，`Bootstrap.shutdown()` 因 context 未注册而无法清理。
+- EventLoop 已终止时 `runOnEventLoop` 的 inline 回退可能使 `scheduleTimeout` 对已终止 EventLoop 调度，异常被卸载路径吞掉或留下永不触发的超时任务；连接此时处于销毁流程。
 
 ## 13. 预计变更文件
 
@@ -397,7 +399,7 @@ public record ScramCredential(byte[] salt, int iterations,
 
 ### 15.1 实际提交
 
-Phase F 实现与测试提交共 22 个，位于 `e492d6f..f910538`（分支 `dev`，未推送），验收文档提交 `865a6fd` 起。`git log --oneline 4507636..HEAD` 共 29 个提交，其余 7 个为计划同步：
+Phase F 实现与测试提交共 22 个，位于 `e492d6f..f910538`（分支 `dev`，未推送）。`git log --oneline 4507636..f910538` 共 29 个提交（22 个实现/测试 + 7 个计划同步）；其后为验收文档提交 `865a6fd`、`ef79bc8`。
 
 ```text
 e492d6f feat(v5): 增加增强认证 SPI 与注册表
