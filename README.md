@@ -58,8 +58,15 @@ Jmqx 是在 [SMQTT 1.x](https://github.com/quickmsg/smqtt) 基础上的重构版
 27. 修复：恢复 QoS1/QoS2 消息顺序与离线 min QoS 语义——QoS1 PUBACK 与 QoS2 PUBCOMP 移回消息扇出之后，离线消息按 min(发布 QoS, 订阅 QoS) 缓存，并新增回归测试（2026-12-2）（1.4.22）
 28. 增强：完成 ADR-0001 roadmap 三期（R8/R3/R7/R6）——MetricsManager 增加线程池队列深度/活跃线程/拒绝与超时指标，MqttSession 跨线程字段 volatile 加固，补充调度器基准测试与线程模型 ADR-0002（2026-12-2）（1.4.22）
 29. 文档：完成 ADR-0001 对标清单勾选并补全 roadmap 证据（2026-12-2）（1.4.22）
-30. 增强：MQTT 5 会话生命周期首期——Clean Start 语义修正、Session Expiry、CONNACK sessionPresent、Will Delay/Properties、Assigned Client Identifier；会话与网络连接解耦（2026-12-2）（1.4.23-SNAPSHOT）
-31. 修复：MQTT 5 协议正确性——在线/共享 expiry=0 拦截、`a/#` 父级与 `$` 匹配、禁止 QoS 静默降级、非法 DISCONNECT Expiry 返回 `0x82`、CONNECT 认证前失败 CONNACK、全部出站报文大小约束、解码空 fixedHeader 防护，以及 QoS1/2 原 Packet Identifier + DUP 跨重连续传（2026-12-8）（1.4.23-SNAPSHOT）
+30. 增强：MQTT 5 会话生命周期首期——Clean Start 语义修正、Session Expiry、CONNACK sessionPresent、Will Delay/Properties、Assigned Client Identifier；会话与网络连接解耦（2026-12-2）（1.4.23）
+31. 修复：MQTT 5 协议正确性——在线/共享 expiry=0 拦截、`a/#` 父级与 `$` 匹配、禁止 QoS 静默降级、非法 DISCONNECT Expiry 返回 `0x82`、CONNECT 认证前失败 CONNACK、全部出站报文大小约束、解码空 fixedHeader 防护，以及 QoS1/2 原 Packet Identifier + DUP 跨重连续传（2026-12-8）（1.4.23）
+32. 增强：MQTT 5 能力协商与流控——CONNACK 宣告服务端能力（Maximum QoS、Retain/Wildcard/Shared/Subscription Identifier Available、Receive Maximum、Maximum Packet Size、Topic Alias Maximum、Assigned Client Identifier），解析客户端能力与 Keep Alive 覆盖；支持入/出站 Topic Alias、报文大小约束、入/出站 Receive Maximum、出站待发队列与离线回放流控，以及 QoS2 PUBREL 重试与配额回收（2026-12-8）（1.4.23）
+33. 增强：MQTT 5 订阅选项——No Local、Retain As Published、Retain Handling、Subscription Identifier；重叠订阅合并投递与会话订阅索引，Will/PUBREL 复用合并投递计划，CONNACK 能力宣告与 v3 兼容处理（2026-12-8）（1.4.23）
+34. 增强：MQTT 5 诊断与属性持久化——PUBLISH/Will 完整属性值对象与过期时间，保留消息/会话消息/集群消息属性保真，控制报文原因码与诊断属性（含 Request Problem Information 预算），Response Topic 校验与 Response Information（2026-12-8）（1.4.23）
+35. 新增：MQTT 5 共享订阅——`$share/{shareName}/{filter}` 解析与校验、注册表与组内轮询、PUBLISH/QoS2/Will 共享投递、集群定向 `PUBLISH_SHARED` 路由、CONNACK `Shared Subscription Available=1`（2026-12-8）（1.4.23）
+36. 新增：MQTT 5 增强认证——AUTH `0x18`/`0x19`、内置 SCRAM-SHA-256、`EnhancedAuthProvider` SPI 与认证线程池卸载、重认证严格语义、超时/轮次守卫与认证指标；认证成功后才建立/恢复/接管会话（2026-12-8）（1.4.23）
+37. 测试：补充 MQTT 5 网络闭环（能力协商、订阅选项、属性持久化、共享订阅、增强认证）、10 分钟增强认证压测、v3/v5 全量回归与吞吐基准（2026-12-8）（1.4.23）
+38. 文档：补充 MQTT 5 路线图、Phase A–F 设计与实现计划、broker 特性/配置/压测说明（2026-12-8）（1.4.23）
 
 ## 发布
 
@@ -82,7 +89,7 @@ Agent/工具统一入口见 [AGENTS.md](AGENTS.md)，项目 skills 位于 [`.age
         <dependency>
             <groupId>plus.jmqx.iot</groupId>
             <artifactId>jmqx-broker</artifactId>
-            <version>1.4.22</version>
+            <version>1.4.23</version>
         </dependency>
 ```
 
@@ -340,7 +347,7 @@ MAVEN_OPTS="-Xmx4g" mvn test -pl jmqx-cluster -am \
         <dependency>
             <groupId>plus.jmqx.iot</groupId>
             <artifactId>jmqx-cluster</artifactId>
-            <version>1.4.22</version>
+            <version>1.4.23</version>
         </dependency>
 ```
 

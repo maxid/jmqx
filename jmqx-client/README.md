@@ -18,7 +18,7 @@
 <dependency>
     <groupId>plus.jmqx.iot</groupId>
     <artifactId>jmqx-client</artifactId>
-    <version>1.4.22</version>
+    <version>1.4.23</version>
 </dependency>
 ```
 
