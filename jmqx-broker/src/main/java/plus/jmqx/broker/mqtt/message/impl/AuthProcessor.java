@@ -101,7 +101,13 @@ public class AuthProcessor extends NamespceMessageProcessor<MqttMessage> {
         if (connection == null) {
             return;
         }
-        if (connection.getEnhancedAuthState() != null) {
+        EnhancedAuthState state = connection.getEnhancedAuthState();
+        if (state != null && state.phase() == EnhancedAuthState.Phase.CONNECT_WAIT_CLIENT) {
+            if (!connection.clearEnhancedAuth(state)) {
+                state.closeSession();
+            }
+            state.completion().failure(MqttReasonCodes.Disconnect.PROTOCOL_ERROR.byteValue());
+        } else if (state != null) {
             connection.writeAndClose(MqttMessageBuilder.disconnectMessage(
                     MqttReasonCodes.Disconnect.PROTOCOL_ERROR.byteValue(),
                     MqttProperties.NO_PROPERTIES));

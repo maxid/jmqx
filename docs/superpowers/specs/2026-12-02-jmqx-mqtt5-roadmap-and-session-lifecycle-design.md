@@ -2,6 +2,7 @@
 
 - **日期**: 2026-12-02
 - **状态**: Phase A、B、C、D、E 已实现并通过验收（A 2026-12-03；B 2026-12-04；C 2026-12-05；D 2026-12-06；E 2026-12-06）；F 已实现并通过验收（2026-12-07）
+- **后续修复（2026-12-08）**: 在线/共享 expiry=0 投递拦截、`a/#` 父级与 `$` 匹配、禁止 QoS 静默降级、非法 DISCONNECT Expiry 返回 `0x82`、CONNECT 认证前使用失败 CONNACK、全部出站报文大小约束、解码空 fixedHeader 防护，以及 QoS1/2 原 Packet Identifier + DUP 跨重连续传。
 - **实现**: `jmqx-broker`，Phase A `0a37c90..26455f6`，遗留加固 `8571ec5..6e962cd`；Phase E `1eb0610` 至 `5d24359`（dev，未推送）；Phase F `e492d6f` 至 `f910538`（dev，未推送），验收文档 `865a6fd` 起；Phase A 验收证据见 §11，Phase B/C/D/E/F 验收证据见 §2
 - **范围**: `jmqx-broker`（首期）；`jmqx-client` 仅在后续阶段跟进
 - **关联**: OASIS MQTT v5.0 §3.1 / §3.14、`jmqx-broker/README.md` MQTT v5 特性表、ADR-0002 线程模型
@@ -46,7 +47,7 @@
 
 **首期非目标**
 
-- QoS1/QoS2 飞行态跨重连恢复（当前断连即清理，作为后续硬化项）
+- QoS1/QoS2 飞行态跨重连恢复（已于 2026-12-08 实现进程内原 Packet Identifier + DUP 续传；进程重启仍不恢复）
 - Broker 重启后的会话恢复（项目无持久化）
 - 集群跨节点会话共享（每节点自治）
 - Topic Alias、Receive Maximum、订阅选项、Subscription Identifier、共享订阅（B/C/E 阶段）
@@ -697,7 +698,7 @@ default void recordAssignedClientId() {}
 
 ## 13. 明确不做（首期）
 
-- QoS1/QoS2 飞行态跨重连恢复：断连时清理 `qos2MsgCache` / `replyMqttMessageMap`，与当前行为一致；后续阶段单独设计
+- QoS1/QoS2 飞行态跨重连恢复（已于 2026-12-08 实现）：保留未确认消息及 PUBCOMP 阶段，在新连接按原 Packet Identifier 续传；进程重启仍会丢失
 - Broker 重启后会话恢复：内存会话，进程退出即丢失
 - 集群跨节点会话共享/迁移：每节点自治
 - Will 走完整分发管线（ACL / 离线队列）：Phase A 沿用当前直投 fan-out，D 阶段统一

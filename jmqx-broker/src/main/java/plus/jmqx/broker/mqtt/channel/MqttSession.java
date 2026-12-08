@@ -25,6 +25,7 @@ import reactor.core.Disposable;
 import reactor.netty.Connection;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -133,13 +134,13 @@ public class MqttSession {
     private transient final Object outboundLock = new Object();
 
     /**
-     * 客户端 Receive Maximum 约束下已提交的 QoS&gt;0 报文标识
+     * 未确认的 QoS&gt;0 消息及其 PUBCOMP 阶段和当前连接在途状态
      */
     @JsonIgnore
     @Getter(AccessLevel.NONE)
     @lombok.EqualsAndHashCode.Exclude
     @lombok.ToString.Exclude
-    private transient final Set<Integer> outboundInflight = ConcurrentHashMap.newKeySet();
+    private transient final Map<Integer, OutboundEntry> outboundInflight = new LinkedHashMap<>();
 
     /**
      * 待发 PUBLISH FIFO 队列（存副本，不持有 ByteBuf）
@@ -340,13 +341,14 @@ public class MqttSession {
                 MessageUtils.safeRelease(message);
                 return PublishResult.NOT_OWNER;
             }
-            if (!outboundPending.isEmpty() || outboundInflight.size() >= clientReceiveMaximum) {
+            if (!outboundPending.isEmpty() || activeInflightCount() >= clientReceiveMaximum) {
                 return enqueue(message);
             }
             int packetId = message.variableHeader().packetId();
+            SessionMessage stored = SessionMessage.of(clientId, message);
             PublishResult result = current.sendPublish(message);
             if (result == PublishResult.SUBMITTED) {
-                outboundInflight.add(packetId);
+                trackOutbound(packetId, stored);
                 return PublishResult.SUBMITTED;
             }
             if (result == PublishResult.NOT_SENT) {
@@ -391,7 +393,7 @@ public class MqttSession {
      */
     public void onOutboundAck(int packetId, MqttConnection source) {
         synchronized (outboundLock) {
-            if (!outboundInflight.remove(packetId)) {
+            if (outboundInflight.remove(packetId) == null) {
                 return;
             }
             MqttConnection owner = source != null ? source : mqttConnection;
@@ -410,7 +412,7 @@ public class MqttSession {
      */
     public void onOutboundRetryExhausted(int packetId, MqttConnection owner) {
         synchronized (outboundLock) {
-            if (outboundInflight.remove(packetId) && owner != null) {
+            if (outboundInflight.remove(packetId) != null && owner != null) {
                 owner.releaseOutboundAlias(packetId);
             }
             drainOutboundLocked(owner);
@@ -426,17 +428,17 @@ public class MqttSession {
         synchronized (outboundLock) {
             List<SessionMessage> pending = new ArrayList<>(outboundPending);
             outboundPending.clear();
-            outboundInflight.clear();
+            markOutboundDisconnected();
             return pending;
         }
     }
 
     /**
-     * 清空出站在途配额（takeover 时保留待发队列）
+     * 将当前连接在途消息标记为断线待续传（takeover 时保留待发队列）
      */
     public void clearOutboundInflight() {
         synchronized (outboundLock) {
-            outboundInflight.clear();
+            markOutboundDisconnected();
         }
     }
 
@@ -468,7 +470,7 @@ public class MqttSession {
      */
     public int inflightCount() {
         synchronized (outboundLock) {
-            return outboundInflight.size();
+            return activeInflightCount();
         }
     }
 
@@ -499,7 +501,11 @@ public class MqttSession {
      * @param expectedOwner 预期连接；非空时当前绑定必须一致
      */
     private void drainOutboundLocked(MqttConnection expectedOwner) {
-        while (!outboundPending.isEmpty() && outboundInflight.size() < clientReceiveMaximum) {
+        resumeUnackedLocked(expectedOwner);
+        if (hasInactiveOutbound()) {
+            return;
+        }
+        while (!outboundPending.isEmpty() && activeInflightCount() < clientReceiveMaximum) {
             MqttConnection current = this.mqttConnection;
             if (current == null || !current.isCurrent(this)) {
                 return;
@@ -513,16 +519,20 @@ public class MqttSession {
             }
             MqttPublishMessage message = next.toPublishMessage(this);
             if (message == null) {
-                outboundPending.pollFirst();
-                MetricsManagerHolder.get().recordDroppedMessage("message_expired");
-                continue;
+                if (next.isExpired(System.currentTimeMillis())) {
+                    outboundPending.pollFirst();
+                    MetricsManagerHolder.get().recordDroppedMessage("message_expired");
+                    continue;
+                }
+                return;
             }
             int packetId = message.variableHeader().packetId();
+            SessionMessage stored = SessionMessage.of(clientId, message);
             PublishResult result = current.sendPublish(message);
             if (result == PublishResult.SUBMITTED) {
                 outboundPending.pollFirst();
                 if (message.fixedHeader().qosLevel().value() > 0 && packetId > 0) {
-                    outboundInflight.add(packetId);
+                    trackOutbound(packetId, stored);
                 }
                 continue;
             }
@@ -536,6 +546,99 @@ public class MqttSession {
                 return;
             }
             return;
+        }
+    }
+
+    /**
+     * 重连后优先续传未确认的 PUBLISH/PUBREL，再处理离线与普通待发消息。
+     *
+     * @param expectedOwner 预期新连接
+     */
+    public void resumeOutbound(MqttConnection expectedOwner) {
+        synchronized (outboundLock) {
+            resumeUnackedLocked(expectedOwner);
+        }
+    }
+
+    private void resumeUnackedLocked(MqttConnection expectedOwner) {
+        if (outboundInflight.isEmpty()) {
+            return;
+        }
+        MqttConnection current = this.mqttConnection;
+        if (current == null || !current.isCurrent(this)
+                || (expectedOwner != null && current != expectedOwner)) {
+            return;
+        }
+        java.util.Iterator<Map.Entry<Integer, OutboundEntry>> iterator =
+                outboundInflight.entrySet().iterator();
+        while (iterator.hasNext()) {
+            Map.Entry<Integer, OutboundEntry> next = iterator.next();
+            OutboundEntry pending = next.getValue();
+            if (pending.active) {
+                continue;
+            }
+            if (pending.pubComp) {
+                if (!writePublishRel(next.getKey(), current)) {
+                    return;
+                }
+                pending.active = true;
+                continue;
+            }
+            if (activeInflightCount() >= clientReceiveMaximum) {
+                return;
+            }
+            MqttPublishMessage message = pending.message.toPublishMessage(this);
+            if (message == null) {
+                if (pending.message.isExpired(System.currentTimeMillis())) {
+                    iterator.remove();
+                    MetricsManagerHolder.get().recordDroppedMessage("message_expired");
+                    continue;
+                }
+                return;
+            }
+            PublishResult result = current.sendPublish(message);
+            if (result == PublishResult.SUBMITTED) {
+                pending.active = true;
+                continue;
+            }
+            if (result == PublishResult.TOO_LARGE) {
+                iterator.remove();
+                continue;
+            }
+            if (result == PublishResult.NOT_SENT) {
+                MessageUtils.safeRelease(message);
+            }
+            return;
+        }
+    }
+
+    private void trackOutbound(int packetId, SessionMessage message) {
+        outboundInflight.put(packetId, new OutboundEntry(message, false, true));
+    }
+
+    private int activeInflightCount() {
+        int count = 0;
+        for (OutboundEntry entry : outboundInflight.values()) {
+            if (entry.active) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private boolean hasInactiveOutbound() {
+        for (OutboundEntry entry : outboundInflight.values()) {
+            if (!entry.active) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void markOutboundDisconnected() {
+        for (OutboundEntry entry : outboundInflight.values()) {
+            entry.active = false;
+            entry.message.setDup(true);
         }
     }
 
@@ -695,7 +798,11 @@ public class MqttSession {
                 atomicInteger.compareAndSet(value, 0);
                 continue;
             }
-            if (!qos2MsgCache.containsKey(value) && !outboundInflight.contains(value)) {
+            boolean idInUse;
+            synchronized (outboundLock) {
+                idInUse = outboundInflight.containsKey(value);
+            }
+            if (!qos2MsgCache.containsKey(value) && !idInUse) {
                 return value;
             }
         }
@@ -745,8 +852,17 @@ public class MqttSession {
         if (current == null || (expectedOwner != null && current != expectedOwner)) {
             return false;
         }
-        return current.write(MqttMessageBuilder.publishRelMessage(packetId), true,
+        boolean submitted = current.write(MqttMessageBuilder.publishRelMessage(packetId), true,
                 () -> onOutboundAck(packetId, expectedOwner != null ? expectedOwner : current));
+        if (submitted) {
+            synchronized (outboundLock) {
+                OutboundEntry entry = outboundInflight.get(packetId);
+                if (entry != null) {
+                    entry.pubComp = true;
+                }
+            }
+        }
+        return submitted;
     }
 
     /**
@@ -803,6 +919,19 @@ public class MqttSession {
     private void clearReplyMessage() {
         replyMqttMessageMap.values().forEach(maps -> maps.values().forEach(Disposable::dispose));
         replyMqttMessageMap.clear();
+    }
+
+    private static final class OutboundEntry {
+
+        private final SessionMessage message;
+        private boolean pubComp;
+        private boolean active;
+
+        private OutboundEntry(SessionMessage message, boolean pubComp, boolean active) {
+            this.message = message;
+            this.pubComp = pubComp;
+            this.active = active;
+        }
     }
 
     /**

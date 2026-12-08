@@ -107,7 +107,7 @@ public class RetainMessage {
     /**
      * 根据保留消息构建 PUBLISH（支持附加属性）
      * <p>
-     * 投递 QoS 取订阅授予 QoS 与保留消息 QoS 的较小值；报文 ID 耗尽时降级为 QoS0。
+     * 投递 QoS 取订阅授予 QoS 与保留消息 QoS 的较小值；报文 ID 耗尽时不构造报文。
      * RETAIN 标志恒为 1（保留消息下发语义），v5 写出全部可持久化属性与剩余过期时间，
      * 最后合并附加属性。消息已过期时返回 {@code null}，调用方必须跳过该消息。
      *
@@ -129,9 +129,8 @@ public class RetainMessage {
         MqttQoS deliveryQos = MqttQoS.valueOf(Math.min(topicQos, this.qos));
         int packetId = deliveryQos.value() > 0 ? session.generateMessageId() : 0;
         if (packetId < 0) {
-            log.warn("no available packet ID for [{}], degrade retain msg to QoS0", session.getClientId());
-            packetId = 0;
-            deliveryQos = MqttQoS.AT_MOST_ONCE;
+            log.warn("no available packet ID for [{}], skip retain delivery", session.getClientId());
+            return null;
         }
         if (session.getProtocolVersion() == MqttVersion.MQTT_5.protocolLevel()) {
             return MqttMessageBuilder.publishMessage(false, deliveryQos, true, packetId, topic,
@@ -140,6 +139,19 @@ public class RetainMessage {
         }
         return MqttMessageBuilder.publishMessage(false, deliveryQos, true, packetId, topic,
                 PooledByteBufAllocator.DEFAULT.directBuffer().writeBytes(body));
+    }
+
+    /**
+     * 判断该保留消息在指定时刻是否已经过期。
+     *
+     * @param nowMillis 当前时刻
+     * @return true 表示已过期
+     */
+    public boolean isExpired(long nowMillis) {
+        PublishProperties effective = properties != null
+                ? properties
+                : PublishProperties.ofLegacy(userProperties, null);
+        return effective.expired(nowMillis);
     }
 
 }

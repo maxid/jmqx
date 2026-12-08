@@ -623,10 +623,14 @@ public class PublishProcessor extends NamespceMessageProcessor<MqttPublishMessag
         if (subscribeTopics.isEmpty()) {
             return;
         }
+        long now = System.currentTimeMillis();
+        if (expiryAtMillis != null && expiryAtMillis <= now) {
+            MetricsManagerHolder.get().recordDroppedMessage("message_expired");
+            return;
+        }
         List<SubscriptionDelivery.Delivery> deliveries = SubscriptionDelivery.plan(
                 subscribeTopics, publisherClientId, message.fixedHeader().qosLevel(),
                 message.fixedHeader().isRetain());
-        long now = System.currentTimeMillis();
         for (SubscriptionDelivery.Delivery delivery : deliveries) {
             MqttSession target = delivery.session();
             SessionStatus status = target.getStatus();

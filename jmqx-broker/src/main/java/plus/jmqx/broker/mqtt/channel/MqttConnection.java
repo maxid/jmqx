@@ -294,6 +294,15 @@ public class MqttConnection {
     }
 
     /**
+     * 提前记录客户端 Maximum Packet Size，供 CONNECT 完成前的 AUTH/CONNACK 使用。
+     *
+     * @param clientMaximumPacketSize 客户端声明上限；0 表示未声明
+     */
+    public void setClientMaximumPacketSize(int clientMaximumPacketSize) {
+        this.clientMaximumPacketSize = Math.max(0, clientMaximumPacketSize);
+    }
+
+    /**
      * 设置客户端 Request Problem Information
      *
      * @param requestProblemInformation 是否允许诊断属性
@@ -539,6 +548,11 @@ public class MqttConnection {
         }
         if (Boolean.TRUE.equals(current.getIsCluster()) && !current.active()) {
             MessageUtils.safeRelease(mqttMessage);
+            return false;
+        }
+        mqttMessage = constrainOutbound(mqttMessage);
+        if (mqttMessage == null) {
+            close();
             return false;
         }
         if (!retry) {
@@ -826,12 +840,39 @@ public class MqttConnection {
         }
     }
 
+    private MqttMessage constrainOutbound(MqttMessage message) {
+        if (clientMaximumPacketSize <= 0) {
+            return message;
+        }
+        byte protocolVersion = this.session != null && this.session.getProtocolVersion() != 0
+                ? this.session.getProtocolVersion() : MqttVersion.MQTT_5.protocolLevel();
+        MqttMessage outbound = MqttMessageBuilder.withoutDiagnosticProperties(message);
+        try {
+            if (MqttPacketSize.messageSize(outbound, protocolVersion) <= clientMaximumPacketSize) {
+                return outbound;
+            }
+        } catch (RuntimeException e) {
+            log.warn("cannot compute outbound MQTT packet size, close connection: {}", e.toString());
+        }
+        MetricsManagerHolder.get().recordDroppedMessage("outbound_packet_too_large");
+        MessageUtils.safeRelease(outbound);
+        if (outbound != message) {
+            MessageUtils.safeRelease(message);
+        }
+        return null;
+    }
+
     /**
      * 立即写出消息（用于 DISCONNECT 0x8E 等控制报文）
      *
      * @param mqttMessage 消息
      */
     public void writeAndFlush(MqttMessage mqttMessage) {
+        mqttMessage = constrainOutbound(mqttMessage);
+        if (mqttMessage == null) {
+            close();
+            return;
+        }
         if (connection != null && connection.channel().isActive()) {
             connection.channel().writeAndFlush(mqttMessage);
         }
@@ -843,6 +884,11 @@ public class MqttConnection {
      * @param mqttMessage 消息
      */
     public void writeAndClose(MqttMessage mqttMessage) {
+        mqttMessage = constrainOutbound(mqttMessage);
+        if (mqttMessage == null) {
+            close();
+            return;
+        }
         if (connection != null && connection.channel().isActive()) {
             connection.channel().writeAndFlush(mqttMessage).addListener(future -> close());
         } else {

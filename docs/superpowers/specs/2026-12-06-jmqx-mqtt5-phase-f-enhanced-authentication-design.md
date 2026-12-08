@@ -214,7 +214,8 @@ public record ScramCredential(byte[] salt, int iterations,
 ### 6.3 MqttReceiveContext.apply 守卫
 
 - 在消息进入处理器前检查连接状态：
-  - `CONNECT_WAIT_CLIENT` / `REAUTH_WAIT_CLIENT` 且消息类型不是 `AUTH` → DISCONNECT `0x82`，丢弃消息；
+  - `CONNECT_WAIT_CLIENT` 且消息类型不是 `AUTH` → 通过认证完成回调返回失败 CONNACK `0x82`，不得在成功 CONNACK 前发送 DISCONNECT；
+  - `REAUTH_WAIT_CLIENT` 且消息类型不是 `AUTH` → DISCONNECT `0x82`，丢弃消息；
   - 该守卫在 CONNECT 认证阶段同样生效（placeholder 会话未注册，避免 SUBSCRIBE/PUBLISH 进入业务处理）。
 - 正常 `CONNECTED`/`NONE` 状态不改变现有分发路径。
 

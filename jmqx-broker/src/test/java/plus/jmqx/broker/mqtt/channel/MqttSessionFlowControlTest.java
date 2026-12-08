@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class MqttSessionFlowControlTest {
@@ -209,7 +210,7 @@ class MqttSessionFlowControlTest {
     }
 
     @Test
-    void sessionMessageDegradesToQos0WhenPacketIdExhausted() {
+    void sessionMessageDoesNotDowngradeWhenPacketIdExhausted() {
         SessionMessage message = SessionMessage.builder()
                 .clientId("c").topic("t").qos(1).body(new byte[]{1}).build();
         MqttSession exhausted = new MqttSession() {
@@ -218,17 +219,11 @@ class MqttSessionFlowControlTest {
                 return -1;
             }
         };
-        MqttPublishMessage publish = message.toPublishMessage(exhausted);
-        try {
-            assertEquals(MqttQoS.AT_MOST_ONCE, publish.fixedHeader().qosLevel());
-            assertEquals(0, publish.variableHeader().packetId());
-        } finally {
-            MessageUtils.safeRelease(publish);
-        }
+        assertNull(message.toPublishMessage(exhausted));
     }
 
     @Test
-    void drainDegradesToQos0WithoutConsumingQuota() throws Exception {
+    void drainKeepsPendingQosMessageWhenPacketIdExhausted() throws Exception {
         session.configureOutbound(1, 10);
         // 让 generateMessageId 在扫描 65535 个 id 后返回 -1
         java.lang.reflect.Field cacheField = MqttSession.class.getDeclaredField("qos2MsgCache");
@@ -254,12 +249,17 @@ class MqttSessionFlowControlTest {
 
         session.sendPublish(publish("t/1", MqttQoS.AT_LEAST_ONCE, 1));
         session.sendPublish(publish("t/2", MqttQoS.AT_LEAST_ONCE, 2));
+        java.lang.reflect.Field pendingField = MqttSession.class.getDeclaredField("outboundPending");
+        pendingField.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        java.util.ArrayDeque<SessionMessage> pending =
+                (java.util.ArrayDeque<SessionMessage>) pendingField.get(session);
+        pending.getFirst().setPacketId(0);
         session.onOutboundAck(1, connection);
 
-        assertEquals(2, connection.sent.size());
-        assertEquals(MqttQoS.AT_MOST_ONCE, connection.sent.get(1).fixedHeader().qosLevel());
-        assertEquals(0, connection.sent.get(1).variableHeader().packetId());
-        assertEquals(0, session.pendingCount());
+        assertEquals(1, connection.sent.size());
+        assertEquals(MqttQoS.AT_LEAST_ONCE, connection.sent.get(0).fixedHeader().qosLevel());
+        assertEquals(1, session.pendingCount());
         assertEquals(0, session.inflightCount());
     }
 

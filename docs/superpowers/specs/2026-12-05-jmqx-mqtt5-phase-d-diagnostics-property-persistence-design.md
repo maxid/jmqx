@@ -137,8 +137,8 @@ record Qos2CacheEntry(MqttPublishMessage message, Long expiryAtMillis) {}
 ### 5.1 入站
 
 - `Publication Expiry Interval` 缺省：不设置过期。
-- interval=0：`expiryAt = now`，在线扇出仍执行（剩余值为 0），但不写离线队列、不写保留消息。
-- interval>0：正常计算绝对时间。
+- interval=0：`expiryAt = now`，在线、共享、离线及保留路径均不再投递。
+- interval>0：正常计算绝对时间；在线投递前同样校验 deadline，尚未开始的过期投递必须取消。
 
 ### 5.2 在线扇出
 

@@ -2,9 +2,14 @@ package plus.jmqx.broker.mqtt.util;
 
 import io.netty.buffer.ByteBufUtil;
 import io.netty.handler.codec.mqtt.MqttConnAckMessage;
+import io.netty.handler.codec.mqtt.MqttMessage;
 import io.netty.handler.codec.mqtt.MqttProperties;
+import io.netty.handler.codec.mqtt.MqttPubReplyMessageVariableHeader;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import io.netty.handler.codec.mqtt.MqttPublishVariableHeader;
+import io.netty.handler.codec.mqtt.MqttReasonCodeAndPropertiesVariableHeader;
+import io.netty.handler.codec.mqtt.MqttSubAckMessage;
+import io.netty.handler.codec.mqtt.MqttUnsubAckMessage;
 import io.netty.handler.codec.mqtt.MqttVersion;
 
 import java.util.List;
@@ -54,6 +59,58 @@ public final class MqttPacketSize {
     public static int connAckSize(MqttConnAckMessage message, byte protocolVersion) {
         int properties = propertiesSize(message.variableHeader().properties(), protocolVersion);
         return packetSize(2 + properties);
+    }
+
+    /**
+     * 计算服务端出站控制报文的编码后字节数。
+     *
+     * @param message         控制报文
+     * @param protocolVersion 目标协议版本
+     * @return 编码后字节数
+     */
+    public static int messageSize(MqttMessage message, byte protocolVersion) {
+        if (message instanceof MqttConnAckMessage connAck) {
+            return connAckSize(connAck, protocolVersion);
+        }
+        if (message instanceof MqttPublishMessage publish) {
+            return publishSize(publish, protocolVersion);
+        }
+        return switch (message.fixedHeader().messageType()) {
+            case PUBACK, PUBREC, PUBREL, PUBCOMP -> packetSize(2 + optionalReasonProperties(
+                    message.variableHeader(), protocolVersion));
+            case SUBACK -> packetSize(2 + optionalProperties(message.variableHeader(), protocolVersion)
+                    + ((MqttSubAckMessage) message).payload().reasonCodes().size());
+            case UNSUBACK -> packetSize(2 + optionalProperties(message.variableHeader(), protocolVersion)
+                    + ((MqttUnsubAckMessage) message).payload().unsubscribeReasonCodes().size());
+            case DISCONNECT, AUTH -> packetSize(optionalReasonProperties(
+                    message.variableHeader(), protocolVersion));
+            case PINGREQ, PINGRESP -> packetSize(0);
+            default -> throw new IllegalArgumentException(
+                    "unsupported outbound MQTT packet: " + message.fixedHeader().messageType());
+        };
+    }
+
+    private static int optionalReasonProperties(Object header, byte protocolVersion) {
+        if (protocolVersion != MqttVersion.MQTT_5.protocolLevel()) {
+            return 0;
+        }
+        if (header instanceof MqttPubReplyMessageVariableHeader reply) {
+            return 1 + propertiesSize(reply.properties(), protocolVersion);
+        }
+        if (header instanceof MqttReasonCodeAndPropertiesVariableHeader reason) {
+            return 1 + propertiesSize(reason.properties(), protocolVersion);
+        }
+        return 0;
+    }
+
+    private static int optionalProperties(Object header, byte protocolVersion) {
+        if (protocolVersion != MqttVersion.MQTT_5.protocolLevel()) {
+            return 0;
+        }
+        if (header instanceof io.netty.handler.codec.mqtt.MqttMessageIdAndPropertiesVariableHeader properties) {
+            return propertiesSize(properties.properties(), protocolVersion);
+        }
+        return variableLengthSize(0);
     }
 
     private static int packetSize(int variablePart) {

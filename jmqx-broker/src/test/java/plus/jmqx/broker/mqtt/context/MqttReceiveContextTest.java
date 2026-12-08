@@ -24,6 +24,7 @@ import plus.jmqx.broker.mqtt.util.MessageUtils;
 
 import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.REASON_STRING;
 import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.TOPIC_ALIAS;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -177,6 +178,19 @@ class MqttReceiveContextTest {
         assertNotNull(connection.disconnectProperties);
         assertEquals("Packet too large", ((MqttProperties.StringProperty)
                 connection.disconnectProperties.getProperty(REASON_STRING.value())).value());
+    }
+
+    @Test
+    void handleDecodedWithoutFixedHeaderStillClosesConnection() {
+        RecordingConnection connection = new RecordingConnection();
+        connection.currentSession().setProtocolVersion(MqttVersion.MQTT_5.protocolLevel());
+        MqttMessage malformed = new MqttMessage(null, null, null,
+                DecoderResult.failure(new IllegalArgumentException("bad fixed header")));
+
+        assertDoesNotThrow(() -> assertFalse(MqttReceiveContext.handleDecoded(
+                connection, malformed, new MqttConfiguration())));
+        assertEquals(MqttReasonCodes.Disconnect.MALFORMED_PACKET.byteValue(),
+                connection.disconnectReason);
     }
 
     @Test

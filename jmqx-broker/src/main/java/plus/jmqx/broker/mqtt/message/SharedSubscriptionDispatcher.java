@@ -85,6 +85,10 @@ public final class SharedSubscriptionDispatcher {
         if (clustered) {
             return 0;
         }
+        if (expiryAtMillis != null && expiryAtMillis <= System.currentTimeMillis()) {
+            MetricsManagerHolder.get().recordDroppedMessage("message_expired");
+            return 0;
+        }
         String topic = message.variableHeader().topicName();
         List<SharedKey> localKeys = sharedRegistry.match(topic);
         Map<SharedKey, Set<String>> remote = remoteRoutes(topic);
@@ -153,6 +157,10 @@ public final class SharedSubscriptionDispatcher {
      */
     public void deliverLocal(SharedKey key, MqttPublishMessage message,
                              PublishProperties properties, Long expiryAtMillis) {
+        if (expiryAtMillis != null && expiryAtMillis <= System.currentTimeMillis()) {
+            MetricsManagerHolder.get().recordDroppedMessage("message_expired");
+            return;
+        }
         Selection selection = sharedRegistry.select(key);
         if (selection == null) {
             MetricsManagerHolder.get().recordDroppedMessage("shared_no_member");

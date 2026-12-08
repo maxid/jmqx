@@ -81,7 +81,16 @@ public class MqttReceiveContext extends AbstractReceiveContext<MqttConfiguration
                             }
                             // 在入站事件循环同步记录 DISCONNECT 意图，避免 TCP 关闭先于 control 线程处理
                             if (shouldRecordDisconnect(current, effective)) {
-                                connection.recordDisconnect(MqttDisconnectInfo.from(effective));
+                                MqttDisconnectInfo disconnect = MqttDisconnectInfo.from(effective);
+                                if (disconnect.hasInvalidSessionExpiry(current.getConnectSessionExpiry())) {
+                                    MetricsManagerHolder.get().recordDroppedMessage("protocol_error");
+                                    byte reasonCode = MqttReasonCodes.Disconnect.PROTOCOL_ERROR.byteValue();
+                                    MqttProperties diagnostics = ReasonProperties.buildAlways(
+                                            current.getProtocolVersion(), reasonCode & 0xFF, getConfiguration());
+                                    connection.closeWithDisconnect(reasonCode, diagnostics);
+                                    return;
+                                }
+                                connection.recordDisconnect(disconnect);
                             }
                             this.accept(connection,
                                     new MessageWrapper<>(effective, System.currentTimeMillis(), Boolean.FALSE));
@@ -116,10 +125,16 @@ public class MqttReceiveContext extends AbstractReceiveContext<MqttConfiguration
         EnhancedAuthState authState = connection.getEnhancedAuthState();
         if (enhancedAuthBlocks(authState, messageType)) {
             MetricsManagerHolder.get().recordDroppedMessage("protocol_error");
-            // CONNECT 阶段 placeholder 尚未写入 protocolVersion，直接构造 v5 DISCONNECT
-            connection.writeAndClose(MqttMessageBuilder.disconnectMessage(
-                    MqttReasonCodes.Disconnect.PROTOCOL_ERROR.byteValue(),
-                    MqttProperties.NO_PROPERTIES));
+            if (authState.phase() == EnhancedAuthState.Phase.CONNECT_WAIT_CLIENT) {
+                if (!connection.clearEnhancedAuth(authState)) {
+                    authState.closeSession();
+                }
+                authState.completion().failure(MqttReasonCodes.Disconnect.PROTOCOL_ERROR.byteValue());
+            } else {
+                connection.writeAndClose(MqttMessageBuilder.disconnectMessage(
+                        MqttReasonCodes.Disconnect.PROTOCOL_ERROR.byteValue(),
+                        MqttProperties.NO_PROPERTIES));
+            }
             return;
         }
         if (session.getStatus() != SessionStatus.ONLINE
@@ -207,9 +222,11 @@ public class MqttReceiveContext extends AbstractReceiveContext<MqttConfiguration
         Throwable cause = message.decoderResult().cause();
         boolean tooLarge = isTooLongFrame(cause);
         MqttSession session = connection.currentSession();
+        MqttMessageType messageType = message.fixedHeader() == null
+                ? null : message.fixedHeader().messageType();
         log.debug("Inbound decode failed: clientId={}, messageType={}, tooLarge={}, cause={}: {}",
                 session == null ? null : session.getClientId(),
-                message.fixedHeader().messageType(), tooLarge,
+                messageType, tooLarge,
                 cause == null ? null : cause.getClass().getName(),
                 cause == null ? null : cause.getMessage());
         MetricsManagerHolder.get().recordDroppedMessage(decodeFailureMetric(tooLarge));

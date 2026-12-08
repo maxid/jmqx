@@ -97,6 +97,21 @@ public class CommonProcessor extends NamespceMessageProcessor<MqttMessage> {
                 // 使用来源连接：迟到的 DISCONNECT 不能关闭 takeover 后的新连接
                 MqttConnection source = wrapper.getConnection();
                 Connection tcpConnection = source != null ? source.getConnection() : session.getConnection();
+                if (info.hasInvalidSessionExpiry(session.getConnectSessionExpiry())) {
+                    MetricsManagerHolder.get().recordDroppedMessage("protocol_error");
+                    byte protocolError = MqttReasonCodes.Disconnect.PROTOCOL_ERROR.byteValue();
+                    MqttProperties diagnostics = ReasonProperties.buildAlways(
+                            session.getProtocolVersion(), protocolError & 0xFF, context.getConfiguration());
+                    if (source != null) {
+                        source.writeAndClose(MqttMessageBuilder.disconnectMessage(protocolError, diagnostics));
+                    } else {
+                        session.write(MqttMessageBuilder.disconnectMessage(protocolError, diagnostics), false);
+                        if (tcpConnection != null) {
+                            tcpConnection.dispose();
+                        }
+                    }
+                    return;
+                }
                 plus.jmqx.broker.mqtt.session.SessionManager sessionManager = context.getSessionManager();
                 try {
                     if (sessionManager != null) {

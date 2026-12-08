@@ -16,6 +16,8 @@ import org.junit.jupiter.api.Test;
 import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
 import plus.jmqx.broker.mqtt.session.ServerCapabilities;
 
+import java.util.List;
+
 import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.CONTENT_TYPE;
 import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.CORRELATION_DATA;
 import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER;
@@ -121,6 +123,30 @@ class MqttPacketSizeTest {
             assertEquals(expected, actual);
         } finally {
             MessageUtils.safeRelease(message);
+        }
+    }
+
+    @Test
+    void controlPacketSizesMatchNettyV5Encoding() {
+        MqttProperties properties = new MqttProperties();
+        properties.add(new MqttProperties.StringProperty(
+                MqttProperties.MqttPropertyType.AUTHENTICATION_METHOD.value(), "SCRAM-SHA-256"));
+        properties.add(new MqttProperties.BinaryProperty(
+                MqttProperties.MqttPropertyType.AUTHENTICATION_DATA.value(), new byte[]{1, 2, 3}));
+        properties.add(new MqttProperties.StringProperty(
+                MqttProperties.MqttPropertyType.REASON_STRING.value(), "reason"));
+        properties.add(new MqttProperties.UserProperty("k", "v"));
+        List<MqttMessage> messages = List.of(
+                MqttMessageBuilder.authMessage((byte) 0x18, properties),
+                MqttMessageBuilder.publishAckMessage(7, (byte) 0x87, properties),
+                MqttMessageBuilder.subAckMessage(7, List.of(0, 1)),
+                MqttMessageBuilder.subAckMessage(7, List.of(0, 1), properties),
+                MqttMessageBuilder.unsubAckMessage(7, List.of(0, 17), properties),
+                MqttMessageBuilder.disconnectMessage((byte) 0x82, properties));
+        for (MqttMessage message : messages) {
+            assertEquals(encodedBytes(message, MqttVersion.MQTT_5),
+                    MqttPacketSize.messageSize(message, MQTT_5),
+                    message.fixedHeader().messageType().name());
         }
     }
 

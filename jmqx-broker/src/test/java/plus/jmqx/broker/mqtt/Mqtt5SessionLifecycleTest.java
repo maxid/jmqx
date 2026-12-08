@@ -3,8 +3,13 @@ package plus.jmqx.broker.mqtt;
 import io.netty.buffer.ByteBuf;
 import io.netty.handler.codec.mqtt.MqttConnAckMessage;
 import io.netty.handler.codec.mqtt.MqttConnectReturnCode;
+import io.netty.handler.codec.mqtt.MqttMessage;
+import io.netty.handler.codec.mqtt.MqttMessageBuilders;
+import io.netty.handler.codec.mqtt.MqttMessageIdVariableHeader;
+import io.netty.handler.codec.mqtt.MqttMessageType;
 import io.netty.handler.codec.mqtt.MqttProperties;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
+import io.netty.handler.codec.mqtt.MqttReasonCodeAndPropertiesVariableHeader;
 import io.netty.handler.codec.mqtt.MqttQoS;
 import io.netty.handler.codec.mqtt.MqttVersion;
 import io.netty.util.ReferenceCountUtil;
@@ -17,6 +22,7 @@ import plus.jmqx.broker.config.ConnectMode;
 import plus.jmqx.broker.mqtt.channel.SessionStatus;
 import plus.jmqx.broker.mqtt.context.NamespaceContextHolder;
 import plus.jmqx.broker.mqtt.context.ReceiveContext;
+import plus.jmqx.broker.mqtt.message.MqttMessageBuilder;
 import plus.jmqx.broker.mqtt.message.dispatch.ConnectMessage;
 import plus.jmqx.broker.mqtt.message.dispatch.ConnectionLostMessage;
 import plus.jmqx.broker.mqtt.message.dispatch.DisconnectMessage;
@@ -727,6 +733,174 @@ class Mqtt5SessionLifecycleTest {
             assertAccepted(ack);
             assertFalse(ack.variableHeader().isSessionPresent());
         } finally {
+            broker.shutdown();
+        }
+    }
+
+    @Test
+    void qos1UnacknowledgedPublishIsResentWithOriginalPacketIdAndDup() throws Exception {
+        MqttConfiguration config = config(randomPort());
+        Bootstrap broker = start(config);
+        RawMqttClient subscriber = new RawMqttClient(config.getPort());
+        RawMqttClient publisher = new RawMqttClient(config.getPort());
+        String clientId = "resume-qos1-unacked";
+        int packetId;
+        try {
+            assertAccepted(subscriber.connect(MqttVersion.MQTT_5, clientId, false, 30, null));
+            subscriber.subscribe("resume/qos1", MqttQoS.AT_LEAST_ONCE);
+            assertAccepted(publisher.connect(MqttVersion.MQTT_5, "resume-qos1-pub", true, 0, null));
+            publisher.publishAndAwaitAck("resume/qos1", "unacked", MqttQoS.AT_LEAST_ONCE);
+            MqttPublishMessage first = subscriber.awaitPublish("resume/qos1", TIMEOUT);
+            assertNotNull(first);
+            packetId = first.variableHeader().packetId();
+            ReferenceCountUtil.release(first);
+            subscriber.closeAbrupt();
+        } finally {
+            subscriber.close();
+            publisher.close();
+        }
+        try (RawMqttClient resumed = new RawMqttClient(config.getPort())) {
+            MqttConnAckMessage ack = resumed.connect(MqttVersion.MQTT_5, clientId, false, 30, null);
+            assertAccepted(ack);
+            assertTrue(ack.variableHeader().isSessionPresent());
+            MqttPublishMessage retransmitted = resumed.awaitPublish("resume/qos1", TIMEOUT);
+            assertNotNull(retransmitted);
+            assertEquals(packetId, retransmitted.variableHeader().packetId());
+            assertTrue(retransmitted.fixedHeader().isDup());
+            resumed.write(MqttMessageBuilder.publishAckMessage(packetId));
+            ReferenceCountUtil.release(retransmitted);
+        } finally {
+            broker.shutdown();
+        }
+    }
+
+    @Test
+    void unackedMessagesResumeInOrderAcrossTakeoverWithReceiveMaximumOne() throws Exception {
+        MqttConfiguration config = config(randomPort());
+        Bootstrap broker = start(config);
+        RawMqttClient firstConnection = new RawMqttClient(config.getPort());
+        RawMqttClient publisher = new RawMqttClient(config.getPort());
+        String clientId = "resume-qos1-takeover";
+        MqttProperties receiveMaximum = new MqttProperties();
+        receiveMaximum.add(new MqttProperties.IntegerProperty(
+                MqttProperties.MqttPropertyType.RECEIVE_MAXIMUM.value(), 1));
+        int firstPacketId;
+        int secondPacketId;
+        try {
+            assertAccepted(firstConnection.connect(MqttVersion.MQTT_5, clientId, false, 30, null, receiveMaximum));
+            firstConnection.subscribe("resume/takeover", MqttQoS.AT_LEAST_ONCE);
+            assertAccepted(publisher.connect(MqttVersion.MQTT_5, "resume-takeover-pub", true, 0, null));
+            publisher.publishAndAwaitAck("resume/takeover", "first", MqttQoS.AT_LEAST_ONCE);
+            publisher.publishAndAwaitAck("resume/takeover", "second", MqttQoS.AT_LEAST_ONCE);
+            MqttPublishMessage first = firstConnection.awaitPublishPayload("first", TIMEOUT);
+            assertNotNull(first);
+            firstPacketId = first.variableHeader().packetId();
+            ReferenceCountUtil.release(first);
+            assertNull(firstConnection.awaitPublish(Duration.ofMillis(300)));
+
+            try (RawMqttClient resumed = new RawMqttClient(config.getPort())) {
+                MqttConnAckMessage ack = resumed.connect(MqttVersion.MQTT_5, clientId, false, 30, null, receiveMaximum);
+                assertAccepted(ack);
+                assertTrue(ack.variableHeader().isSessionPresent());
+                MqttPublishMessage retransmitted = resumed.awaitPublishPayload("first", TIMEOUT);
+                assertNotNull(retransmitted);
+                assertEquals(firstPacketId, retransmitted.variableHeader().packetId());
+                assertTrue(retransmitted.fixedHeader().isDup());
+                resumed.write(MqttMessageBuilder.publishAckMessage(firstPacketId));
+                ReferenceCountUtil.release(retransmitted);
+
+                MqttPublishMessage second = resumed.awaitPublishPayload("second", TIMEOUT);
+                assertNotNull(second);
+                secondPacketId = second.variableHeader().packetId();
+                assertTrue(secondPacketId > 0);
+                resumed.write(MqttMessageBuilder.publishAckMessage(secondPacketId));
+                ReferenceCountUtil.release(second);
+            }
+        } finally {
+            firstConnection.close();
+            publisher.close();
+            broker.shutdown();
+        }
+    }
+
+    @Test
+    void qos2WaitingPubCompResendsPubRelWithOriginalPacketId() throws Exception {
+        MqttConfiguration config = config(randomPort());
+        Bootstrap broker = start(config);
+        RawMqttClient subscriber = new RawMqttClient(config.getPort());
+        RawMqttClient publisher = new RawMqttClient(config.getPort());
+        String clientId = "resume-qos2-pubrel";
+        int packetId;
+        try {
+            assertAccepted(subscriber.connect(MqttVersion.MQTT_5, clientId, false, 30, null));
+            subscriber.subscribe("resume/qos2", MqttQoS.EXACTLY_ONCE);
+            assertAccepted(publisher.connect(MqttVersion.MQTT_5, "resume-qos2-pub", true, 0, null));
+            int publisherPacketId = publisher.publish("resume/qos2", "unacked-q2", MqttQoS.EXACTLY_ONCE);
+            MqttMessage pubRec = publisher.awaitMessage(
+                    m -> m.fixedHeader().messageType() == MqttMessageType.PUBREC, TIMEOUT);
+            assertNotNull(pubRec);
+            publisher.write(MqttMessageBuilder.publishRelMessage(publisherPacketId));
+            MqttMessage pubComp = publisher.awaitMessage(
+                    m -> m.fixedHeader().messageType() == MqttMessageType.PUBCOMP, TIMEOUT);
+            assertNotNull(pubComp);
+
+            MqttPublishMessage first = subscriber.awaitPublish("resume/qos2", TIMEOUT);
+            assertNotNull(first);
+            packetId = first.variableHeader().packetId();
+            subscriber.write(MqttMessageBuilder.publishRecMessage(packetId));
+            ReferenceCountUtil.release(first);
+            MqttMessage pubRel = subscriber.awaitMessage(
+                    m -> m.fixedHeader().messageType() == MqttMessageType.PUBREL, TIMEOUT);
+            assertNotNull(pubRel);
+            subscriber.closeAbrupt();
+        } finally {
+            subscriber.close();
+            publisher.close();
+        }
+        try (RawMqttClient resumed = new RawMqttClient(config.getPort())) {
+            MqttConnAckMessage ack = resumed.connect(MqttVersion.MQTT_5, clientId, false, 30, null);
+            assertAccepted(ack);
+            assertTrue(ack.variableHeader().isSessionPresent());
+            MqttMessage pubRel = resumed.awaitMessage(
+                    m -> m.fixedHeader().messageType() == MqttMessageType.PUBREL, TIMEOUT);
+            assertNotNull(pubRel);
+            assertEquals(packetId, ((MqttMessageIdVariableHeader) pubRel.variableHeader()).messageId());
+            resumed.write(MqttMessageBuilder.publishCompMessage(packetId));
+        } finally {
+            broker.shutdown();
+        }
+    }
+
+    @Test
+    void invalidDisconnectExpiryReturnsProtocolErrorAndPublishesWill() throws Exception {
+        MqttConfiguration config = config(randomPort());
+        Bootstrap broker = start(config);
+        RawMqttClient subscriber = new RawMqttClient(config.getPort());
+        RawMqttClient client = new RawMqttClient(config.getPort());
+        try {
+            assertAccepted(subscriber.connect(MqttVersion.MQTT_5, "invalid-expiry-sub", true, 0, null));
+            subscriber.subscribe("will/invalid-expiry", MqttQoS.AT_MOST_ONCE);
+            assertAccepted(client.connect(MqttVersion.MQTT_5, "invalid-expiry-client", true, 0,
+                    new RawMqttClient.WillSpec("will/invalid-expiry", "gone", MqttQoS.AT_MOST_ONCE,
+                            false, 0, null, null, null)));
+            MqttProperties properties = new MqttProperties();
+            properties.add(new MqttProperties.IntegerProperty(
+                    MqttProperties.MqttPropertyType.SESSION_EXPIRY_INTERVAL.value(), 1));
+
+            client.write(MqttMessageBuilders.disconnect()
+                    .reasonCode((byte) 0x00).properties(properties).build());
+
+            MqttMessage disconnect = client.awaitMessage(
+                    m -> m.fixedHeader().messageType() == MqttMessageType.DISCONNECT, TIMEOUT);
+            assertNotNull(disconnect);
+            assertEquals(0x82, ((MqttReasonCodeAndPropertiesVariableHeader) disconnect.variableHeader())
+                    .reasonCode() & 0xFF);
+            MqttPublishMessage will = subscriber.awaitPublish("will/invalid-expiry", TIMEOUT);
+            assertNotNull(will);
+            assertPayload(will, "gone");
+        } finally {
+            subscriber.close();
+            client.close();
             broker.shutdown();
         }
     }

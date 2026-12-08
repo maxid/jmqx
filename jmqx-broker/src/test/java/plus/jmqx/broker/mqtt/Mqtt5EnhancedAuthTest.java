@@ -301,7 +301,7 @@ class Mqtt5EnhancedAuthTest {
     }
 
     @Test
-    void nonAuthDuringConnectAuthDisconnectsWithProtocolError() throws Exception {
+    void nonAuthDuringConnectAuthRejectsConnAckWithProtocolError() throws Exception {
         int port = randomPort();
         Bootstrap bootstrap = scramBootstrap(port);
         try (RawMqttClient client = new RawMqttClient(port)) {
@@ -312,10 +312,53 @@ class Mqtt5EnhancedAuthTest {
                             clientFirst.getBytes(StandardCharsets.UTF_8)));
             assertNotNull(client.awaitAuth(TIMEOUT));
             client.write(MqttMessageBuilder.pingMessage());
-            MqttMessage disconnect = client.awaitMessage(
-                    m -> m.fixedHeader().messageType() == MqttMessageType.DISCONNECT, TIMEOUT);
-            assertNotNull(disconnect);
-            assertEquals((byte) 0x82, reason(disconnect));
+            MqttConnAckMessage ack = client.awaitConnAck(TIMEOUT);
+            assertNotNull(ack);
+            assertEquals(MqttConnectReturnCode.CONNECTION_REFUSED_PROTOCOL_ERROR,
+                    ack.variableHeader().connectReturnCode());
+        } finally {
+            bootstrap.shutdown();
+        }
+    }
+
+    @Test
+    void invalidAuthReasonDuringConnectAuthRejectsConnAck() throws Exception {
+        int port = randomPort();
+        Bootstrap bootstrap = scramBootstrap(port);
+        try (RawMqttClient client = new RawMqttClient(port)) {
+            client.open();
+            String clientFirst = ScramTestClient.clientFirst(USER, "guard-auth-reason");
+            client.sendConnect(MqttVersion.MQTT_5, "guard-auth-reason", USER, true, 0, null,
+                    authProperties(ScramSha256AuthProvider.METHOD,
+                            clientFirst.getBytes(StandardCharsets.UTF_8)));
+            assertNotNull(client.awaitAuth(TIMEOUT));
+            client.sendAuth((byte) 0x19, authProperties(ScramSha256AuthProvider.METHOD,
+                    clientFirst.getBytes(StandardCharsets.UTF_8)));
+
+            MqttConnAckMessage ack = client.awaitConnAck(TIMEOUT);
+            assertNotNull(ack);
+            assertEquals(MqttConnectReturnCode.CONNECTION_REFUSED_PROTOCOL_ERROR,
+                    ack.variableHeader().connectReturnCode());
+        } finally {
+            bootstrap.shutdown();
+        }
+    }
+
+    @Test
+    void serverAuthPacketHonorsClientMaximumPacketSize() throws Exception {
+        int port = randomPort();
+        Bootstrap bootstrap = scramBootstrap(port);
+        try (RawMqttClient client = new RawMqttClient(port)) {
+            client.open();
+            String clientFirst = ScramTestClient.clientFirst(USER, "small-auth-packet");
+            MqttProperties properties = authProperties(ScramSha256AuthProvider.METHOD,
+                    clientFirst.getBytes(StandardCharsets.UTF_8));
+            properties.add(new MqttProperties.IntegerProperty(
+                    MqttProperties.MqttPropertyType.MAXIMUM_PACKET_SIZE.value(), 16));
+            client.sendConnect(MqttVersion.MQTT_5, "small-auth-packet", USER, true, 0, null, properties);
+
+            assertNull(client.awaitAuth(Duration.ofMillis(500)));
+            assertNull(client.awaitConnAck(Duration.ofMillis(500)));
         } finally {
             bootstrap.shutdown();
         }

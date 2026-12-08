@@ -536,7 +536,7 @@ public class DefaultSessionManager implements SessionManager {
         session.setGeneration(session.getGeneration() + 1);
         // 接管窗口内先标记 OFFLINE，fan-out 走离线队列；新连接 attach 后由 CONNACK 后的补发送达
         session.setStatus(SessionStatus.OFFLINE);
-        // Phase A：跨连接不恢复 QoS2 飞行态与重试表，接管时统一清理
+        // 旧连接在途消息转为待续传，新连接 CONNACK 后按原 Packet Identifier 恢复
         session.clearConnectionState();
         session.clearOutboundInflight();
         session.setWill(null);

@@ -236,6 +236,7 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
     static void applyRequestInformationFlags(MqttConnection source, ClientProperties properties) {
         source.setRequestProblemInformation(properties.requestProblemInformation());
         source.setRequestResponseInformation(properties.requestResponseInformation());
+        source.setClientMaximumPacketSize(properties.maximumPacketSize());
     }
 
     /**
@@ -625,6 +626,7 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
                             registry.spreadPublishMessage(new ClusterMessage(closeMqttMessage)))
                     .subscribe();
         }
+        session.resumeOutbound(connection);
         sendOfflineMessage(context.getSessionManager(), context.getMessageRegistry(), session, connection);
         if (connection.isCurrent(session)) {
             session.drainOutbound(connection);
@@ -684,8 +686,11 @@ public class ConnectProcessor extends NamespceMessageProcessor<MqttConnectMessag
             SessionMessage message = messages.get(index);
             MqttPublishMessage publish = message.toPublishMessage(session);
             if (publish == null) {
-                MetricsManagerHolder.get().recordDroppedMessage("message_expired");
-                continue;
+                if (message.isExpired(System.currentTimeMillis())) {
+                    MetricsManagerHolder.get().recordDroppedMessage("message_expired");
+                    continue;
+                }
+                break;
             }
             PublishResult result = session.sendPublish(publish, connection);
             if (result == PublishResult.SUBMITTED || result == PublishResult.TOO_LARGE) {

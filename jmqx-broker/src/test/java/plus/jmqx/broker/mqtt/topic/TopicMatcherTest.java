@@ -32,15 +32,23 @@ class TopicMatcherTest {
     }
 
     @Test
-    void mirrorsTreeNodeParentLevelHashBehaviour() {
-        // 与既有 TreeNode 一致：a/# 不匹配父级 a，这是设计文档已声明的已知规范偏差。
+    void matchesParentLevelHashAndIsolatesSystemTopics() {
         assertTrue(TopicMatcher.matches("a/#", "a/b"));
-        assertFalse(TopicMatcher.matches("a/#", "a"));
+        assertTrue(TopicMatcher.matches("a/#", "a"));
         assertTrue(TopicMatcher.matches("#", "a"));
         assertTrue(TopicMatcher.matches("a/+", "a/"));
         assertFalse(TopicMatcher.matches("a/+", "a"));
-        // 沿用 TreeNode，不隔离 $ 命名空间，设计文档已列为非目标。
-        assertTrue(TopicMatcher.matches("#", "$SYS/x"));
+        assertFalse(TopicMatcher.matches("#", "$SYS/x"));
+        assertFalse(TopicMatcher.matches("+/x", "$SYS/x"));
+        assertTrue(TopicMatcher.matches("$SYS/#", "$SYS/x"));
+    }
+
+    @Test
+    void treeUsesTheSameParentAndSystemTopicSemantics() {
+        assertTrue(treeMatches("a/#", "a"));
+        assertFalse(treeMatches("#", "$SYS/x"));
+        assertFalse(treeMatches("+/x", "$SYS/x"));
+        assertTrue(treeMatches("$SYS/#", "$SYS/x"));
     }
 
     @Test

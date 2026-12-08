@@ -19,6 +19,7 @@ import io.netty.handler.codec.mqtt.MqttPubReplyMessageVariableHeader;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import io.netty.handler.codec.mqtt.MqttPublishVariableHeader;
 import io.netty.handler.codec.mqtt.MqttQoS;
+import io.netty.handler.codec.mqtt.MqttReasonCodeAndPropertiesVariableHeader;
 import io.netty.handler.codec.mqtt.MqttSubAckMessage;
 import io.netty.handler.codec.mqtt.MqttSubAckPayload;
 import io.netty.handler.codec.mqtt.MqttSubscribeMessage;
@@ -539,6 +540,53 @@ public class MqttMessageBuilder {
                 .reasonCode(reasonCode)
                 .properties(properties == null ? MqttProperties.NO_PROPERTIES : properties)
                 .build();
+    }
+
+    /**
+     * 去除控制包中的可选诊断属性，保留认证、能力协商及原因码等协议字段。
+     *
+     * @param message 原始控制报文
+     * @return 去除 Reason String 和 User Property 后的报文；其他报文类型原样返回
+     */
+    public static MqttMessage withoutDiagnosticProperties(MqttMessage message) {
+        if (message.variableHeader() instanceof MqttPubReplyMessageVariableHeader header) {
+            return new MqttPubAckMessage(message.fixedHeader(), new MqttPubReplyMessageVariableHeader(
+                    header.messageId(), header.reasonCode(), withoutDiagnostics(header.properties())));
+        }
+        if (message instanceof MqttConnAckMessage connAck) {
+            MqttConnAckVariableHeader header = connAck.variableHeader();
+            return new MqttConnAckMessage(connAck.fixedHeader(), new MqttConnAckVariableHeader(
+                    header.connectReturnCode(), header.isSessionPresent(), withoutDiagnostics(header.properties())));
+        }
+        if (message instanceof MqttSubAckMessage subAck
+                && subAck.variableHeader() instanceof MqttMessageIdAndPropertiesVariableHeader header) {
+            return new MqttSubAckMessage(subAck.fixedHeader(), new MqttMessageIdAndPropertiesVariableHeader(
+                    header.messageId(), withoutDiagnostics(header.properties())), subAck.payload());
+        }
+        if (message instanceof MqttUnsubAckMessage unsubAck
+                && unsubAck.variableHeader() instanceof MqttMessageIdAndPropertiesVariableHeader header) {
+            return new MqttUnsubAckMessage(unsubAck.fixedHeader(), new MqttMessageIdAndPropertiesVariableHeader(
+                    header.messageId(), withoutDiagnostics(header.properties())), unsubAck.payload());
+        }
+        if (message.variableHeader() instanceof MqttReasonCodeAndPropertiesVariableHeader header) {
+            return new MqttMessage(message.fixedHeader(), new MqttReasonCodeAndPropertiesVariableHeader(
+                    header.reasonCode(), withoutDiagnostics(header.properties())));
+        }
+        return message;
+    }
+
+    private static MqttProperties withoutDiagnostics(MqttProperties source) {
+        if (source == null) {
+            return MqttProperties.NO_PROPERTIES;
+        }
+        MqttProperties result = new MqttProperties();
+        for (MqttProperties.MqttProperty<?> property : source.listAll()) {
+            if (property.propertyId() != MqttProperties.MqttPropertyType.REASON_STRING.value()
+                    && property.propertyId() != MqttProperties.MqttPropertyType.USER_PROPERTY.value()) {
+                result.add(property);
+            }
+        }
+        return result.listAll().isEmpty() ? MqttProperties.NO_PROPERTIES : result;
     }
 
     /**

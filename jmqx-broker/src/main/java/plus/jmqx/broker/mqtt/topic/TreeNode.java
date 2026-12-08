@@ -96,7 +96,9 @@ public class TreeNode {
      */
     public List<SubscribeTopic> getSubscribeByTopic(String topicFilter) {
         String[] topics = TopicUtils.splitTopic(topicFilter);
-        return searchTree(topics);
+        LinkedList<SubscribeTopic> matches = searchTree(topics);
+        matches.removeIf(subscribe -> !TopicMatcher.matches(subscribe.getTopicFilter(), topicFilter));
+        return matches;
     }
 
     /**
@@ -105,7 +107,7 @@ public class TreeNode {
      * @param topics 主题片段
      * @return 订阅列表
      */
-    private List<SubscribeTopic> searchTree(String[] topics) {
+    private LinkedList<SubscribeTopic> searchTree(String[] topics) {
         LinkedList<SubscribeTopic> subscribeTopicList = new LinkedList<>();
         loadTreeSubscribes(this, subscribeTopicList, topics, 0);
         return subscribeTopicList;
@@ -132,12 +134,19 @@ public class TreeNode {
                 if (subscribes != null && !subscribes.isEmpty()) {
                     subscribeTopics.addAll(subscribes);
                 }
+                TreeNode multi = localTreeNode.multiNode;
+                if (multi != null) {
+                    subscribeTopics.addAll(multi.getSubscribes());
+                }
             }
             TreeNode oneTreeNode = treeNode.singleNode;
             if (oneTreeNode != null) {
                 Set<SubscribeTopic> subscribes = oneTreeNode.getSubscribes();
                 if (subscribes != null && !subscribes.isEmpty()) {
                     subscribeTopics.addAll(subscribes);
+                }
+                if (oneTreeNode.multiNode != null) {
+                    subscribeTopics.addAll(oneTreeNode.multiNode.getSubscribes());
                 }
             }
         } else {

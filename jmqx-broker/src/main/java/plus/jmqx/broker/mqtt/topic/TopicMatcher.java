@@ -5,13 +5,10 @@ import plus.jmqx.broker.mqtt.util.TopicUtils;
 /**
  * 主题过滤器匹配。
  *
- * <p>语义与 {@link TreeNode} 一致：{@code #} 只在其父节点仍有主题层级时命中，
- * 因此 {@code a/#} 匹配 {@code a/b} 但不匹配父级 {@code a}。共享集群路由使用本类；
- * 普通订阅与普通集群路由的既有 {@code matchFilter} 不改动。</p>
+ * <p>语义与 {@link TreeNode} 一致：{@code #} 匹配父级及其后代层级，
+ * 以通配符开头的过滤器不匹配以 {@code $} 开头的主题。</p>
  *
- * <p>调用方应保证 {@code filter} 已通过 {@link SharedTopicFilter#isValidFilter(String)}。
- * 本类不处理 MQTT {@code $} 命名空间隔离，该偏差与既有 {@link TreeNode} 一致，
- * 设计文档已将其列为非目标。</p>
+ * <p>调用方应保证 {@code filter} 已通过 {@link SharedTopicFilter#isValidFilter(String)}。</p>
  *
  * @author maxid
  * @since 2026/12/6
@@ -30,6 +27,10 @@ public final class TopicMatcher {
      */
     public static boolean matches(String filter, String topic) {
         if (filter == null || topic == null) {
+            return false;
+        }
+        if (!filter.isEmpty() && !topic.isEmpty()
+                && (filter.charAt(0) == '#' || filter.charAt(0) == '+') && topic.charAt(0) == '$') {
             return false;
         }
         String[] filterLevels = TopicUtils.splitTopic(filter);
@@ -51,12 +52,12 @@ public final class TopicMatcher {
         int filterIndex = 0;
         int topicIndex = 0;
         while (filterIndex < filter.length) {
-            if (topicIndex == topic.length) {
-                return false;
-            }
             String level = filter[filterIndex];
             if ("#".equals(level)) {
                 return filterIndex == filter.length - 1;
+            }
+            if (topicIndex == topic.length) {
+                return false;
             }
             if (!"+".equals(level) && !level.equals(topic[topicIndex])) {
                 return false;

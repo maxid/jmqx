@@ -37,6 +37,19 @@ class RetainMessageTest {
     }
 
     @Test
+    void doesNotDowngradeWhenPacketIdExhausted() {
+        RetainMessage retain = RetainMessage.builder()
+                .topic("t").qos(1).body(new byte[]{1}).build();
+        MqttSession exhausted = new MqttSession() {
+            @Override
+            public int generateMessageId() {
+                return -1;
+            }
+        };
+        assertNull(retain.toPublishMessage(exhausted, 1));
+    }
+
+    @Test
     void roundTripsAllPublishPropertiesAndExpires() {
         MqttProperties properties = new MqttProperties();
         properties.add(new MqttProperties.StringProperty(

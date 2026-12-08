@@ -89,6 +89,26 @@ class SharedSubscriptionDispatcherTest {
     }
 
     @Test
+    void expiredMessageIsNotDeliveredToSharedMember() {
+        DefaultSharedSubscriptionRegistry registry = new DefaultSharedSubscriptionRegistry();
+        CapturingSession session = session("c1", "$share/g/t", null);
+        registry.register(new SharedSubscriptionRegistry.SharedKey("g", "t"), session);
+        SharedSubscriptionDispatcher dispatcher = dispatcher(registry, null);
+        MqttPublishMessage message = publish("t", false);
+        message.variableHeader().properties().add(new MqttProperties.IntegerProperty(
+                MqttProperties.MqttPropertyType.PUBLICATION_EXPIRY_INTERVAL.value(), 0));
+        long receivedAt = System.currentTimeMillis();
+        PublishProperties properties = PublishProperties.fromPublish(message, receivedAt);
+        try {
+            assertEquals(0, dispatcher.dispatch(message, session, properties,
+                    properties.expiryAtMillis(), false));
+            assertTrue(session.written.isEmpty());
+        } finally {
+            release(message, session);
+        }
+    }
+
+    @Test
     void clusteredFlagSuppressesSharedFanOut() {
         DefaultSharedSubscriptionRegistry registry = new DefaultSharedSubscriptionRegistry();
         CapturingSession session = session("c1", "$share/g/t", null);

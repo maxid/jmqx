@@ -33,4 +33,14 @@ public record MqttDisconnectInfo(byte reasonCode, Long sessionExpiryOverride) {
                 properties, MqttProperties.MqttPropertyType.SESSION_EXPIRY_INTERVAL);
         return new MqttDisconnectInfo(reasonCode, expiry);
     }
+
+    /**
+     * CONNECT 已声明 Session Expiry=0 时，DISCONNECT 不得再改为非零值。
+     *
+     * @param connectSessionExpiry CONNECT 原始声明
+     * @return true 表示协议错误
+     */
+    public boolean hasInvalidSessionExpiry(long connectSessionExpiry) {
+        return connectSessionExpiry == 0 && sessionExpiryOverride != null && sessionExpiryOverride > 0;
+    }
 }

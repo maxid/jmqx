@@ -25,8 +25,7 @@
 - 共享成员的离线消息排队与重投。
 - retained 消息在共享-only 节点间的复制。
 - 集群共享投递的确认、重试或至少一次保证（best-effort）。
-- 修复普通订阅 `a/#` 不匹配父级 `a` 等既有主题匹配语义问题。
-- MQTT `$` 命名空间匹配规则（`#` 不匹配 `$SYS/...`）的补齐；共享订阅沿用现有 broker 匹配语义。
+- 后续修复（2026-12-08）：普通与共享订阅的 `a/#` 父级匹配及 MQTT `$` 命名空间隔离已统一补齐。
 
 ## 2. 设计决策
 
@@ -617,7 +616,7 @@ mvn -pl jmqx-cluster test
 - 混合版本集群不支持 `PUBLISH_SHARED`；滚动升级需先升级全部节点再启用共享订阅。
 - 共享选路不考虑消费者积压，慢成员可能持续落后；没有组级背压。
 - 普通 Will 的集群扩散仍不完整（Phase D 既有残余）；共享 Will 只走本阶段 best-effort 路径。
-- 主题匹配沿用 broker 现有 `TreeNode` 语义，包括 `a/#` 不匹配父级 `a` 等既有行为；不在本阶段修复。
+- 主题匹配已于 2026-12-08 修正：`a/#` 同时匹配父级 `a`，通配符开头的过滤器不再匹配 `$` 开头主题。
 - retained 在共享-only 节点上的复制不完整，沿用“retained 只随普通订阅路由扩散”的现有模型。
 
 ## 15. 变更文件清单
@@ -722,7 +721,7 @@ Phase D 基线（`284aaea`，7101 msg/s，同一默认参数）；中位数比�
 3. **墓碑集合无上限**：`ScubeClusterRegistry.removedSharedNodes` 目前无上限，节点长期频繁上下线会累积；节点重新加入或 coordinator shutdown 时清理。
 4. **构造器装配差异**：6 参 `DefaultSessionManager` 构造会自建独立的 `DefaultSharedSubscriptionRegistry`；7 参构造接受调用方提供的注册表并自建 dispatcher；两者都不会像 8 参构造那样由调用方显式注入同一注册表/分发器实例。生产路径使用 8 参构造；直接使用 6/7 参构造的自定义装配需自行保证共享注册表与 dispatcher 的一致性。
 5. **主题树无裁剪**：`TreeNode` 无裁剪/压缩，长期大量短生命周期订阅的主题树节点会累积（共享树沿用同一实现）。
-6. **沿用既有主题语义**：共享匹配沿用 broker 既有语义，`a/#` 不匹配父级 `a`，`$` 命名空间未与 `#` 隔离（Phase E 设计非目标）。
+6. **主题语义已于 2026-12-08 修正**：普通与共享匹配均支持 `a/#` 父级匹配，并隔离 `$` 命名空间。
 7. **集群 Will 不对称**：Will 可通过 `PUBLISH_SHARED` 投递到远程共享组，但普通订阅的 Will fan-out 仍只在本地节点（既有行为，本阶段未改变）。
 8. **既有缺陷（Phase E 外）**：`MqttReceiveContext.handleDecoded` 在解码失败消息 `fixedHeader()` 为 null 时直接解引用，NPE 会掩盖真实解码错误并跳过 DISCONNECT/close 诊断路径；未在本阶段修复。
 9. **集群成员瞬断丢失共享路由**：集群成员短暂 REMOVED→ADDED 会清空该节点的共享路由（`nodeRemoved` → `removeSharedRouteByNode`），而 `nodeAdded` 只清除墓碑，不恢复已清除的路由；节点上的持久会话客户端通常不会重新 SUBSCRIBE，且对已存在 filter 的幂等重订阅也不会重新宣告集群路由（`newFilters` 仅含新 filter），因此恢复需 Clean Start / 新建会话或 UNSUBSCRIBE 后重新 SUBSCRIBE，直到后续版本提供幂等重宣告。在此期间其他节点发布端不再选中该节点（best-effort 丢弃 / `shared_no_member`）。该行为与既有普通主题路由同步模型一致，Phase E 不做自动重同步。

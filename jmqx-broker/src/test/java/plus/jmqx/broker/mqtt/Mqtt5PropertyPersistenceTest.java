@@ -309,6 +309,27 @@ class Mqtt5PropertyPersistenceTest {
     }
 
     @Test
+    void zeroExpiryMessageIsNotDeliveredToOnlineSubscriber() throws Exception {
+        MqttConfiguration config = config(randomPort());
+        Bootstrap broker = start(config);
+        try (RawMqttClient subscriber = new RawMqttClient(config.getPort());
+             RawMqttClient publisher = new RawMqttClient(config.getPort())) {
+            subscriber.connect(MqttVersion.MQTT_5, "props-zero-online-sub", true, 0, null);
+            subscriber.subscribe("props/zero/online", MqttQoS.AT_LEAST_ONCE);
+            publisher.connect(MqttVersion.MQTT_5, "props-zero-online-pub", true, 0, null);
+
+            int messageId = publisher.publish("props/zero/online",
+                    "expired-online".getBytes(StandardCharsets.UTF_8),
+                    MqttQoS.AT_LEAST_ONCE, withExpiry(new MqttProperties(), 0));
+            publisher.awaitPubAck(messageId);
+
+            assertNoPublish(subscriber, "props/zero/online", Duration.ofSeconds(1));
+        } finally {
+            broker.shutdown();
+        }
+    }
+
+    @Test
     void expiredOfflineMessageIsNotReplayed() throws Exception {
         MqttConfiguration config = config(randomPort());
         Bootstrap broker = start(config);
@@ -519,6 +540,26 @@ class Mqtt5PropertyPersistenceTest {
                             "server".equals(userProperty.value().key)
                                     && "jmqx".equals(userProperty.value().value)),
                     "missing server=jmqx user property: " + user);
+        } finally {
+            broker.shutdown();
+        }
+    }
+
+    @Test
+    void ackDiagnosticsAreOmittedWhenPacketWouldExceedClientMaximum() throws Exception {
+        MqttConfiguration config = config(randomPort());
+        Bootstrap broker = start(config);
+        try (RawMqttClient client = new RawMqttClient(config.getPort())) {
+            client.connect(MqttVersion.MQTT_5, "props-small-ack", true, 0, null,
+                    requestProperty(MqttProperties.MqttPropertyType.MAXIMUM_PACKET_SIZE, 32));
+            MqttProperties publishProperties = new MqttProperties();
+            publishProperties.add(new MqttProperties.StringProperty(RESPONSE_TOPIC.value(), "bad/+"));
+            int messageId = client.publish("props/small/ack", "bad".getBytes(StandardCharsets.UTF_8),
+                    MqttQoS.AT_LEAST_ONCE, publishProperties);
+
+            MqttMessage ack = awaitPubReply(client, MqttMessageType.PUBACK, messageId);
+            assertEquals(0x90, replyReason(ack));
+            assertNoDiagnostics(ack);
         } finally {
             broker.shutdown();
         }

@@ -59,6 +59,7 @@ Jmqx 是在 [SMQTT 1.x](https://github.com/quickmsg/smqtt) 基础上的重构版
 28. 增强：完成 ADR-0001 roadmap 三期（R8/R3/R7/R6）——MetricsManager 增加线程池队列深度/活跃线程/拒绝与超时指标，MqttSession 跨线程字段 volatile 加固，补充调度器基准测试与线程模型 ADR-0002（2026-12-2）（1.4.22）
 29. 文档：完成 ADR-0001 对标清单勾选并补全 roadmap 证据（2026-12-2）（1.4.22）
 30. 增强：MQTT 5 会话生命周期首期——Clean Start 语义修正、Session Expiry、CONNACK sessionPresent、Will Delay/Properties、Assigned Client Identifier；会话与网络连接解耦（2026-12-2）（1.4.23-SNAPSHOT）
+31. 修复：MQTT 5 协议正确性——在线/共享 expiry=0 拦截、`a/#` 父级与 `$` 匹配、禁止 QoS 静默降级、非法 DISCONNECT Expiry 返回 `0x82`、CONNECT 认证前失败 CONNACK、全部出站报文大小约束、解码空 fixedHeader 防护，以及 QoS1/2 原 Packet Identifier + DUP 跨重连续传（2026-12-8）（1.4.23-SNAPSHOT）
 
 ## 发布
 
